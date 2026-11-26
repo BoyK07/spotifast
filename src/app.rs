@@ -578,6 +578,7 @@ pub struct App {
     pub plays: crate::history::History,
     /// Writes settings, session and history off the UI thread.
     files: fastframe_file::Writer,
+    pub plugins: crate::plugins::PluginHost,
     /// Current track timing used to decide when a play counts.
     listening: Option<Listening>,
     pub recents: crate::model::CursorList<crate::api::models::PlayHistory>,
@@ -1128,6 +1129,7 @@ impl App {
         // settings beside it until migration binds that password in the store.
         settings.proxy_password_legacy |= dirs.proxy_secret_file().try_exists().unwrap_or(true);
         let plays = crate::history::History::load(&dirs.history_file());
+        let plugins = crate::plugins::PluginHost::load(&dirs);
         let tap = crate::vis::AudioTap::new();
         let eq = crate::eq::shared();
         if let Ok(mut shared) = eq.lock() {
@@ -1346,6 +1348,7 @@ impl App {
             home: HomeData::default(),
             plays,
             files: fastframe_file::Writer::new(),
+            plugins,
             listening: None,
             recents: crate::model::CursorList::default(),
             recents_view: std::sync::Arc::from([]),
@@ -14561,6 +14564,7 @@ impl App {
         self.handle_notch_commands();
         self.tick(ctx);
         self.note_listening();
+        crate::plugins::tick(self);
         // MilkDrop runs in a child process and can outlive the main window.
         // Poll it before applying actions because its keys produce actions.
         #[cfg(feature = "milkdrop")]
