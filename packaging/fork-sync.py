@@ -35,7 +35,9 @@ STABLE_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 
 
 class SyncError(Exception):
-    pass
+    def __init__(self, message, upstream_tag=None):
+        super().__init__(message)
+        self.upstream_tag = upstream_tag
 
 
 def git(repo, *args, check=True):
@@ -94,7 +96,7 @@ def merge_upstream(repo, tag):
     conflicts = git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
     git(repo, "merge", "--abort", check=False)
     detail = ", ".join(conflicts) if conflicts else (result.stderr or result.stdout).strip()
-    raise SyncError(f"merging upstream {tag} failed: {detail}")
+    raise SyncError(f"merging upstream {tag} failed: {detail}", tag)
 
 
 def sync(repo, branch, remote, released, bump):
@@ -124,7 +126,7 @@ def sync(repo, branch, remote, released, bump):
     else:
         return {"action": "none", "upstream_tag": tag, "upstream_version": version}
     if manifest_version(repo) != version:
-        raise SyncError(f"{branch} builds version {manifest_version(repo)}, not upstream {version}")
+        raise SyncError(f"{branch} builds version {manifest_version(repo)}, not upstream {version}", tag)
     return {
         "action": "release",
         "upstream_tag": tag,

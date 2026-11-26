@@ -54,7 +54,7 @@ jobs:
           BUMP: ${{ inputs.bump }}
         run: |
           git remote add upstream "$UPSTREAM_URL"
-          gh release list --limit 1000 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/released.txt"
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/released.txt"
           flags=()
           if [ "$BUMP" = "true" ]; then flags+=(--bump); fi
           python3 packaging/fork-sync.py sync --released-file "$RUNNER_TEMP/released.txt" \
@@ -235,7 +235,15 @@ jobs:
           body_path: ${{ runner.temp }}/notes.md
           generate_release_notes: false
           make_latest: true
+          draft: true
           files: dist/*
+      # Public only once every asset is uploaded, so the updater never sees a
+      # release without its signed checksums.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.build.outputs.version }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   report:
     name: Report failure

@@ -116,8 +116,9 @@ class ForkSyncTest(unittest.TestCase):
         self.upstream_release("0.1.1", {"README.md": "upstream edit two\n"})
         commit(self.fork, {"README.md": "fork edit\n"}, "readme fork")
         head = self.head()
-        with self.assertRaisesRegex(fork_sync.SyncError, r"v0\.1\.1 failed: README\.md"):
+        with self.assertRaisesRegex(fork_sync.SyncError, r"v0\.1\.1 failed: README\.md") as raised:
             self.sync()
+        self.assertEqual(raised.exception.upstream_tag, "v0.1.1")
         self.assertEqual(self.head(), head)
         self.assertEqual(git(self.fork, "status", "--porcelain"), "")
         self.assertFalse((self.fork / ".git" / "MERGE_HEAD").exists())
