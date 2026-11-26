@@ -1,0 +1,160 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use super::events::{Event, EventTracker, Snapshot};
+use super::manifest::Manifest;
+use super::runtime::{Runtime, resolve_inside};
+
+const MANIFEST_FILE: &str = "plugin.toml";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Running,
+    /// Stopped; the text says why.
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginInfo {
+    /// Name of the plugin's folder (the manifest id when it parsed).
+    pub id: String,
+    pub manifest: Option<Manifest>,
+    pub status: Status,
+}
+
+/// What the app should do on a plugin's behalf.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Toast { plugin: String, message: String },
+    Disabled { plugin: String, error: String },
+}
+
+struct Plugin {
+    info: PluginInfo,
+    runtime: Option<Runtime>,
+}
+
+/// Owns every loaded plugin. Lives in `App`.
+#[derive(Default)]
+pub struct PluginHost {
+    plugins: Vec<Plugin>,
+    tracker: EventTracker,
+    notices: Vec<Notice>,
+}
+
+impl PluginHost {
+    /// Loads every plugin folder in `dir`. A missing folder means no plugins.
+    pub fn load_dir(&mut self, dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut folders: Vec<_> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        folders.sort();
+        let mut seen = HashSet::new();
+        for folder in folders {
+            let plugin = Self::load_plugin(&dir.join(&folder), &folder, &mut seen);
+            self.adopt(plugin);
+        }
+    }
+
+    pub fn plugins(&self) -> impl Iterator<Item = &PluginInfo> {
+        self.plugins.iter().map(|plugin| &plugin.info)
+    }
+
+    /// Derives events from `now`, delivers them, and returns what plugins
+    /// asked for and which plugins got disabled.
+    pub fn tick(&mut self, now: Option<&Snapshot>) -> Vec<Notice> {
+        let events = self.tracker.update(now);
+        for plugin in &mut self.plugins {
+            Self::deliver(plugin, &events, &mut self.notices);
+        }
+        std::mem::take(&mut self.notices)
+    }
+
+    fn deliver(plugin: &mut Plugin, events: &[Event], notices: &mut Vec<Notice>) {
+        let Some(runtime) = &plugin.runtime else {
+            return;
+        };
+        let failure = events.iter().find_map(|event| runtime.emit(event).err());
+        Self::collect_toasts(&plugin.info.id, runtime, notices);
+        if let Some(error) = failure {
+            plugin.runtime = None;
+            plugin.info.status = Status::Failed(error.clone());
+            notices.push(Notice::Disabled {
+                plugin: plugin.info.id.clone(),
+                error,
+            });
+        }
+    }
+
+    fn collect_toasts(id: &str, runtime: &Runtime, notices: &mut Vec<Notice>) {
+        notices.extend(
+            runtime
+                .take_toasts()
+                .into_iter()
+                .map(|message| Notice::Toast {
+                    plugin: id.to_owned(),
+                    message,
+                }),
+        );
+    }
+
+    fn adopt(&mut self, plugin: Plugin) {
+        if let Some(runtime) = &plugin.runtime {
+            Self::collect_toasts(&plugin.info.id, runtime, &mut self.notices);
+        }
+        if let Status::Failed(error) = &plugin.info.status {
+            self.notices.push(Notice::Disabled {
+                plugin: plugin.info.id.clone(),
+                error: error.clone(),
+            });
+        }
+        self.plugins.push(plugin);
+    }
+
+    fn load_plugin(dir: &Path, folder: &str, seen: &mut HashSet<String>) -> Plugin {
+        let failed = |manifest: Option<Manifest>, error: String| Plugin {
+            info: PluginInfo {
+                id: folder.to_owned(),
+                manifest,
+                status: Status::Failed(error),
+            },
+            runtime: None,
+        };
+        let manifest = match Self::read_manifest(dir) {
+            Ok(manifest) => manifest,
+            Err(error) => return failed(None, error),
+        };
+        if manifest.id != folder {
+            let error = format!("folder name must match the plugin id {:?}", manifest.id);
+            return failed(Some(manifest), error);
+        }
+        if !seen.insert(manifest.id.clone()) {
+            return failed(Some(manifest), "duplicate plugin id".to_owned());
+        }
+        match Runtime::start(&manifest.id, dir, &manifest.entry) {
+            Ok(runtime) => Plugin {
+                info: PluginInfo {
+                    id: manifest.id.clone(),
+                    manifest: Some(manifest),
+                    status: Status::Running,
+                },
+                runtime: Some(runtime),
+            },
+            Err(error) => failed(Some(manifest), error),
+        }
+    }
+
+    fn read_manifest(dir: &Path) -> Result<Manifest, String> {
+        let root = dir.canonicalize().map_err(|error| error.to_string())?;
+        let path = resolve_inside(&root, Path::new(MANIFEST_FILE))
+            .map_err(|_| format!("{MANIFEST_FILE} not found"))?;
+        let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        Manifest::parse(&text).map_err(|error| format!("{MANIFEST_FILE}: {error}"))
+    }
+}
