@@ -313,7 +313,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                     _ => {
                         // Translators: {version} is a version number such as 1.2.0.
-                        gettext(locale, "Update to {version}").replace("{version}", &update.version)
+                        gettext(locale, "Update to {version}")
+                            .replace("{version}", &crate::version::display(&update.version))
                     }
                 };
                 ui.painter()
@@ -642,7 +643,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .on_hover_text(
                         // Translators: {version} is a version number such as 1.2.0.
                         gettext(locale, "Version {version} is available.")
-                            .replace("{version}", &update.version),
+                            .replace("{version}", &crate::version::display(&update.version)),
                     )
                     .clicked()
                 {
