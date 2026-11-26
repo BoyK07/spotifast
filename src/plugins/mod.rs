@@ -63,7 +63,6 @@ pub fn tick(app: &mut App) {
         match notice {
             Notice::Toast { message, .. } => app.toast(message),
             Notice::Disabled { plugin, error } => {
-                log::warn!("plugin {plugin} disabled: {error}");
                 app.toast_error(format!("Plugin {plugin} disabled: {error}"));
             }
         }

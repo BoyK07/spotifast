@@ -6,8 +6,11 @@
 use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use mlua::{ChunkMode, Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use mlua::{
+    ChunkMode, Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, Variadic, VmState,
+};
 
 use super::api::{self, Toasts};
 use super::events::Event;
@@ -16,14 +19,72 @@ use super::events::Event;
 pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
 /// Hook granularity: the budget is checked every this many instructions.
 const HOOK_STEP: u32 = 1_000;
+/// Wall-clock limit for a single call into Lua, independent of the
+/// instruction count (C library functions run without hook ticks).
+const CALL_DEADLINE: Duration = Duration::from_millis(100);
+/// Limits on the pattern-matching functions, which run in C where the hook
+/// cannot interrupt them. Pattern mode is bounded to roughly 1e7 steps: the
+/// worst case grows with the subject length to the power of the number of
+/// quantifiers. Plain `find` is O(subject * pattern).
+const MAX_PLAIN_SUBJECT: usize = 1024 * 1024;
+const MAX_PATTERN_SUBJECT: usize = 4 * 1024;
+const SMALL_SUBJECT: usize = 256;
+const MAX_PATTERN: usize = 256;
+const SMALL_SUBJECT_QUANTIFIERS: usize = 3;
+const MEDIUM_SUBJECT_QUANTIFIERS: usize = 1;
+const MAX_REP_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MOVE_ELEMENTS: u32 = 1_000_000;
 /// Memory one plugin may hold.
 pub const MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
+/// The limits of the current call. Once exhausted, every hook tick fails and
+/// `pcall` and friends re-raise, so a plugin cannot swallow the error and
+/// keep running.
+struct Guard {
+    left: Cell<u32>,
+    deadline: Cell<Instant>,
+    exhausted: Cell<bool>,
+}
+
+impl Guard {
+    fn new() -> Self {
+        Self {
+            left: Cell::new(INSTRUCTION_BUDGET),
+            deadline: Cell::new(Instant::now() + CALL_DEADLINE),
+            exhausted: Cell::new(false),
+        }
+    }
+
+    fn arm(&self) {
+        self.left.set(INSTRUCTION_BUDGET);
+        self.deadline.set(Instant::now() + CALL_DEADLINE);
+        self.exhausted.set(false);
+    }
+
+    fn tick(&self) -> mlua::Result<VmState> {
+        let left = self.left.get();
+        if self.exhausted.get() || left < HOOK_STEP || Instant::now() >= self.deadline.get() {
+            self.exhausted.set(true);
+            return Err(budget_error());
+        }
+        self.left.set(left - HOOK_STEP);
+        Ok(VmState::Continue)
+    }
+}
+
+fn hook_triggers() -> HookTriggers {
+    HookTriggers::new().every_nth_instruction(HOOK_STEP)
+}
+
+fn budget_error() -> mlua::Error {
+    mlua::Error::runtime("instruction budget exceeded")
+}
+
 pub struct Runtime {
     lua: Lua,
     handlers: Table,
-    budget: Rc<Cell<u32>>,
+    guard: Rc<Guard>,
     toasts: Toasts,
 }
 
@@ -38,23 +99,13 @@ impl Runtime {
         )
         .map_err(|error| error.to_string())?;
         let toasts = Toasts::default();
-        let budget = Rc::new(Cell::new(INSTRUCTION_BUDGET));
+        let guard = Rc::new(Guard::new());
 
         let setup = || -> mlua::Result<Table> {
-            restrict_base(&lua)?;
+            restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
-            let counter = Rc::clone(&budget);
-            lua.set_hook(
-                HookTriggers::new().every_nth_instruction(HOOK_STEP),
-                move |_, _| {
-                    let left = counter.get();
-                    if left < HOOK_STEP {
-                        return Err(mlua::Error::runtime("instruction budget exceeded"));
-                    }
-                    counter.set(left - HOOK_STEP);
-                    Ok(VmState::Continue)
-                },
-            )?;
+            let ticking = Rc::clone(&guard);
+            lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
             let handlers = api::install(&lua, plugin_id, &toasts)?;
             install_require(&lua, root.clone())?;
             Ok(handlers)
@@ -63,7 +114,7 @@ impl Runtime {
         let runtime = Self {
             lua,
             handlers,
-            budget,
+            guard,
             toasts,
         };
         runtime.run_file(&entry)?;
@@ -72,7 +123,7 @@ impl Runtime {
 
     fn run_file(&self, path: &Path) -> Result<(), String> {
         let source = read_source(path)?;
-        self.budget.set(INSTRUCTION_BUDGET);
+        self.guard.arm();
         self.lua
             .load(source)
             .set_name(format!(
@@ -99,7 +150,7 @@ impl Runtime {
             .collect::<mlua::Result<Vec<_>>>()?;
         for handler in handlers {
             let payload = api::payload(&self.lua, event)?;
-            self.budget.set(INSTRUCTION_BUDGET);
+            self.guard.arm();
             handler.call::<()>(payload)?;
         }
         Ok(())
@@ -112,7 +163,7 @@ impl Runtime {
     /// Runs a chunk of Lua source in the sandbox. Test support.
     #[cfg(test)]
     pub fn eval<T: mlua::FromLuaMulti>(&self, source: &str) -> Result<T, String> {
-        self.budget.set(INSTRUCTION_BUDGET);
+        self.guard.arm();
         self.lua
             .load(source)
             .eval()
@@ -120,21 +171,129 @@ impl Runtime {
     }
 }
 
-/// Drops the base functions that read files and pins `load` to text mode, so
-/// no binary chunk can be loaded.
-fn restrict_base(lua: &Lua) -> mlua::Result<()> {
+/// Drops the base functions that read files, pins `load` to text mode (no
+/// binary chunks), makes the error-catching functions re-raise an exhausted
+/// budget, and caps the library functions that run long inside C.
+fn restrict_base(lua: &Lua, guard: &Rc<Guard>) -> mlua::Result<()> {
     let globals = lua.globals();
     for name in ["dofile", "loadfile", "require"] {
         globals.set(name, Value::Nil)?;
     }
+    let state = Rc::clone(guard);
+    let reraise = lua.create_function(move |_, results: Variadic<Value>| {
+        if state.exhausted.get() {
+            return Err(budget_error());
+        }
+        Ok(results)
+    })?;
+    let ticking = Rc::clone(guard);
+    let new_thread = lua.create_function(move |lua, body: Function| {
+        let thread = lua.create_thread(body)?;
+        let ticking = Rc::clone(&ticking);
+        thread.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
+        Ok(thread)
+    })?;
     lua.load(
         r#"
-        local raw_load = load
+        local reraise, new_thread, max_plain, max_subject, small_subject, max_pattern,
+              small_quantifiers, medium_quantifiers, max_rep, max_move = ...
+        local raw_load, raw_pcall, raw_xpcall = load, pcall, xpcall
+        local raw_resume, pack, unpack = coroutine.resume, table.pack, table.unpack
+        coroutine.create = new_thread
+        coroutine.wrap = function(body)
+          local thread = new_thread(body)
+          return function(...)
+            local results = pack(raw_resume(thread, ...))
+            if not results[1] then error(results[2], 0) end
+            return unpack(results, 2, results.n)
+          end
+        end
         load = function(chunk, name, _, ...) return raw_load(chunk, name, "t", ...) end
+        pcall = function(...) return reraise(raw_pcall(...)) end
+        xpcall = function(...) return reraise(raw_xpcall(...)) end
+        coroutine.resume = function(...) return reraise(raw_resume(...)) end
+
+        local raw_gsub, raw_find = string.gsub, string.find
+        local function text(value)
+          if type(value) == "number" then return tostring(value) end
+          return value
+        end
+        local function refuse(name, why)
+          error("string." .. name .. ": " .. why .. " for plugin sandbox", 3)
+        end
+        for _, name in ipairs({ "find", "match", "gmatch", "gsub" }) do
+          local raw = string[name]
+          string[name] = function(subject, pattern, init, extra, ...)
+            local text_subject, text_pattern = text(subject), text(pattern)
+            local plain = name == "find" and extra
+            if type(text_subject) == "string" and #text_subject > max_plain then
+              refuse(name, "subject too long")
+            end
+            if type(text_pattern) == "string" then
+              if #text_pattern > max_pattern then
+                refuse(name, "pattern too long")
+              end
+              if not plain then
+                local length = type(text_subject) == "string" and #text_subject or 0
+                if length > max_subject then
+                  refuse(name, "subject too long for pattern matching (use plain find, spotifast.text.split or spotifast.json)")
+                end
+                local _, quantifiers = raw_gsub(text_pattern, "[%*%+%-%?]", "")
+                local allowed = length <= small_subject and small_quantifiers or medium_quantifiers
+                if quantifiers > allowed
+                  or raw_find(text_pattern, "%b", 1, true)
+                  or raw_find(text_pattern, "%f", 1, true)
+                  or raw_find(text_pattern, "%%[1-9]") then
+                  refuse(name, "pattern too complex")
+                end
+              end
+            end
+            if name == "gsub" and type(init) == "string" and #init > max_pattern then
+              refuse(name, "replacement too long")
+            end
+            return raw(subject, pattern, init, extra, ...)
+          end
+        end
+
+        local raw_setmetatable = setmetatable
+        setmetatable = function(target, metatable)
+          if type(metatable) == "table" and rawget(metatable, "__gc") ~= nil then
+            error("__gc is not available in the plugin sandbox", 2)
+          end
+          return raw_setmetatable(target, metatable)
+        end
+
+        local raw_move = table.move
+        table.move = function(source, first, last, ...)
+          if type(first) == "number" and type(last) == "number" and last - first >= max_move then
+            error("table.move: range too large for plugin sandbox", 2)
+          end
+          return raw_move(source, first, last, ...)
+        end
+
+        local raw_rep = string.rep
+        string.rep = function(s, n, sep)
+          local unit = #tostring(s) + (sep ~= nil and #tostring(sep) or 0)
+          if unit * (tonumber(n) or 0) > max_rep then
+            error("string.rep: result too large", 2)
+          end
+          return raw_rep(s, n, sep)
+        end
         "#,
     )
     .set_mode(ChunkMode::Text)
-    .exec()
+    .call::<()>((
+        reraise,
+        new_thread,
+        MAX_PLAIN_SUBJECT,
+        MAX_PATTERN_SUBJECT,
+        SMALL_SUBJECT,
+        MAX_PATTERN,
+        SMALL_SUBJECT_QUANTIFIERS,
+        MEDIUM_SUBJECT_QUANTIFIERS,
+        MAX_REP_BYTES,
+        MAX_MOVE_ELEMENTS,
+    ))
 }
 
 /// `require "a.b"` loads `<plugin>/a/b.lua` and nothing outside the plugin

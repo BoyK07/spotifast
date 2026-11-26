@@ -3,13 +3,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use mlua::{Function, Lua, Table, Variadic};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value, Variadic};
 
 use super::events::{EVENT_NAMES, Event};
 use super::manifest::API_VERSION;
 
 const MAX_PENDING_TOASTS: usize = 16;
 const MAX_TOAST_CHARS: usize = 200;
+const MAX_JSON_BYTES: usize = 256 * 1024;
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 pub type Toasts = Rc<RefCell<Vec<String>>>;
 
@@ -59,8 +61,55 @@ pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts) -> mlua::Result<Tabl
     api.set("log", log.clone())?;
     lua.globals().set("print", log)?;
 
+    api.set("json", json_helpers(lua)?)?;
+    api.set("text", text_helpers(lua)?)?;
+
     lua.globals().set("spotifast", api)?;
     Ok(handlers)
+}
+
+fn json_helpers(lua: &Lua) -> mlua::Result<Table> {
+    let json = lua.create_table()?;
+    json.set(
+        "decode",
+        lua.create_function(|lua, text: String| {
+            if text.len() > MAX_JSON_BYTES {
+                return Err(mlua::Error::runtime("json.decode: input too large"));
+            }
+            let value: serde_json::Value =
+                serde_json::from_str(&text).map_err(mlua::Error::external)?;
+            lua.to_value(&value)
+        })?,
+    )?;
+    json.set(
+        "encode",
+        lua.create_function(|lua, value: Value| {
+            let value: serde_json::Value = lua.from_value(value)?;
+            let text = serde_json::to_string(&value).map_err(mlua::Error::external)?;
+            if text.len() > MAX_JSON_BYTES {
+                return Err(mlua::Error::runtime("json.encode: output too large"));
+            }
+            Ok(text)
+        })?,
+    )?;
+    Ok(json)
+}
+
+fn text_helpers(lua: &Lua) -> mlua::Result<Table> {
+    let text = lua.create_table()?;
+    text.set(
+        "split",
+        lua.create_function(|lua, (subject, separator): (String, String)| {
+            if separator.is_empty() {
+                return Err(mlua::Error::runtime("text.split: empty separator"));
+            }
+            if subject.len() > MAX_TEXT_BYTES {
+                return Err(mlua::Error::runtime("text.split: input too large"));
+            }
+            lua.create_sequence_from(subject.split(separator.as_str()))
+        })?,
+    )?;
+    Ok(text)
 }
 
 fn join_values(values: &[mlua::Value]) -> String {

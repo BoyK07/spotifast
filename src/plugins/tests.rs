@@ -319,13 +319,169 @@ fn memory_limit_stops_a_plugin_that_allocates_too_much() {
     plugin(
         &root,
         "hungry",
-        r#"spotifast.on("track_changed", function() local s = string.rep("x", 200 * 1024 * 1024) end)"#,
+        r#"spotifast.on("track_changed", function() local s = "x" for _ = 1, 30 do s = s .. s end end)"#,
     );
     let mut host = host_for(&root);
     assert_eq!(status(&host, "hungry"), Status::Running);
     host.tick(Some(&track("u", "T", true)));
     let error = failure(&host, "hungry");
     assert!(error.contains("memory"), "{error}");
+}
+
+#[test]
+fn pcall_cannot_swallow_an_exhausted_budget() {
+    let root = temp_root();
+    plugin(
+        &root,
+        "defiant",
+        r#"spotifast.on("track_changed", function()
+             while true do pcall(function() while true do end end) end
+           end)"#,
+    );
+    plugin(
+        &root,
+        "xpcaller",
+        r#"spotifast.on("track_changed", function()
+             while true do xpcall(function() while true do end end, function() end) end
+           end)"#,
+    );
+    plugin(
+        &root,
+        "coroutiner",
+        r#"spotifast.on("track_changed", function()
+             while true do
+               local co = coroutine.create(function() while true do end end)
+               coroutine.resume(co)
+             end
+           end)"#,
+    );
+    plugin(
+        &root,
+        "wrapper",
+        r#"spotifast.on("track_changed", function()
+             while true do
+               local spin = coroutine.wrap(function() while true do end end)
+               pcall(spin)
+             end
+           end)"#,
+    );
+    let mut host = host_for(&root);
+    let started = std::time::Instant::now();
+    host.tick(Some(&track("u", "T", true)));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(failure(&host, "defiant").contains("instruction budget"));
+    assert!(failure(&host, "xpcaller").contains("instruction budget"));
+    assert!(failure(&host, "coroutiner").contains("instruction budget"));
+    assert!(failure(&host, "wrapper").contains("instruction budget"));
+}
+
+#[test]
+fn pattern_and_rep_calls_that_could_stall_the_ui_are_refused() {
+    let probe = runtime("");
+    for call in [
+        r#"return ("a"):rep(100 * 1024 * 1024)"#,
+        r#"return ("ab"):rep(3 * 1024 * 1024, "-")"#,
+        r#"return string.find(string.rep("a", 40000), "a")"#,
+        r#"return string.match("a", string.rep("a", 300))"#,
+        r#"return string.gsub("a", ("a?"):rep(20), "")"#,
+        r#"return string.gmatch(string.rep("a", 40000), "a")"#,
+    ] {
+        let result: Result<mlua::Value, String> = probe.eval(call);
+        assert!(result.is_err(), "{call} must be refused");
+    }
+    for call in [
+        r#"return string.find(string.rep("a", 5000), ".-x")"#,
+        r#"return string.match("x", "%bxy")"#,
+        r#"return string.find("x", "%f[%a]")"#,
+        r#"return string.gsub("x", "a*b*c*d*", "")"#,
+        r#"return string.find(string.rep("a", 1000), "a-b-")"#,
+        r#"return string.find(string.rep("a", 1000), "a-b-", 1, false)"#,
+        r#"return string.match("aa", "(a)%1")"#,
+        r#"return string.find(string.rep("a", 300), string.rep("b", 300), 1, true)"#,
+        r#"return string.find(12345, string.rep("1", 300))"#,
+        r#"return string.gmatch(string.rep("a", 5000), "a")"#,
+        r#"return string.gsub("abc", "b", string.rep("r", 300))"#,
+    ] {
+        let error = probe.eval::<mlua::Value>(call).expect_err(call);
+        assert!(error.contains("plugin sandbox"), "{call}: {error}");
+    }
+    let tiers: bool = probe
+        .eval(
+            r#"local small = string.rep("a", 256)
+               local medium = string.rep("a", 4096)
+               return string.find(small, ".-.-.-x") == nil
+                 and string.find(medium, ".-x") == nil
+                 and string.find(12345, "3") == 3"#,
+        )
+        .expect("allowed tiers run");
+    assert!(tiers);
+    let fine: String = probe
+        .eval(r#"return ("ab"):rep(3, "-") .. ("x-y"):match("(%a)-") .. ("a.b"):gsub("%.", "!")"#)
+        .expect("ordinary calls still work");
+    assert_eq!(fine, "ab-ab-abxa!b");
+}
+
+#[test]
+fn worst_case_pattern_on_a_small_subject_is_fast_and_plain_find_stays_allowed() {
+    let probe = runtime("");
+    let started = std::time::Instant::now();
+    let none: bool = probe
+        .eval(r#"return string.find(string.rep("a", 256), ".-.-.-x") == nil"#)
+        .expect("small subject with two quantifiers runs");
+    assert!(none);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let at: i64 = probe
+        .eval(r#"return string.find(string.rep("a", 100000) .. "b.c", "b.c", 1, true)"#)
+        .expect("plain find on a long subject");
+    assert_eq!(at, 100001);
+}
+
+#[test]
+fn json_and_text_helpers_replace_heavy_patterns() {
+    let probe = runtime("");
+    let title: String = probe
+        .eval(r#"return spotifast.json.decode('{"a":{"b":["x","y"]}}').a.b[2]"#)
+        .expect("decode");
+    assert_eq!(title, "y");
+    let encoded: String = probe
+        .eval(r#"return spotifast.json.encode({ n = 1 })"#)
+        .expect("encode");
+    assert_eq!(encoded, r#"{"n":1}"#);
+    let parts: String = probe
+        .eval(r#"return table.concat(spotifast.text.split("a,b,,c", ","), "|")"#)
+        .expect("split");
+    assert_eq!(parts, "a|b||c");
+    assert!(
+        probe
+            .eval::<mlua::Value>(r#"return spotifast.json.decode("{")"#)
+            .is_err()
+    );
+    assert!(
+        probe
+            .eval::<mlua::Value>(r#"return spotifast.json.decode(string.rep(" ", 300000))"#)
+            .is_err()
+    );
+    assert!(
+        probe
+            .eval::<mlua::Value>(r#"return spotifast.text.split("a", "")"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn finalizers_and_huge_table_moves_are_refused() {
+    let probe = runtime("");
+    for call in [
+        r#"return setmetatable({}, { __gc = function() while true do end end })"#,
+        r#"return table.move({}, 1, 1 << 40, 1, {})"#,
+    ] {
+        let error = probe.eval::<mlua::Value>(call).expect_err(call);
+        assert!(error.contains("plugin sandbox"), "{call}: {error}");
+    }
+    let ok: bool = probe
+        .eval(r#"local t = table.move({ 1, 2, 3 }, 1, 3, 1, {}); return #t == 3 and getmetatable(setmetatable({}, {})) ~= nil"#)
+        .expect("ordinary use works");
+    assert!(ok);
 }
 
 #[test]

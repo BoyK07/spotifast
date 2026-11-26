@@ -214,7 +214,7 @@ aes = "0.8"
 ctr = "0.9"
 
 # Lua 5.4 compiled into the binary runs the plugins; toml reads their manifests.
-mlua = { version = "0.11", features = ["lua54", "vendored"] }
+mlua = { version = "0.11", features = ["lua54", "vendored", "serialize"] }
 toml = "1"
 
 [target.'cfg(unix)'.dependencies]
