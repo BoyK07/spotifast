@@ -42,7 +42,7 @@ jobs:
     steps:
       # A token with the workflow scope is needed to push upstream merges
       # that change .github/workflows; the default token cannot.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 0
@@ -71,11 +71,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.sync.outputs.head }}
-      - uses: dtolnay/rust-toolchain@1.98.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@516c5a67e611cdaf2ef0bb5d78620e3c7d245fe6 # 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: false
       - name: GUI build dependencies
@@ -98,10 +98,10 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       display: ${{ steps.version.outputs.display }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.sync.outputs.head }}
-      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: dtolnay/rust-toolchain@516c5a67e611cdaf2ef0bb5d78620e3c7d245fe6 # 1.98.0
         with:
           targets: ${{ env.TARGET }}
       # The build version and the fork's links exist in the working tree
@@ -125,7 +125,7 @@ jobs:
       # runner image no longer satisfies; Ninja inside the MSVC environment
       # builds the same thing. dumpbin below needs this environment too.
       - name: MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
       - run: cargo build --locked --release --target ${{ env.TARGET }}
@@ -160,56 +160,74 @@ jobs:
           cd dist
           7z a "$name.zip" "$name"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-zip
           path: dist/*.zip
           if-no-files-found: error
 
-  publish:
-    name: GitHub release
+  # The only job that sees the signing key, and only in the signing step.
+  # It runs no third-party action; the runner's own Ruby installs the gem.
+  sign:
+    name: Checksums and signature
     needs: [sync, test, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.sync.outputs.head }}
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: windows-zip
           path: dist
-      - name: Source archive, checksums and release notes
+      - name: Source archive and checksums
         env:
           VERSION: ${{ needs.build.outputs.version }}
-          DISPLAY_VERSION: ${{ needs.build.outputs.display }}
-          UPSTREAM_TAG: ${{ needs.sync.outputs.upstream_tag }}
-          REVISION: ${{ needs.sync.outputs.revision }}
         run: |
-          git archive --format=tar.gz --prefix="spotifast-v${VERSION}/" \
-            --output="dist/spotifast-v${VERSION}-source.tar.gz" HEAD
+          git archive --format=tar.gz --prefix="spotifast-v${VERSION}/"             --output="dist/spotifast-v${VERSION}-source.tar.gz" HEAD
           python3 packaging/release-names.py dist "v${VERSION}"
-          python3 packaging/fork-sync.py notes --upstream-tag "$UPSTREAM_TAG" \
-            --revision "$REVISION" --display "$DISPLAY_VERSION" > "$RUNNER_TEMP/notes.md"
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '4.0'
       # Signs the manifest release-names.py wrote, then checks the signature
       # and every listed file against the committed public key.
       - name: Sign checksums
         env:
           SPOTIFAST_UPDATE_SIGNING_KEY: ${{ secrets.SPOTIFAST_UPDATE_SIGNING_KEY }}
+          GEM_HOME: ${{ runner.temp }}/gems
         run: |
           gem install native-packages --version 0.11.0 --no-document
-          native-packages sign-checksums dist/checksums.txt \
-            --public-key assets/update-public-key.hex \
-            --key-env SPOTIFAST_UPDATE_SIGNING_KEY
-          native-packages verify-checksums dist/checksums.txt \
-            --public-key assets/update-public-key.hex
-      - uses: softprops/action-gh-release@v2
+          "$GEM_HOME/bin/native-packages" sign-checksums dist/checksums.txt             --public-key assets/update-public-key.hex             --key-env SPOTIFAST_UPDATE_SIGNING_KEY
+          "$GEM_HOME/bin/native-packages" verify-checksums dist/checksums.txt             --public-key assets/update-public-key.hex
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: GitHub release
+    needs: [sync, build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.sync.outputs.head }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-files
+          path: dist
+      - name: Release notes
+        env:
+          DISPLAY_VERSION: ${{ needs.build.outputs.display }}
+          UPSTREAM_TAG: ${{ needs.sync.outputs.upstream_tag }}
+          REVISION: ${{ needs.sync.outputs.revision }}
+        run: |
+          python3 packaging/fork-sync.py notes --upstream-tag "$UPSTREAM_TAG"             --revision "$REVISION" --display "$DISPLAY_VERSION" > "$RUNNER_TEMP/notes.md"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ needs.build.outputs.version }}
           target_commitish: ${{ needs.sync.outputs.head }}
@@ -221,7 +239,7 @@ jobs:
 
   report:
     name: Report failure
-    needs: [sync, test, build, publish]
+    needs: [sync, test, build, sign, publish]
     if: failure()
     runs-on: ubuntu-24.04
     permissions:
@@ -232,7 +250,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_TAG: ${{ needs.sync.outputs.upstream_tag }}
           FAILURE: ${{ needs.sync.outputs.failure }}
-          RESULTS: sync=${{ needs.sync.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} publish=${{ needs.publish.result }}
+          RESULTS: sync=${{ needs.sync.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} sign=${{ needs.sign.result }} publish=${{ needs.publish.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="Fork release failed${UPSTREAM_TAG:+: $UPSTREAM_TAG}"
