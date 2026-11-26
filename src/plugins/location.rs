@@ -7,3 +7,9 @@ use crate::paths::AppDirs;
 pub fn plugins_dir(dirs: &AppDirs) -> PathBuf {
     dirs.config.join("plugins")
 }
+
+/// Which plugins are enabled, and whatever else the host remembers about
+/// them. Lives beside the settings file, never inside it.
+pub fn state_file(dirs: &AppDirs) -> PathBuf {
+    dirs.config.join("plugins.json")
+}
