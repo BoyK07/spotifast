@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use super::events::{Event, EventTracker, Snapshot};
+use super::events::{Event, EventTracker};
 use super::manifest::Manifest;
+use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
 
 const MANIFEST_FILE: &str = "plugin.toml";
@@ -40,6 +42,7 @@ pub struct PluginHost {
     plugins: Vec<Plugin>,
     tracker: EventTracker,
     notices: Vec<Notice>,
+    link: Link,
 }
 
 impl PluginHost {
@@ -57,7 +60,7 @@ impl PluginHost {
         folders.sort();
         let mut seen = HashSet::new();
         for folder in folders {
-            let plugin = Self::load_plugin(&dir.join(&folder), &folder, &mut seen);
+            let plugin = self.load_plugin(&dir.join(&folder), &folder, &mut seen);
             self.adopt(plugin);
         }
     }
@@ -66,10 +69,32 @@ impl PluginHost {
         self.plugins.iter().map(|plugin| &plugin.info)
     }
 
-    /// Derives events from `now`, delivers them, and returns what plugins
-    /// asked for and which plugins got disabled.
-    pub fn tick(&mut self, now: Option<&Snapshot>) -> Vec<Notice> {
-        let events = self.tracker.update(now);
+    /// Whether a tick has anything to do: a running plugin, or notices from
+    /// loading that still wait for delivery. Lets the app skip building
+    /// observations nobody reads.
+    pub fn needs_tick(&self) -> bool {
+        !self.notices.is_empty() || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
+    }
+
+    /// How often `position` events fire while playing.
+    pub fn set_position_interval(&mut self, interval: Duration) {
+        self.tracker.set_position_interval(interval);
+    }
+
+    /// What plugins asked the player to do since the last call.
+    pub fn take_controls(&mut self) -> Vec<Control> {
+        self.link.take_controls()
+    }
+
+    /// Derives events from `observation`, delivers them, and returns what
+    /// plugins asked for and which plugins got disabled.
+    pub fn tick(&mut self, observation: Observation) -> Vec<Notice> {
+        self.tick_at(observation, Instant::now())
+    }
+
+    pub(super) fn tick_at(&mut self, observation: Observation, at: Instant) -> Vec<Notice> {
+        let events = self.tracker.update(&observation, at);
+        self.link.observe(observation);
         for plugin in &mut self.plugins {
             Self::deliver(plugin, &events, &mut self.notices);
         }
@@ -117,7 +142,7 @@ impl PluginHost {
         self.plugins.push(plugin);
     }
 
-    fn load_plugin(dir: &Path, folder: &str, seen: &mut HashSet<String>) -> Plugin {
+    fn load_plugin(&self, dir: &Path, folder: &str, seen: &mut HashSet<String>) -> Plugin {
         let failed = |manifest: Option<Manifest>, error: String| Plugin {
             info: PluginInfo {
                 id: folder.to_owned(),
@@ -137,7 +162,7 @@ impl PluginHost {
         if !seen.insert(manifest.id.clone()) {
             return failed(Some(manifest), "duplicate plugin id".to_owned());
         }
-        match Runtime::start(&manifest.id, dir, &manifest.entry) {
+        match Runtime::start(&manifest.id, dir, &manifest.entry, &self.link) {
             Ok(runtime) => Plugin {
                 info: PluginInfo {
                     id: manifest.id.clone(),

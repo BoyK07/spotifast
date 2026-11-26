@@ -7,6 +7,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value, Variadic};
 
 use super::events::{EVENT_NAMES, Event};
 use super::manifest::API_VERSION;
+use super::player::{self, Link};
 
 const MAX_PENDING_TOASTS: usize = 16;
 const MAX_TOAST_CHARS: usize = 200;
@@ -17,7 +18,7 @@ pub type Toasts = Rc<RefCell<Vec<String>>>;
 
 /// Installs `spotifast` and returns the table the handlers are stored in
 /// (event name -> list of functions).
-pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts) -> mlua::Result<Table> {
+pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts, link: &Link) -> mlua::Result<Table> {
     let handlers = lua.create_table()?;
     let api = lua.create_table()?;
     api.set("api_version", API_VERSION)?;
@@ -63,6 +64,7 @@ pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts) -> mlua::Result<Tabl
 
     api.set("json", json_helpers(lua)?)?;
     api.set("text", text_helpers(lua)?)?;
+    player::install(lua, &api, link)?;
 
     lua.globals().set("spotifast", api)?;
     Ok(handlers)
@@ -121,22 +123,12 @@ fn join_values(values: &[mlua::Value]) -> String {
 }
 
 pub fn payload(lua: &Lua, event: &Event) -> mlua::Result<Table> {
+    if let Event::TrackChanged(track) = event {
+        return player::snapshot_table(lua, track);
+    }
     let table = lua.create_table()?;
     match event {
-        Event::TrackChanged(track) => {
-            table.set("uri", track.uri.as_str())?;
-            table.set("title", track.title.as_str())?;
-            table.set(
-                "artists",
-                lua.create_sequence_from(track.artists.iter().map(String::as_str))?,
-            )?;
-            table.set("album", track.album.as_str())?;
-            table.set("art_url", track.art_url.as_deref())?;
-            table.set("duration_ms", track.duration_ms)?;
-            table.set("position_ms", track.position_ms)?;
-            table.set("playing", track.playing)?;
-            table.set("is_episode", track.is_episode)?;
-        }
+        Event::TrackChanged(_) => {}
         Event::PlaybackChanged {
             playing,
             position_ms,
@@ -144,6 +136,27 @@ pub fn payload(lua: &Lua, event: &Event) -> mlua::Result<Table> {
             table.set("playing", *playing)?;
             table.set("position_ms", *position_ms)?;
         }
+        Event::Position {
+            position_ms,
+            duration_ms,
+        } => {
+            table.set("position_ms", *position_ms)?;
+            table.set("duration_ms", *duration_ms)?;
+        }
+        Event::QueueChanged { count } => table.set("count", *count)?,
+        Event::LyricsLoaded {
+            uri,
+            synced,
+            instrumental,
+            lines,
+        } => {
+            table.set("uri", uri.as_str())?;
+            table.set("synced", *synced)?;
+            table.set("instrumental", *instrumental)?;
+            table.set("lines", *lines)?;
+        }
+        Event::ThemeChanged { dark } => table.set("dark", *dark)?,
+        Event::WindowChanged(window) => table.set("window", window.as_str())?,
     }
     Ok(table)
 }

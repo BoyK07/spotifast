@@ -2676,6 +2676,12 @@ impl App {
         self.art_palettes.get(&url).map(Vec::as_slice)
     }
 
+    /// The colours of the art at `url`, asking for them when not known yet.
+    pub fn art_palette_for(&mut self, url: &str) -> Option<&[[u8; 3]]> {
+        self.tint_for(Some(url));
+        self.art_palettes.get(url).map(Vec::as_slice)
+    }
+
     pub fn tint_for(&mut self, url: Option<&str>) -> Option<Color32> {
         let url = url?;
         if let Some(color) = self.accents.get(url) {

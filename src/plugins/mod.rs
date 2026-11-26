@@ -10,6 +10,7 @@ mod events;
 mod host;
 mod location;
 mod manifest;
+mod player;
 mod runtime;
 
 #[cfg(test)]
@@ -19,9 +20,13 @@ pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
 pub use location::plugins_dir;
 pub use manifest::{API_VERSION, Manifest};
+pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
 
+use crate::api::models::PlayableItem;
 use crate::app::{App, NowPlaying};
+use crate::model::{Action, Loadable};
 use crate::paths::AppDirs;
+use crate::player::RepeatMode;
 
 impl PluginHost {
     /// Loads every plugin found in the plugins folder of `dirs`.
@@ -29,6 +34,26 @@ impl PluginHost {
         let mut host = Self::default();
         host.load_dir(&plugins_dir(dirs));
         host
+    }
+}
+
+impl From<RepeatMode> for Repeat {
+    fn from(mode: RepeatMode) -> Self {
+        match mode {
+            RepeatMode::Off => Self::Off,
+            RepeatMode::Context => Self::Context,
+            RepeatMode::Track => Self::Track,
+        }
+    }
+}
+
+impl From<Repeat> for RepeatMode {
+    fn from(repeat: Repeat) -> Self {
+        match repeat {
+            Repeat::Off => Self::Off,
+            Repeat::Context => Self::Context,
+            Repeat::Track => Self::Track,
+        }
     }
 }
 
@@ -48,23 +73,130 @@ impl From<&NowPlaying> for Snapshot {
             position_ms: now.position_ms,
             playing: now.playing,
             is_episode: now.is_episode,
+            shuffle: now.shuffle,
+            repeat: now.repeat.into(),
+            volume_percent: now.volume_percent,
+            device: now.device_name.clone(),
         }
     }
 }
 
-/// Per-tick hook: derives events from the now-playing snapshot, runs the
-/// plugins and applies what they asked for.
+impl From<&PlayableItem> for QueueItem {
+    fn from(item: &PlayableItem) -> Self {
+        Self {
+            uri: item.uri().to_owned(),
+            title: item.name().to_owned(),
+            subtitle: item.subtitle(),
+            duration_ms: item.duration_ms(),
+            is_episode: matches!(item, PlayableItem::Episode(_)),
+        }
+    }
+}
+
+/// The existing app action a plugin's request stands for.
+pub fn control_action(control: Control) -> Action {
+    match control {
+        Control::TogglePlay => Action::TogglePlay,
+        Control::Next => Action::Next,
+        Control::Previous => Action::Previous,
+        Control::Seek(position_ms) => Action::Seek(position_ms),
+        Control::SetVolume(percent) => Action::SetVolume(percent),
+        Control::SetShuffle(on) => Action::SetShuffle(on),
+        Control::SetRepeat(repeat) => Action::SetRepeat(repeat.into()),
+        Control::AddToQueue { uri, label } => Action::AddToQueue { uri, label },
+        Control::PlayUri(uri) if uri.contains(":track:") || uri.contains(":episode:") => {
+            Action::PlayUris {
+                uris: vec![uri],
+                index: 0,
+            }
+        }
+        Control::PlayUri(uri) => Action::PlayContext {
+            uri,
+            offset_uri: None,
+            offset_index: None,
+        },
+    }
+}
+
+fn observe(app: &mut App) -> Observation {
+    let playing = app.now_playing().filter(|now| !now.resuming);
+    let cover_url = playing
+        .as_ref()
+        .and_then(|now| now.art_small.clone().or_else(|| now.art_url.clone()));
+    let cover_palette =
+        cover_url.and_then(|url| app.art_palette_for(&url).map(<[[u8; 3]]>::to_vec));
+    let queue = match &app.queue {
+        Loadable::Loaded(queue) => queue.queue.iter().map(QueueItem::from).collect(),
+        _ => Vec::new(),
+    };
+    let lyrics = app
+        .lyrics_uri
+        .as_ref()
+        .zip(app.lyrics.get().and_then(Option::as_ref))
+        .map(|(uri, lyrics)| LyricsView {
+            uri: uri.clone(),
+            synced: lyrics.synced,
+            instrumental: lyrics.instrumental,
+            lines: lyrics
+                .lines
+                .iter()
+                .map(|line| LyricLine {
+                    at_ms: line.at_ms,
+                    text: line.text.clone(),
+                })
+                .collect(),
+        });
+    let palette = &app.palette;
+    let colors = [
+        ("window", palette.window),
+        ("panel", palette.panel),
+        ("surface", palette.surface),
+        ("outline", palette.outline),
+        ("text", palette.text),
+        ("secondary", palette.secondary),
+        ("dim", palette.dim),
+        ("accent", palette.accent),
+        ("on_accent", palette.on_accent),
+        ("danger", palette.danger),
+        ("warning", palette.warning),
+    ]
+    .into_iter()
+    .map(|(name, color)| (name, color.to_array()))
+    .collect();
+    Observation {
+        now: playing.as_ref().map(Snapshot::from),
+        queue,
+        lyrics,
+        cover_palette,
+        theme: Theme {
+            dark: palette.dark,
+            colors,
+        },
+        window: if app.settings.winamp_window {
+            Window::Mini
+        } else {
+            Window::Main
+        },
+    }
+}
+
+/// Per-tick hook: derives events from what the app shows, runs the plugins
+/// and applies what they asked for.
 pub fn tick(app: &mut App) {
-    let snapshot = app
-        .now_playing()
-        .filter(|now| !now.resuming)
-        .map(|now| Snapshot::from(&now));
-    for notice in app.plugins.tick(snapshot.as_ref()) {
+    if !app.plugins.needs_tick() {
+        return;
+    }
+    let observation = observe(app);
+    let notices = app.plugins.tick(observation);
+    for notice in notices {
         match notice {
             Notice::Toast { message, .. } => app.toast(message),
             Notice::Disabled { plugin, error } => {
                 app.toast_error(format!("Plugin {plugin} disabled: {error}"));
             }
         }
+    }
+    for control in app.plugins.take_controls() {
+        app.actions.push(control_action(control));
     }
 }

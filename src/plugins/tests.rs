@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::player::Link;
 use super::runtime::Runtime;
 use super::*;
 
@@ -51,6 +52,17 @@ fn track(uri: &str, title: &str, playing: bool) -> Snapshot {
         position_ms: 0,
         playing,
         is_episode: false,
+        shuffle: false,
+        repeat: Repeat::Off,
+        volume_percent: 50,
+        device: Some("Desk".into()),
+    }
+}
+
+fn seen(now: Option<Snapshot>) -> Observation {
+    Observation {
+        now,
+        ..Observation::default()
     }
 }
 
@@ -81,7 +93,8 @@ fn toasts(notices: &[Notice]) -> Vec<&str> {
 fn runtime(lua: &str) -> Runtime {
     let root = temp_root();
     plugin(&root, "probe", lua);
-    Runtime::start("probe", &root.join("probe"), "main.lua").expect("probe starts")
+    Runtime::start("probe", &root.join("probe"), "main.lua", &Link::default())
+        .expect("probe starts")
 }
 
 #[test]
@@ -180,11 +193,11 @@ fn track_changed_reaches_the_plugin_and_its_toast_comes_back() {
         r#"spotifast.on("track_changed", function(t) spotifast.toast(t.title .. " by " .. t.artists[1]) end)"#,
     );
     let mut host = host_for(&root);
-    let notices = host.tick(Some(&track("spotify:track:1", "Song", true)));
+    let notices = host.tick(seen(Some(track("spotify:track:1", "Song", true))));
     assert_eq!(toasts(&notices), ["Song by Artist"]);
-    let again = host.tick(Some(&track("spotify:track:1", "Song", true)));
+    let again = host.tick(seen(Some(track("spotify:track:1", "Song", true))));
     assert!(toasts(&again).is_empty(), "same track must not fire again");
-    let next = host.tick(Some(&track("spotify:track:2", "Next", true)));
+    let next = host.tick(seen(Some(track("spotify:track:2", "Next", true))));
     assert_eq!(toasts(&next), ["Next by Artist"]);
 }
 
@@ -197,11 +210,20 @@ fn playback_changed_fires_on_pause_and_when_playback_stops() {
         r#"spotifast.on("playback_changed", function(e) spotifast.toast(tostring(e.playing)) end)"#,
     );
     let mut host = host_for(&root);
-    assert_eq!(toasts(&host.tick(Some(&track("u", "T", true)))), ["true"]);
-    assert_eq!(toasts(&host.tick(Some(&track("u", "T", false)))), ["false"]);
-    assert_eq!(toasts(&host.tick(Some(&track("u", "T", true)))), ["true"]);
-    assert_eq!(toasts(&host.tick(None)), ["false"]);
-    assert!(toasts(&host.tick(None)).is_empty());
+    assert_eq!(
+        toasts(&host.tick(seen(Some(track("u", "T", true))))),
+        ["true"]
+    );
+    assert_eq!(
+        toasts(&host.tick(seen(Some(track("u", "T", false))))),
+        ["false"]
+    );
+    assert_eq!(
+        toasts(&host.tick(seen(Some(track("u", "T", true))))),
+        ["true"]
+    );
+    assert_eq!(toasts(&host.tick(seen(None))), ["false"]);
+    assert!(toasts(&host.tick(seen(None))).is_empty());
 }
 
 #[test]
@@ -209,7 +231,7 @@ fn toast_called_while_loading_is_delivered_on_the_first_tick() {
     let root = temp_root();
     plugin(&root, "loud", r#"spotifast.toast("loaded")"#);
     let mut host = host_for(&root);
-    assert_eq!(toasts(&host.tick(None)), ["loaded"]);
+    assert_eq!(toasts(&host.tick(seen(None))), ["loaded"]);
 }
 
 #[test]
@@ -263,7 +285,10 @@ fn require_loads_modules_inside_the_plugin_folder_only() {
     );
     let mut host = host_for(&root);
     assert_eq!(status(&host, "modular"), Status::Running);
-    assert_eq!(toasts(&host.tick(Some(&track("u", "T", true)))), ["hi"]);
+    assert_eq!(
+        toasts(&host.tick(seen(Some(track("u", "T", true))))),
+        ["hi"]
+    );
 
     for escape in ["../probe", "..", "a/../../b", "/etc/passwd", "C:\\x"] {
         let root = temp_root();
@@ -290,7 +315,7 @@ fn instruction_budget_stops_an_endless_loop_and_only_that_plugin() {
         r#"spotifast.on("track_changed", function() spotifast.toast("ok") end)"#,
     );
     let mut host = host_for(&root);
-    let notices = host.tick(Some(&track("u", "T", true)));
+    let notices = host.tick(seen(Some(track("u", "T", true))));
     assert!(failure(&host, "spinner").contains("instruction budget"));
     assert_eq!(status(&host, "steady"), Status::Running);
     assert_eq!(toasts(&notices), ["ok"]);
@@ -298,7 +323,7 @@ fn instruction_budget_stops_an_endless_loop_and_only_that_plugin() {
         notice,
         Notice::Disabled { plugin, .. } if plugin == "spinner"
     )));
-    let later = host.tick(Some(&track("v", "T2", true)));
+    let later = host.tick(seen(Some(track("v", "T2", true))));
     assert!(later.iter().all(|notice| matches!(
         notice,
         Notice::Toast { plugin, .. } if plugin == "steady"
@@ -323,7 +348,7 @@ fn memory_limit_stops_a_plugin_that_allocates_too_much() {
     );
     let mut host = host_for(&root);
     assert_eq!(status(&host, "hungry"), Status::Running);
-    host.tick(Some(&track("u", "T", true)));
+    host.tick(seen(Some(track("u", "T", true))));
     let error = failure(&host, "hungry");
     assert!(error.contains("memory"), "{error}");
 }
@@ -367,7 +392,7 @@ fn pcall_cannot_swallow_an_exhausted_budget() {
     );
     let mut host = host_for(&root);
     let started = std::time::Instant::now();
-    host.tick(Some(&track("u", "T", true)));
+    host.tick(seen(Some(track("u", "T", true))));
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
     assert!(failure(&host, "defiant").contains("instruction budget"));
     assert!(failure(&host, "xpcaller").contains("instruction budget"));
@@ -498,7 +523,7 @@ fn lua_error_disables_only_the_failing_plugin_and_reports_it() {
         r#"spotifast.on("track_changed", function(t) spotifast.toast(t.title) end)"#,
     );
     let mut host = host_for(&root);
-    let notices = host.tick(Some(&track("u", "T", true)));
+    let notices = host.tick(seen(Some(track("u", "T", true))));
     assert!(failure(&host, "faulty").contains("boom"));
     assert_eq!(toasts(&notices), ["T"]);
     assert!(notices.iter().any(|notice| matches!(
@@ -515,9 +540,9 @@ fn syntax_error_and_unknown_event_fail_the_plugin_at_load() {
     let mut host = host_for(&root);
     assert!(matches!(status(&host, "syntax"), Status::Failed(_)));
     assert!(failure(&host, "unknown").contains("unknown event"));
-    let notices = host.tick(None);
+    let notices = host.tick(seen(None));
     assert_eq!(notices.len(), 2, "load failures are reported once");
-    assert!(host.tick(None).is_empty());
+    assert!(host.tick(seen(None)).is_empty());
 }
 
 #[test]
@@ -525,7 +550,7 @@ fn example_hello_plugin_toasts_the_new_track_title() {
     let mut host = PluginHost::default();
     host.load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
     assert_eq!(status(&host, "hello"), Status::Running);
-    let notices = host.tick(Some(&track("spotify:track:1", "Blue Monday", true)));
+    let notices = host.tick(seen(Some(track("spotify:track:1", "Blue Monday", true))));
     assert_eq!(toasts(&notices), ["Now playing: Blue Monday"]);
 }
 
@@ -584,5 +609,513 @@ fn app_with_a_plugin_loaded_draws_a_frame_and_shows_its_toast() {
             .iter()
             .any(|toast| toast.message.starts_with("saw ")),
         "demo playback should reach the plugin"
+    );
+}
+
+fn full_observation() -> Observation {
+    Observation {
+        now: Some(track("spotify:track:1", "Song", true)),
+        queue: vec![
+            QueueItem {
+                uri: "spotify:track:2".into(),
+                title: "Next".into(),
+                subtitle: "Artist".into(),
+                duration_ms: 2000,
+                is_episode: false,
+            },
+            QueueItem {
+                uri: "spotify:episode:3".into(),
+                title: "Talk".into(),
+                subtitle: "Show".into(),
+                duration_ms: 3000,
+                is_episode: true,
+            },
+        ],
+        lyrics: Some(LyricsView {
+            uri: "spotify:track:1".into(),
+            synced: true,
+            instrumental: false,
+            lines: vec![
+                LyricLine {
+                    at_ms: Some(500),
+                    text: "first".into(),
+                },
+                LyricLine {
+                    at_ms: None,
+                    text: "second".into(),
+                },
+            ],
+        }),
+        cover_palette: Some(vec![[255, 0, 16], [0, 0, 0]]),
+        theme: Theme {
+            dark: true,
+            colors: vec![("accent", [0x1d, 0xb9, 0x54, 0xff])],
+        },
+        window: Window::Mini,
+    }
+}
+
+fn linked(observation: Observation) -> (Runtime, Link) {
+    let root = temp_root();
+    plugin(&root, "probe", "");
+    let link = Link::default();
+    link.observe(observation);
+    let runtime =
+        Runtime::start("probe", &root.join("probe"), "main.lua", &link).expect("probe starts");
+    (runtime, link)
+}
+
+fn eval_string(runtime: &Runtime, source: &str) -> String {
+    runtime.eval(source).expect(source)
+}
+
+#[test]
+fn now_playing_getter_gives_a_plain_table_with_only_playback_fields() {
+    let mut observation = full_observation();
+    if let Some(now) = observation.now.as_mut() {
+        now.art_url = Some("https://i.scdn.co/image/x".into());
+    }
+    let (runtime, _) = linked(observation);
+    let keys = eval_string(
+        &runtime,
+        r#"local keys = {}
+           for key in pairs(spotifast.now_playing()) do keys[#keys + 1] = key end
+           table.sort(keys)
+           return table.concat(keys, ",")"#,
+    );
+    assert_eq!(
+        keys,
+        "album,art_url,artists,device,duration_ms,is_episode,playing,position_ms,repeat_mode,\
+         shuffle,title,uri,volume"
+    );
+    let line = eval_string(
+        &runtime,
+        r#"local t = spotifast.now_playing()
+           return table.concat({ t.title, t.artists[1], t.album, t.device, t.repeat_mode,
+             tostring(t.shuffle), tostring(t.playing), t.volume, t.duration_ms }, "|")"#,
+    );
+    assert_eq!(line, "Song|Artist|Album|Desk|off|false|true|50|1000");
+}
+
+#[test]
+fn now_playing_getter_is_nil_while_nothing_plays() {
+    let (runtime, _) = linked(Observation::default());
+    let nothing: bool = runtime
+        .eval(
+            "return spotifast.now_playing() == nil and spotifast.lyrics() == nil \
+             and spotifast.cover_palette() == nil",
+        )
+        .expect("getters run");
+    assert!(nothing);
+}
+
+#[test]
+fn queue_getter_lists_the_upcoming_items() {
+    let (runtime, _) = linked(full_observation());
+    let line = eval_string(
+        &runtime,
+        r#"local q = spotifast.queue()
+           return #q .. "|" .. q[1].title .. "|" .. q[2].uri .. "|" .. tostring(q[2].is_episode)
+             .. "|" .. q[1].subtitle .. "|" .. q[1].duration_ms"#,
+    );
+    assert_eq!(line, "2|Next|spotify:episode:3|true|Artist|2000");
+    let (empty, _) = linked(Observation::default());
+    let count: i64 = empty.eval("return #spotifast.queue()").expect("runs");
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn lyrics_getter_gives_lines_with_timestamps() {
+    let (runtime, _) = linked(full_observation());
+    let line = eval_string(
+        &runtime,
+        r#"local l = spotifast.lyrics()
+           return l.uri .. "|" .. tostring(l.synced) .. "|" .. #l.lines .. "|"
+             .. l.lines[1].at_ms .. "|" .. l.lines[1].text .. "|" .. tostring(l.lines[2].at_ms)"#,
+    );
+    assert_eq!(line, "spotify:track:1|true|2|500|first|nil");
+}
+
+#[test]
+fn cover_palette_getter_gives_hex_colours_dominant_first() {
+    let (runtime, _) = linked(full_observation());
+    let line = eval_string(
+        &runtime,
+        r##"local p = spotifast.cover_palette()
+            return #p .. p[1] .. p[2]"##,
+    );
+    assert_eq!(line, "2#ff0010#000000");
+}
+
+#[test]
+fn theme_and_window_getters_report_the_app_look() {
+    let (runtime, _) = linked(full_observation());
+    let line = eval_string(
+        &runtime,
+        r#"local t = spotifast.theme()
+           return tostring(t.dark) .. t.accent .. spotifast.window()"#,
+    );
+    assert_eq!(line, "true#1db954ffmini");
+}
+
+#[test]
+fn control_functions_queue_requests_without_new_actions() {
+    let (runtime, link) = linked(full_observation());
+    runtime
+        .eval::<()>(
+            r#"spotifast.toggle_play()
+               spotifast.next()
+               spotifast.previous()
+               spotifast.seek(1234)
+               spotifast.set_volume(150)
+               spotifast.set_shuffle(true)
+               spotifast.set_repeat("track")
+               spotifast.add_to_queue("spotify:track:9", "Nine")
+               spotifast.add_to_queue("spotify:track:8")
+               spotifast.play_uri("spotify:album:7")"#,
+        )
+        .expect("controls run");
+    assert_eq!(
+        link.take_controls(),
+        vec![
+            Control::TogglePlay,
+            Control::Next,
+            Control::Previous,
+            Control::Seek(1234),
+            Control::SetVolume(100),
+            Control::SetShuffle(true),
+            Control::SetRepeat(Repeat::Track),
+            Control::AddToQueue {
+                uri: "spotify:track:9".into(),
+                label: "Nine".into()
+            },
+            Control::AddToQueue {
+                uri: "spotify:track:8".into(),
+                label: "spotify:track:8".into()
+            },
+            Control::PlayUri("spotify:album:7".into()),
+        ]
+    );
+    assert!(link.take_controls().is_empty());
+}
+
+#[test]
+fn play_and_pause_only_toggle_when_the_state_differs() {
+    let (runtime, link) = linked(full_observation());
+    runtime.eval::<()>("spotifast.play()").expect("play");
+    assert!(link.take_controls().is_empty(), "already playing");
+    runtime
+        .eval::<()>("spotifast.pause() spotifast.pause()")
+        .expect("pause");
+    assert_eq!(link.take_controls(), [Control::TogglePlay]);
+    let paused: bool = runtime
+        .eval("return spotifast.now_playing().playing == false")
+        .expect("getter reflects the pause");
+    assert!(paused);
+    runtime.eval::<()>("spotifast.play()").expect("play");
+    assert_eq!(link.take_controls(), [Control::TogglePlay]);
+}
+
+#[test]
+fn control_functions_reject_bad_arguments() {
+    let (runtime, link) = linked(full_observation());
+    for call in [
+        r#"spotifast.set_repeat("sometimes")"#,
+        r#"spotifast.add_to_queue("https://example.com/x")"#,
+        r#"spotifast.play_uri("file:///etc/passwd")"#,
+        r#"spotifast.seek("soon")"#,
+    ] {
+        assert!(runtime.eval::<()>(call).is_err(), "{call}");
+    }
+    assert!(link.take_controls().is_empty());
+}
+
+#[test]
+fn a_plugin_cannot_flood_the_control_queue() {
+    let (runtime, link) = linked(full_observation());
+    runtime
+        .eval::<()>("for _ = 1, 500 do spotifast.next() end")
+        .expect("loop runs");
+    assert_eq!(link.take_controls().len(), 32);
+}
+
+#[test]
+fn every_control_maps_to_an_existing_app_action() {
+    use crate::model::Action;
+    assert!(matches!(
+        control_action(Control::TogglePlay),
+        Action::TogglePlay
+    ));
+    assert!(matches!(control_action(Control::Next), Action::Next));
+    assert!(matches!(
+        control_action(Control::Previous),
+        Action::Previous
+    ));
+    assert!(matches!(control_action(Control::Seek(5)), Action::Seek(5)));
+    assert!(matches!(
+        control_action(Control::SetVolume(7)),
+        Action::SetVolume(7)
+    ));
+    assert!(matches!(
+        control_action(Control::SetShuffle(true)),
+        Action::SetShuffle(true)
+    ));
+    assert!(matches!(
+        control_action(Control::SetRepeat(Repeat::Context)),
+        Action::SetRepeat(crate::player::RepeatMode::Context)
+    ));
+    assert!(matches!(
+        control_action(Control::AddToQueue {
+            uri: "u".into(),
+            label: "l".into()
+        }),
+        Action::AddToQueue { .. }
+    ));
+    assert!(matches!(
+        control_action(Control::PlayUri("spotify:track:1".into())),
+        Action::PlayUris { index: 0, .. }
+    ));
+    assert!(matches!(
+        control_action(Control::PlayUri("spotify:playlist:1".into())),
+        Action::PlayContext { .. }
+    ));
+}
+
+#[test]
+fn plugin_host_hands_controls_asked_during_a_tick_to_the_app() {
+    let root = temp_root();
+    plugin(
+        &root,
+        "skipper",
+        r#"spotifast.on("track_changed", function() spotifast.next() end)"#,
+    );
+    let mut host = host_for(&root);
+    host.tick(seen(Some(track("u", "T", true))));
+    assert_eq!(host.take_controls(), [Control::Next]);
+    assert!(host.take_controls().is_empty());
+}
+
+/// A host with one plugin that toasts `event:key=value,...` (sorted keys)
+/// for every listed event.
+fn probing_host(root: &Path, events: &[&str]) -> PluginHost {
+    let handlers: String = events
+        .iter()
+        .map(|event| {
+            format!(
+                "spotifast.on(\"{event}\", function(e) \
+                 local keys = {{}} \
+                 for k, v in pairs(e) do keys[#keys + 1] = k .. \"=\" .. tostring(v) end \
+                 table.sort(keys) \
+                 spotifast.toast(\"{event}:\" .. table.concat(keys, \",\")) end)\n"
+            )
+        })
+        .collect();
+    plugin(root, "probe", &handlers);
+    host_for(root)
+}
+
+fn messages(notices: Vec<Notice>) -> Vec<String> {
+    toasts(&notices).into_iter().map(str::to_owned).collect()
+}
+
+fn ms(millis: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(millis)
+}
+
+#[test]
+fn position_event_is_throttled_and_silent_while_paused() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["position"]);
+    let start = std::time::Instant::now();
+    let mut moving = track("u", "T", true);
+    moving.position_ms = 100;
+    let first = host.tick_at(seen(Some(moving.clone())), start);
+    assert_eq!(
+        messages(first),
+        ["position:duration_ms=1000,position_ms=100"]
+    );
+    assert!(
+        host.tick_at(seen(Some(moving.clone())), start + ms(100))
+            .is_empty()
+    );
+    assert_eq!(
+        host.tick_at(seen(Some(moving.clone())), start + ms(260))
+            .len(),
+        1
+    );
+    let paused = track("u", "T", false);
+    assert!(
+        host.tick_at(seen(Some(paused.clone())), start + ms(600))
+            .is_empty()
+    );
+    assert!(host.tick_at(seen(Some(paused)), start + ms(900)).is_empty());
+    assert_eq!(host.tick_at(seen(Some(moving)), start + ms(901)).len(), 1);
+}
+
+#[test]
+fn position_interval_is_configurable_with_a_floor() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["position"]);
+    host.set_position_interval(ms(1000));
+    let start = std::time::Instant::now();
+    let now = track("u", "T", true);
+    assert_eq!(host.tick_at(seen(Some(now.clone())), start).len(), 1);
+    assert!(
+        host.tick_at(seen(Some(now.clone())), start + ms(900))
+            .is_empty()
+    );
+    assert_eq!(
+        host.tick_at(seen(Some(now.clone())), start + ms(1000))
+            .len(),
+        1
+    );
+    host.set_position_interval(std::time::Duration::ZERO);
+    let later = start + ms(5000);
+    assert_eq!(host.tick_at(seen(Some(now.clone())), later).len(), 1);
+    assert!(
+        host.tick_at(seen(Some(now)), later + ms(10)).is_empty(),
+        "a zero interval is raised to the floor"
+    );
+}
+
+#[test]
+fn track_changed_payload_is_the_full_playback_snapshot() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["track_changed"]);
+    let notices = host.tick(seen(Some(track("spotify:track:1", "Song", true))));
+    let message = messages(notices).remove(0);
+    assert!(message.contains("volume=50"), "{message}");
+    assert!(message.contains("title=Song"), "{message}");
+}
+
+#[test]
+fn queue_changed_fires_when_the_upcoming_songs_change() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["queue_changed"]);
+    let mut observation = full_observation();
+    assert_eq!(
+        messages(host.tick(observation.clone())),
+        ["queue_changed:count=2"]
+    );
+    assert!(host.tick(observation.clone()).is_empty());
+    observation.queue.pop();
+    assert_eq!(
+        messages(host.tick(observation.clone())),
+        ["queue_changed:count=1"]
+    );
+    observation.queue[0].uri = "spotify:track:5".into();
+    assert_eq!(messages(host.tick(observation)).len(), 1);
+}
+
+#[test]
+fn lyrics_loaded_fires_once_per_track_when_lyrics_arrive() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["lyrics_loaded"]);
+    let mut observation = Observation::default();
+    assert!(host.tick(observation.clone()).is_empty());
+    observation.lyrics = full_observation().lyrics;
+    assert_eq!(
+        messages(host.tick(observation.clone())),
+        ["lyrics_loaded:instrumental=false,lines=2,synced=true,uri=spotify:track:1"]
+    );
+    assert!(host.tick(observation.clone()).is_empty());
+    observation.lyrics = None;
+    host.tick(observation.clone());
+    observation.lyrics = full_observation().lyrics;
+    assert_eq!(host.tick(observation).len(), 1);
+}
+
+#[test]
+fn theme_changed_fires_on_a_change_but_not_for_the_first_look() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["theme_changed"]);
+    let mut observation = full_observation();
+    assert!(host.tick(observation.clone()).is_empty());
+    observation.theme.dark = false;
+    assert_eq!(
+        messages(host.tick(observation.clone())),
+        ["theme_changed:dark=false"]
+    );
+    observation.theme.colors = vec![("accent", [1, 2, 3, 255])];
+    assert_eq!(host.tick(observation.clone()).len(), 1);
+    assert!(host.tick(observation).is_empty());
+}
+
+#[test]
+fn window_changed_fires_when_the_player_switches_between_main_and_mini() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["window_changed"]);
+    let mut observation = Observation::default();
+    assert!(host.tick(observation.clone()).is_empty());
+    observation.window = Window::Mini;
+    assert_eq!(
+        messages(host.tick(observation.clone())),
+        ["window_changed:window=mini"]
+    );
+    observation.window = Window::Main;
+    assert_eq!(
+        messages(host.tick(observation)),
+        ["window_changed:window=main"]
+    );
+}
+
+#[test]
+fn playback_changed_payload_keeps_its_shape() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["playback_changed"]);
+    let notices = host.tick(seen(Some(track("u", "T", true))));
+    assert_eq!(
+        messages(notices),
+        ["playback_changed:playing=true,position_ms=0"]
+    );
+}
+
+#[test]
+fn plugin_host_with_only_failed_plugins_still_reports_their_load_errors() {
+    let root = temp_root();
+    plugin(&root, "bad", "this is not lua");
+    let host = host_for(&root);
+    assert!(
+        host.needs_tick(),
+        "the load failure still waits for delivery"
+    );
+    let empty = host_for(&temp_root().join("none"));
+    assert!(!empty.needs_tick());
+}
+
+#[test]
+fn demo_app_observation_carries_playback_theme_and_window() {
+    use crate::app::AppOptions;
+    use crate::settings::Settings;
+
+    let root = temp_root();
+    let mut app = App::new(
+        &crate::backend::Waker::default(),
+        AppDirs {
+            config: root.join("config"),
+            state: root.join("state"),
+            cache: root.join("cache"),
+        },
+        Settings::default(),
+        AppOptions {
+            media_controls: false,
+            restore_sign_in: false,
+            tray: false,
+            autostart: false,
+        },
+    );
+    let ctx = egui::Context::default();
+    app.attach(&ctx);
+    crate::demo::populate(&mut app);
+    let observation = observe(&mut app);
+    let now = observation.now.expect("the demo plays a song");
+    assert!(!now.title.is_empty());
+    assert_eq!(observation.window, Window::Main);
+    assert!(
+        observation
+            .theme
+            .colors
+            .iter()
+            .any(|(name, _)| *name == "accent")
     );
 }

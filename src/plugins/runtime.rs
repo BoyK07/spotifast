@@ -14,6 +14,7 @@ use mlua::{
 
 use super::api::{self, Toasts};
 use super::events::Event;
+use super::player::Link;
 
 /// Instructions a single call into Lua may run.
 pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
@@ -90,7 +91,7 @@ pub struct Runtime {
 
 impl Runtime {
     /// Creates the sandbox and runs `entry` (a path inside `root`).
-    pub fn start(plugin_id: &str, root: &Path, entry: &str) -> Result<Self, String> {
+    pub fn start(plugin_id: &str, root: &Path, entry: &str, link: &Link) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         let entry = resolve_inside(&root, Path::new(entry))?;
         let lua = Lua::new_with(
@@ -106,7 +107,7 @@ impl Runtime {
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
             lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
-            let handlers = api::install(&lua, plugin_id, &toasts)?;
+            let handlers = api::install(&lua, plugin_id, &toasts, link)?;
             install_require(&lua, root.clone())?;
             Ok(handlers)
         };
