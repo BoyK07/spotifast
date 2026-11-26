@@ -64,6 +64,7 @@ pub mod thumbbar;
 pub mod ui;
 pub mod updates;
 pub mod util;
+pub mod version;
 pub mod vis;
 pub mod winamp;
 pub mod window;

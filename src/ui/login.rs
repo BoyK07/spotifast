@@ -155,7 +155,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
                     app.locale,
                     "Spotifast {version} • not affiliated with Spotify",
                 )
-                .replace("{version}", env!("CARGO_PKG_VERSION")),
+                .replace("{version}", &crate::version::running()),
                 theme::regular(11.5),
                 palette.dim,
             );

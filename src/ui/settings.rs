@@ -2503,7 +2503,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let source_code = gettext(locale, "Source code");
     let about_rows = [
         RowText::new(
-            format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
+            format!("Spotifast {}", crate::version::running()),
             built_with.clone(),
         ),
         RowText::new(
@@ -2520,7 +2520,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     theme::text(
                         ui,
-                        format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
+                        format!("Spotifast {}", crate::version::running()),
                         theme::semibold(15.0),
                         palette.text,
                     );
