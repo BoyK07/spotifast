@@ -130,8 +130,7 @@ fn eq_preset_controls(app: &mut App, ui: &mut egui::Ui, current: Option<&str>) {
 /// The GitHub release page of the running version, opened by About's
 /// Release notes button. Every release is tagged `v` and its version.
 const RELEASE_NOTES_URL: &str = concat!(
-    env!("CARGO_PKG_REPOSITORY"),
-    "/releases/tag/v",
+    "https://github.com/BoyK07/spotifast/releases/tag/v",
     env!("CARGO_PKG_VERSION")
 );
 
@@ -3063,7 +3062,7 @@ mod tests {
         assert_eq!(
             RELEASE_NOTES_URL,
             format!(
-                "https://github.com/crmne/spotifast/releases/tag/v{}",
+                "https://github.com/BoyK07/spotifast/releases/tag/v{}",
                 env!("CARGO_PKG_VERSION")
             )
         );

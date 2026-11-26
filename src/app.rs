@@ -3202,7 +3202,10 @@ impl App {
                                 self.toast(
                                     // Translators: {version} is a version number such as 1.4.0.
                                     gettext(self.locale, "Spotifast {version} is available")
-                                        .replace("{version}", &notice.version.to_string()),
+                                        .replace(
+                                            "{version}",
+                                            &crate::version::display(&notice.version.to_string()),
+                                        ),
                                 );
                             }
                             // Whether it can be downloaded follows in

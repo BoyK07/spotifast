@@ -536,6 +536,14 @@ mod tests {
         )
     }
 
+    /// The embedded configuration, running a version older than the feed's.
+    fn older() -> UpdateConfig {
+        UpdateConfig {
+            current_version: "0.0.1",
+            ..CONFIG
+        }
+    }
+
     fn verify_with(config: UpdateConfig, feed: SignedFeed) -> anyhow::Result<()> {
         let updater = Updater::new(config, feed).with_source(Source::local(FEED)?);
         let release = updater
@@ -555,7 +563,7 @@ mod tests {
             .collect::<String>();
         UpdateConfig {
             publisher_key: Some(Box::leak(public.into_boxed_str())),
-            ..CONFIG
+            ..older()
         }
     }
 
@@ -581,7 +589,7 @@ mod tests {
         let error = verify_with(trusting(2), signed_feed(1)).unwrap_err();
         assert!(error.to_string().contains("signature"), "{error:#}");
         // The embedded key refuses it too, as it would upstream's release.
-        let error = verify_with(CONFIG, signed_feed(1)).unwrap_err();
+        let error = verify_with(older(), signed_feed(1)).unwrap_err();
         assert!(error.to_string().contains("signature"), "{error:#}");
     }
 

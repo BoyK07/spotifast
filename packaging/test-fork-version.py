@@ -24,6 +24,7 @@ class ForkVersionTest(unittest.TestCase):
     def test_upstream_version_and_revision_make_the_build_version(self):
         self.assertEqual(fork_version.build_version("0.17.2", 1), "0.17.201")
         self.assertEqual(fork_version.build_version("0.17.2", 99), "0.17.299")
+        self.assertEqual(fork_version.build_version("0.17.2", 0), "0.17.200")
         self.assertEqual(fork_version.build_version("1.0.0", 7), "1.0.7")
         self.assertEqual(fork_version.build_version("0.17.10", 12), "0.17.1012")
 
@@ -39,7 +40,7 @@ class ForkVersionTest(unittest.TestCase):
         self.assertEqual(fork_version.display_version("0.17.1012"), "0.17.10.012")
 
     def test_bad_input_is_refused(self):
-        for upstream, revision in [("0.17", 1), ("0.17.2-rc1", 1), ("0.17.201", 1), ("0.17.2", 0), ("0.17.2", 100)]:
+        for upstream, revision in [("0.17", 1), ("0.17.2-rc1", 1), ("0.17.201", 1), ("0.17.2", -1), ("0.17.2", 100)]:
             with self.assertRaises(ValueError, msg=f"{upstream} {revision}"):
                 fork_version.build_version(upstream, revision)
 
