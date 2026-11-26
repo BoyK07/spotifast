@@ -129,9 +129,11 @@ fn observe(app: &mut App) -> Observation {
         Loadable::Loaded(queue) => queue.queue.iter().map(QueueItem::from).collect(),
         _ => Vec::new(),
     };
+    let playing_uri = playing.as_ref().map(|now| now.uri.as_str());
     let lyrics = app
         .lyrics_uri
         .as_ref()
+        .filter(|uri| Some(uri.as_str()) == playing_uri)
         .zip(app.lyrics.get().and_then(Option::as_ref))
         .map(|(uri, lyrics)| LyricsView {
             uri: uri.clone(),
@@ -183,7 +185,7 @@ fn observe(app: &mut App) -> Observation {
 /// Per-tick hook: derives events from what the app shows, runs the plugins
 /// and applies what they asked for.
 pub fn tick(app: &mut App) {
-    if !app.plugins.needs_tick() {
+    if !app.plugins.due(std::time::Instant::now()) {
         return;
     }
     let observation = observe(app);

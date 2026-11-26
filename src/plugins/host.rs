@@ -7,6 +7,8 @@ use super::manifest::Manifest;
 use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
 
+/// Plugins see the player at this pace; the app redraws far more often.
+const MIN_TICK_SPACING: Duration = Duration::from_millis(100);
 const MANIFEST_FILE: &str = "plugin.toml";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +45,7 @@ pub struct PluginHost {
     tracker: EventTracker,
     notices: Vec<Notice>,
     link: Link,
+    last_tick: Option<Instant>,
 }
 
 impl PluginHost {
@@ -76,6 +79,16 @@ impl PluginHost {
         !self.notices.is_empty() || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
     }
 
+    /// Whether the app should build an observation now: pending notices
+    /// always, otherwise at most once per [`MIN_TICK_SPACING`].
+    pub fn due(&self, at: Instant) -> bool {
+        !self.notices.is_empty()
+            || self.needs_tick()
+                && self
+                    .last_tick
+                    .is_none_or(|last| at.saturating_duration_since(last) >= MIN_TICK_SPACING)
+    }
+
     /// How often `position` events fire while playing.
     pub fn set_position_interval(&mut self, interval: Duration) {
         self.tracker.set_position_interval(interval);
@@ -93,6 +106,7 @@ impl PluginHost {
     }
 
     pub(super) fn tick_at(&mut self, observation: Observation, at: Instant) -> Vec<Notice> {
+        self.last_tick = Some(at);
         let events = self.tracker.update(&observation, at);
         self.link.observe(observation);
         for plugin in &mut self.plugins {

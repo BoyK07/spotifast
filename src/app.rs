@@ -3534,7 +3534,10 @@ impl App {
                         }
                         if matches!(self.lyrics, Loadable::Loaded(None) | Loadable::Failed(_)) {
                             self.lyrics = Loadable::NotLoaded;
-                            if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
+                            if self.show_lyrics_panel
+                                || self.lyrics_fullscreen.is_some()
+                                || self.plugins.needs_tick()
+                            {
                                 self.request_lyrics();
                             }
                         }
@@ -4392,11 +4395,12 @@ impl App {
         }
         if matches!(self.page(), Page::Queue)
             || self.show_queue_panel
+            || self.plugins.needs_tick()
             || (self.settings.winamp_window && self.settings.playlist_open)
         {
             self.refresh_queue(true);
         }
-        if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
+        if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() || self.plugins.needs_tick() {
             // Fullscreen shows lyrics without the panel flag when the
             // queue column is open; a track change must refresh them.
             self.request_lyrics();

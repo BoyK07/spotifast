@@ -1119,3 +1119,16 @@ fn demo_app_observation_carries_playback_theme_and_window() {
             .any(|(name, _)| *name == "accent")
     );
 }
+
+#[test]
+fn plugin_host_asks_for_observations_at_a_bounded_pace() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["position"]);
+    let start = std::time::Instant::now();
+    assert!(host.due(start));
+    host.tick_at(Observation::default(), start);
+    assert!(!host.due(start + ms(50)));
+    assert!(host.due(start + ms(100)));
+    let empty = host_for(&temp_root().join("none"));
+    assert!(!empty.due(start));
+}
