@@ -1,0 +1,7 @@
+id = "hello"
+name = "Hello"
+version = "0.1.0"
+author = "BoyK07"
+description = "Shows a toast with the title of every new track."
+api_version = 1
+entry = "main.lua"
