@@ -264,7 +264,8 @@ fn catalog_rows(
     for entry in offered {
         let installing = market.is_installing(&entry.id);
         let label = if installing { INSTALLING } else { INSTALL };
-        widgets::setting_row(ui, palette, &entry.name, &catalog_details(entry), |ui| {
+        let title = format!("{} ({})", entry.name, entry.id);
+        widgets::setting_row(ui, palette, &title, &catalog_details(entry), |ui| {
             ui.add_enabled_ui(!installing, |ui| {
                 if theme::soft_button(ui, palette, Some(Icon::Plus), label, false).clicked() {
                     requests.push(Request::Install(entry.id.clone()));

@@ -61,17 +61,41 @@ struct RawEntry {
     sha256: String,
 }
 
+/// Letters, digits and `.+-`: a version is used in file names and URLs.
+pub fn valid_version(version: &str) -> bool {
+    (1..=MAX_VERSION_CHARS).contains(&version.len())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+/// Text for display: no control characters and none of the invisible or
+/// direction-changing ones that could make an entry look like another.
+fn plain_text(text: &str, limit: usize) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    text.chars()
+        .filter(|c| !hidden(*c))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(limit)
+        .collect()
+}
+
 impl RawEntry {
     fn check(self) -> Result<CatalogEntry, String> {
         if !valid_id(&self.id) {
             return Err(format!("invalid id {:?}", self.id));
         }
-        let name = self.name.trim().to_owned();
+        let name = plain_text(&self.name, MAX_NAME_CHARS + 1);
         let version = self.version.trim().to_owned();
         if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
             return Err(format!("{}: invalid name", self.id));
         }
-        if version.is_empty() || version.chars().count() > MAX_VERSION_CHARS {
+        if !valid_version(&version) {
             return Err(format!("{}: invalid version", self.id));
         }
         let sha256 = self.sha256.trim().to_ascii_lowercase();
@@ -81,13 +105,12 @@ impl RawEntry {
         let url = crate::http::sane_url(&self.url)
             .map_err(|error| format!("{}: {error}", self.id))?
             .to_string();
-        let limit = |text: &str| text.trim().chars().take(MAX_TEXT_CHARS).collect::<String>();
         Ok(CatalogEntry {
             id: self.id,
             name,
             version,
-            author: limit(&self.author),
-            description: limit(&self.description),
+            author: plain_text(&self.author, MAX_TEXT_CHARS),
+            description: plain_text(&self.description, MAX_TEXT_CHARS),
             url,
             sha256,
         })
@@ -177,6 +200,8 @@ enum Job {
 pub struct Installed {
     pub id: String,
     pub name: String,
+    /// An installed plugin was replaced, as opposed to a fresh install.
+    pub replaced: bool,
     pub result: Result<Manifest, String>,
 }
 
@@ -295,6 +320,7 @@ impl Market {
         transport: &mut Transport,
         plugins: PathBuf,
         entry: &CatalogEntry,
+        replace: bool,
     ) -> Result<(), String> {
         if !self.installing.insert(entry.id.clone()) {
             return Ok(());
@@ -306,10 +332,12 @@ impl Market {
                 self.sender.clone(),
             );
             transport.spawn(async move {
-                let result = download_and_install(&client, &limits, &plugins, &entry).await;
+                let result =
+                    download_and_install(&client, &limits, &plugins, &entry, replace).await;
                 let _ = sender.send(Job::Installed(Box::new(Installed {
                     id: entry.id,
                     name: entry.name,
+                    replaced: replace,
                     result,
                 })));
             })
@@ -367,6 +395,7 @@ async fn download_and_install(
     limits: &Limits,
     plugins: &std::path::Path,
     entry: &CatalogEntry,
+    replace: bool,
 ) -> Result<Manifest, String> {
     let bytes = download(client, limits, &entry.url).await?;
     let (plugins, entry) = (plugins.to_owned(), entry.clone());
@@ -376,7 +405,7 @@ async fn download_and_install(
             version: &entry.version,
             sha256: &entry.sha256,
         };
-        install::install_zip(&plugins, &expected, &bytes)
+        install::install_zip(&plugins, &expected, &bytes, replace)
     })
     .await
     .map_err(|error| error.to_string())?

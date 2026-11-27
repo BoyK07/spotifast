@@ -147,6 +147,14 @@ class PluginIndexTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported catalog format"):
             self.run_update()
 
+    def test_a_version_that_could_leave_the_output_folder_is_refused(self):
+        for version in ["../../escaped", "1.0/0", "1 0", "x" * 41]:
+            self.plugin("hello", "0.1.0")
+            (self.plugins / "hello" / "plugin.toml").write_text(manifest("hello", version))
+            with self.assertRaisesRegex(ValueError, "invalid version"):
+                self.run_update()
+            self.assertEqual(list(self.out.glob("**/*.zip")) if self.out.exists() else [], [])
+
     def test_the_shipped_catalog_is_valid_for_the_current_plugins(self):
         repo = Path(__file__).resolve().parent.parent
         root = json.loads((repo / "plugins" / "index.json").read_text())

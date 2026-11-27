@@ -290,9 +290,9 @@ impl PluginHost {
             });
             return;
         }
-        let started = self
-            .market
-            .install(self.net.transport(), self.dir.clone(), &entry);
+        let started =
+            self.market
+                .install(self.net.transport(), self.dir.clone(), &entry, installed);
         if let Err(error) = started {
             self.notices.push(Notice::Toast {
                 plugin: entry.id.clone(),
@@ -332,8 +332,15 @@ impl PluginHost {
     fn finish_install(&mut self, done: Installed) {
         let message = match done.result {
             Ok(manifest) => {
+                let mut changed = false;
+                if !done.replaced {
+                    // Nothing an earlier plugin of this id left behind
+                    // carries over to a new one.
+                    changed |= self.state.forget(&done.id);
+                    self.forget_storage(&done.id);
+                }
                 // New code asks for its network access afresh.
-                let mut changed = self.state.clear_network_grant(&done.id);
+                changed |= self.state.clear_network_grant(&done.id);
                 changed |= self.state.set_origin(&done.id, self.market.index_url());
                 self.state_changed(changed);
                 self.reload(&done.id);
@@ -345,6 +352,13 @@ impl PluginHost {
             plugin: done.id,
             message,
         });
+    }
+
+    fn forget_storage(&mut self, id: &str) {
+        self.storages.remove(id);
+        if let Some(dir) = &self.storage_dir {
+            let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+        }
     }
 
     /// Switches a plugin on or off and applies it at once. Switching a
@@ -517,16 +531,24 @@ impl PluginHost {
         self.sync_mini_state();
         self.plugins.clear();
         self.started.clear();
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        let mut folders: Vec<_> = entries
+        let mut folders: Vec<_> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
             .filter_map(Result::ok)
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|name| !name.starts_with('.'))
             .collect();
         folders.sort();
+        // A plugin whose folder is gone takes its origin with it, so a new
+        // plugin with the same id is not taken for the catalog's.
+        let mut changed = false;
+        for id in self.state.origin_ids() {
+            if !folders.contains(&id) {
+                changed |= self.state.clear_origin(&id);
+            }
+        }
+        self.state_changed(changed);
         let mut seen = HashSet::new();
         for folder in folders {
             let enabled = self.state.enabled(&folder);
