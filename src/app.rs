@@ -577,7 +577,7 @@ pub struct App {
     /// Local play history. See [`crate::history`].
     pub plays: crate::history::History,
     /// Writes settings, session and history off the UI thread.
-    files: fastframe_file::Writer,
+    pub(crate) files: fastframe_file::Writer,
     pub plugins: crate::plugins::PluginHost,
     /// Current track timing used to decide when a play counts.
     listening: Option<Listening>,

@@ -12,15 +12,18 @@ mod location;
 mod manifest;
 mod player;
 mod runtime;
+mod section;
+mod state;
 
 #[cfg(test)]
 mod tests;
 
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
-pub use location::plugins_dir;
+pub use location::{plugins_dir, state_file};
 pub use manifest::{API_VERSION, Manifest};
 pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
+pub use section::settings_section;
 
 use crate::api::models::PlayableItem;
 use crate::app::{App, NowPlaying};
@@ -32,6 +35,9 @@ impl PluginHost {
     /// Loads every plugin found in the plugins folder of `dirs`.
     pub fn load(dirs: &AppDirs) -> Self {
         let mut host = Self::default();
+        if let Ok(text) = std::fs::read_to_string(state_file(dirs)) {
+            host.set_state(state::State::parse(&text));
+        }
         host.load_dir(&plugins_dir(dirs));
         host
     }
@@ -200,5 +206,19 @@ pub fn tick(app: &mut App) {
     }
     for control in app.plugins.take_controls() {
         app.actions.push(control_action(control));
+    }
+}
+
+/// Hands a changed `plugins.json` to the background file writer.
+pub fn save_state(app: &mut App) {
+    if app.offline {
+        return;
+    }
+    if let Some(text) = app.plugins.take_unsaved_state() {
+        app.files.write(
+            &state_file(&app.dirs),
+            text,
+            fastframe_file::Access::Default,
+        );
     }
 }
