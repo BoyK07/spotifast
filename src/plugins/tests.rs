@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::local::Local;
 use super::player::Link;
 use super::runtime::Runtime;
+use super::storage::WRITE_DELAY;
 use super::*;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -93,8 +95,14 @@ fn toasts(notices: &[Notice]) -> Vec<&str> {
 fn runtime(lua: &str) -> Runtime {
     let root = temp_root();
     plugin(&root, "probe", lua);
-    Runtime::start("probe", &root.join("probe"), "main.lua", &Link::default())
-        .expect("probe starts")
+    Runtime::start(
+        "probe",
+        &root.join("probe"),
+        "main.lua",
+        &Link::default(),
+        &Local::default(),
+    )
+    .expect("probe starts")
 }
 
 #[test]
@@ -671,8 +679,14 @@ fn linked(observation: Observation) -> (Runtime, Link) {
     plugin(&root, "probe", "");
     let link = Link::default();
     link.observe(observation);
-    let runtime =
-        Runtime::start("probe", &root.join("probe"), "main.lua", &link).expect("probe starts");
+    let runtime = Runtime::start(
+        "probe",
+        &root.join("probe"),
+        "main.lua",
+        &link,
+        &Local::default(),
+    )
+    .expect("probe starts");
     (runtime, link)
 }
 
@@ -1401,19 +1415,17 @@ impl SectionFrame {
             .expect("accessibility tree")
     }
 
-    /// Clicks the control with `label` and `role`, then draws the result.
-    fn click(
-        &mut self,
-        needle: &str,
-        role: egui::accesskit::Role,
-        label: &str,
-    ) -> egui::accesskit::TreeUpdate {
+    /// Clicks the control with `label` (and `role` when given) and draws the
+    /// frame in which the click lands. The plugins have not ticked yet.
+    fn press(&mut self, needle: &str, role: Option<egui::accesskit::Role>, label: &str) {
         use egui::accesskit::{Action, ActionRequest, TreeId};
         let tree = self.frame(needle, vec![]);
         let target = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+            .find(|(_, node)| {
+                role.is_none_or(|role| node.role() == role) && node.label() == Some(label)
+            })
             .map(|(id, _)| *id)
             .unwrap_or_else(|| panic!("missing {label}"));
         let request = egui::Event::AccessKitActionRequest(ActionRequest {
@@ -1423,7 +1435,46 @@ impl SectionFrame {
             data: None,
         });
         self.frame(needle, vec![request]);
+    }
+
+    /// Clicks the control with `label` and `role`, lets the plugins tick,
+    /// then draws the result.
+    fn click(
+        &mut self,
+        needle: &str,
+        role: egui::accesskit::Role,
+        label: &str,
+    ) -> egui::accesskit::TreeUpdate {
+        self.press(needle, Some(role), label);
+        tick(&mut self.app);
         self.frame(needle, vec![])
+    }
+
+    fn click_label(&mut self, needle: &str, label: &str) {
+        self.press(needle, None, label);
+        tick(&mut self.app);
+        self.frame(needle, vec![]);
+    }
+
+    /// Adds a plugin with every kind of setting and reloads the list.
+    fn add_configurable(&mut self) {
+        plugin_with(
+            &plugins_dir(&self.app.dirs),
+            "gamma",
+            SCHEMA,
+            CONFIGURABLE_LUA,
+        );
+        self.app.plugins.reload_all();
+    }
+
+    fn setting(&self, key: &str) -> serde_json::Value {
+        self.app
+            .plugins
+            .setting_values("gamma")
+            .into_iter()
+            .find(|(setting, _)| setting.key == key)
+            .map(|(_, value)| value)
+            .expect("setting exists")
     }
 
     fn state_text(&mut self) -> String {
@@ -1519,4 +1570,470 @@ fn state_file_tolerates_missing_and_unknown_keys_and_keeps_them() {
     assert!(text.contains("future") && text.contains("note"), "{text}");
     assert!(state::State::parse("[1,2").enabled("x"));
     assert!(!state::State::parse(&text).enabled("x"));
+}
+
+const SCHEMA: &str = r##"
+[[settings]]
+key = "glow"
+type = "bool"
+label = "Glow"
+default = true
+
+[[settings]]
+key = "speed"
+type = "number"
+label = "Speed"
+min = 0
+max = 10
+default = 2
+
+[[settings]]
+key = "name"
+type = "string"
+label = "Nickname"
+default = "neko"
+
+[[settings]]
+key = "quality"
+type = "choice"
+label = "Quality"
+choices = ["low", "high"]
+default = "low"
+
+[[settings]]
+key = "tint"
+type = "color"
+label = "Tint"
+default = "#FF8800"
+"##;
+
+const CONFIGURABLE_LUA: &str = r#"
+spotifast.toast("load:" .. tostring(spotifast.settings.get("speed")) .. ":" .. spotifast.settings.get("quality"))
+spotifast.on("settings_changed", function(e)
+  spotifast.storage.set("last", e.key .. "=" .. tostring(e.value))
+  spotifast.toast("changed:" .. e.key .. "=" .. tostring(e.value))
+end)
+"#;
+
+fn plugin_with(root: &Path, id: &str, settings: &str, lua: &str) {
+    write(
+        root,
+        id,
+        "plugin.toml",
+        &format!("{}{settings}", manifest(id)),
+    );
+    write(root, id, "main.lua", lua);
+}
+
+fn dirs_in(root: &Path) -> crate::paths::AppDirs {
+    crate::paths::AppDirs {
+        config: root.join("config"),
+        state: root.join("state"),
+        cache: root.join("cache"),
+    }
+}
+
+#[test]
+fn manifest_settings_schema_is_validated_and_defaults_are_applied() {
+    use serde_json::json;
+    let parsed = Manifest::parse(&format!("{}{SCHEMA}", manifest("p"))).expect("schema parses");
+    let defaults: Vec<_> = parsed
+        .settings
+        .iter()
+        .map(|setting| (setting.key.as_str(), setting.default.clone()))
+        .collect();
+    assert_eq!(
+        defaults,
+        [
+            ("glow", json!(true)),
+            ("speed", json!(2.0)),
+            ("name", json!("neko")),
+            ("quality", json!("low")),
+            ("tint", json!("#ff8800")),
+        ]
+    );
+    let bare = "[[settings]]\nkey = \"x\"\ntype = ";
+    let bare_defaults: Vec<_> = [
+        ("\"bool\"", json!(false)),
+        ("\"string\"", json!("")),
+        ("\"color\"", json!("#ffffff")),
+    ]
+    .into_iter()
+    .map(|(kind, expected)| {
+        let text = format!("{}{bare}{kind}\n", manifest("p"));
+        let setting = Manifest::parse(&text).expect("parses").settings.remove(0);
+        (setting.default, expected)
+    })
+    .collect();
+    for (default, expected) in bare_defaults {
+        assert_eq!(default, expected);
+    }
+
+    let refused = [
+        ("key = \"a\"\ntype = \"slider\"", "unknown type"),
+        (
+            "key = \"a\"\ntype = \"number\"\nmin = 0",
+            "needs min and max",
+        ),
+        (
+            "key = \"a\"\ntype = \"number\"\nmin = 0\nmax = 5\ndefault = 9",
+            "outside min..max",
+        ),
+        (
+            "key = \"a\"\ntype = \"number\"\nmin = 5\nmax = 1",
+            "min <= max",
+        ),
+        (
+            "key = \"a\"\ntype = \"choice\"\nchoices = [\"x\"]\ndefault = \"y\"",
+            "does not fit",
+        ),
+        (
+            "key = \"a\"\ntype = \"choice\"\nchoices = []",
+            "non-empty choices",
+        ),
+        (
+            "key = \"a\"\ntype = \"color\"\ndefault = \"red\"",
+            "does not fit",
+        ),
+        (
+            "key = \"a\"\ntype = \"bool\"\ndefault = \"yes\"",
+            "does not fit",
+        ),
+        ("key = \"Bad Key\"\ntype = \"bool\"", "invalid setting key"),
+    ];
+    for (entry, expected) in refused {
+        let error =
+            Manifest::parse(&format!("{}[[settings]]\n{entry}\n", manifest("p"))).expect_err(entry);
+        assert!(error.contains(expected), "{entry}: {error}");
+    }
+    let twice = "[[settings]]\nkey = \"a\"\ntype = \"bool\"\n";
+    let error =
+        Manifest::parse(&format!("{}{twice}{twice}", manifest("p"))).expect_err("duplicate key");
+    assert!(error.contains("duplicate setting key"), "{error}");
+}
+
+#[test]
+fn setting_changes_reach_the_plugin_are_validated_and_persist() {
+    use serde_json::json;
+    let root = temp_root();
+    plugin_with(&root, "cfg", SCHEMA, CONFIGURABLE_LUA);
+    let mut host = host_for(&root);
+    assert_eq!(
+        messages(host.tick(Observation::default())),
+        ["load:2.0:low"]
+    );
+
+    host.set_setting("cfg", "speed", &json!(5.5));
+    assert_eq!(
+        messages(host.tick(Observation::default())),
+        ["changed:speed=5.5"]
+    );
+    host.set_setting("cfg", "speed", &json!(99));
+    assert_eq!(
+        messages(host.tick(Observation::default())),
+        ["changed:speed=10.0"],
+        "numbers are clamped to their range"
+    );
+    host.set_setting("cfg", "tint", &json!("#00FF7F"));
+    assert_eq!(
+        messages(host.tick(Observation::default())),
+        ["changed:tint=#00ff7f"]
+    );
+
+    host.set_setting("cfg", "speed", &json!(10));
+    host.set_setting("cfg", "quality", &json!("ultra"));
+    host.set_setting("cfg", "glow", &json!("yes"));
+    host.set_setting("cfg", "tint", &json!("red"));
+    host.set_setting("cfg", "nothing", &json!(1));
+    host.set_setting("missing", "speed", &json!(1));
+    assert!(
+        messages(host.tick(Observation::default())).is_empty(),
+        "unchanged and invalid values are ignored"
+    );
+
+    let values: Vec<_> = host
+        .setting_values("cfg")
+        .into_iter()
+        .map(|(setting, value)| (setting.key, value))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("glow".to_owned(), json!(true)),
+            ("speed".to_owned(), json!(10.0)),
+            ("name".to_owned(), json!("neko")),
+            ("quality".to_owned(), json!("low")),
+            ("tint".to_owned(), json!("#00ff7f")),
+        ]
+    );
+
+    let saved = host.take_unsaved_state().expect("a choice changed");
+    let mut restarted = PluginHost::default();
+    restarted.set_state(state::State::parse(&saved));
+    restarted.load_dir(&root);
+    assert_eq!(
+        messages(restarted.tick(Observation::default())),
+        ["load:10.0:low"]
+    );
+}
+
+#[test]
+fn setting_changed_while_a_plugin_is_off_applies_when_it_starts() {
+    use serde_json::json;
+    let root = temp_root();
+    plugin_with(&root, "cfg", SCHEMA, CONFIGURABLE_LUA);
+    let mut host = host_for(&root);
+    host.set_enabled("cfg", false);
+    host.tick(Observation::default());
+    host.set_setting("cfg", "speed", &json!(7));
+    assert!(messages(host.tick(Observation::default())).is_empty());
+    host.set_enabled("cfg", true);
+    assert_eq!(
+        messages(host.tick(Observation::default())),
+        ["load:7.0:low"]
+    );
+}
+
+#[test]
+fn storage_functions_keep_json_values_per_plugin() {
+    let probe = runtime("-- ok");
+    let answer: String = probe
+        .eval(
+            r#"
+            local s = spotifast.storage
+            s.set("a", 1)
+            s.set("b", { x = { 1, 2 }, y = "z" })
+            s.set("c", "text")
+            s.delete("c")
+            s.set("gone", 5)
+            s.set("gone", nil)
+            local b = s.get("b")
+            local bad_key = pcall(s.set, "", 1)
+            local bad_value = pcall(s.set, "k", function() end)
+            return table.concat(s.keys(), ",") .. "|" .. b.x[2] .. b.y .. "|"
+              .. tostring(s.get("missing")) .. "|" .. tostring(s.get("a")) .. "|"
+              .. tostring(bad_key) .. tostring(bad_value)
+            "#,
+        )
+        .expect("runs");
+    assert_eq!(answer, "a,b|2z|nil|1|falsefalse");
+}
+
+#[test]
+fn storage_refuses_a_write_that_would_pass_the_size_limit() {
+    let root = temp_root();
+    plugin(&root, "big", "-- ok");
+    let probe = Runtime::start(
+        "big",
+        &root.join("big"),
+        "main.lua",
+        &Link::default(),
+        &Local::default(),
+    )
+    .expect("starts");
+    let answers: String = probe
+        .eval(
+            r#"
+            local chunk = string.rep("x", 300000)
+            local out = {}
+            for i = 1, 4 do out[#out + 1] = tostring(spotifast.storage.set("k" .. i, chunk)) end
+            out[#out + 1] = tostring(spotifast.storage.set("k1", "small"))
+            out[#out + 1] = tostring(spotifast.storage.set("k4", chunk))
+            return table.concat(out, ",")
+            "#,
+        )
+        .expect("runs");
+    assert_eq!(answers, "true,true,true,false,true,true");
+}
+
+#[test]
+fn stored_values_survive_a_restart_and_are_written_after_a_short_delay() {
+    let root = temp_root();
+    let dirs = dirs_in(&root);
+    plugin(
+        &plugins_dir(&dirs),
+        "keeper",
+        "spotifast.storage.set('n', (spotifast.storage.get('n') or 0) + 1)",
+    );
+    let mut host = PluginHost::load(&dirs);
+    assert!(
+        host.take_unsaved_storage_at(std::time::Instant::now(), WRITE_DELAY)
+            .is_empty(),
+        "a fresh change waits for more"
+    );
+    let later = std::time::Instant::now() + ms(2000);
+    let writes = host.take_unsaved_storage_at(later, WRITE_DELAY);
+    assert_eq!(
+        writes,
+        [(
+            storage_dir(&dirs).join("keeper.json"),
+            "{\"n\":1}".to_owned()
+        )]
+    );
+    assert!(host.take_unsaved_storage_at(later, WRITE_DELAY).is_empty());
+
+    for (path, text) in writes {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, text).expect("write");
+    }
+    let mut restarted = PluginHost::load(&dirs);
+    let writes = restarted.take_unsaved_storage(true);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].1, "{\"n\":2}");
+}
+
+#[test]
+fn app_writes_plugin_storage_through_the_background_writer() {
+    let mut page = SectionFrame::new();
+    plugin(
+        &plugins_dir(&page.app.dirs),
+        "gamma",
+        "spotifast.storage.set('k', 'v')",
+    );
+    page.app.plugins.reload_all();
+    save_storage(&mut page.app);
+    page.app.files.flush(fastframe_file::FLUSH_TIMEOUT);
+    let text = std::fs::read_to_string(storage_dir(&page.app.dirs).join("gamma.json"))
+        .expect("storage file written");
+    assert_eq!(text, "{\"k\":\"v\"}");
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+#[test]
+fn disabled_plugin_with_a_broken_manifest_stays_quietly_disabled_until_enabled() {
+    let root = temp_root();
+    plugin(&root, "quiet", "-- ok");
+    write(&root, "quiet", "plugin.toml", "id = ");
+    let mut host = PluginHost::default();
+    host.set_state(state::State::parse(
+        "{\"plugins\": {\"quiet\": {\"enabled\": false}}}",
+    ));
+    host.load_dir(&root);
+    assert_eq!(status(&host, "quiet"), Status::Disabled);
+    assert!(host.tick(Observation::default()).is_empty());
+    host.reload("quiet");
+    host.reload_all();
+    assert_eq!(status(&host, "quiet"), Status::Disabled);
+    assert!(host.tick(Observation::default()).is_empty(), "no toast");
+
+    host.set_enabled("quiet", true);
+    assert!(failure(&host, "quiet").contains("plugin.toml"));
+    let notices = host.tick(Observation::default());
+    assert!(
+        matches!(notices.as_slice(), [Notice::Disabled { plugin, .. }] if plugin == "quiet"),
+        "{notices:?}"
+    );
+}
+
+fn playing_with_lyrics() -> Observation {
+    Observation {
+        now: Some(track("spotify:track:1", "One", true)),
+        lyrics: Some(LyricsView {
+            uri: "spotify:track:1".into(),
+            synced: true,
+            instrumental: false,
+            lines: Vec::new(),
+        }),
+        ..Observation::default()
+    }
+}
+
+fn count(messages: &[String], prefix: &str) -> usize {
+    messages
+        .iter()
+        .filter(|message| message.starts_with(prefix))
+        .count()
+}
+
+#[test]
+fn plugin_enabled_or_reloaded_live_gets_the_current_track_and_lyrics_once() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["track_changed", "lyrics_loaded"]);
+    host.set_enabled("probe", false);
+    assert!(messages(host.tick(playing_with_lyrics())).is_empty());
+
+    host.set_enabled("probe", true);
+    let started = messages(host.tick(playing_with_lyrics()));
+    assert_eq!(count(&started, "track_changed:"), 1, "{started:?}");
+    assert_eq!(count(&started, "lyrics_loaded:"), 1, "{started:?}");
+    assert!(messages(host.tick(playing_with_lyrics())).is_empty());
+
+    host.reload("probe");
+    let reloaded = messages(host.tick(playing_with_lyrics()));
+    assert_eq!(count(&reloaded, "track_changed:"), 1, "{reloaded:?}");
+    assert_eq!(count(&reloaded, "lyrics_loaded:"), 1, "{reloaded:?}");
+
+    host.reload_all();
+    let all = messages(host.tick(playing_with_lyrics()));
+    assert_eq!(count(&all, "track_changed:"), 1, "{all:?}");
+
+    let mut idle = probing_host(&temp_root(), &["track_changed", "lyrics_loaded"]);
+    idle.tick(Observation::default());
+    idle.reload("probe");
+    assert!(messages(idle.tick(Observation::default())).is_empty());
+}
+
+#[test]
+fn settings_section_queues_requests_and_the_tick_applies_them() {
+    use egui::accesskit::Role;
+    let mut page = SectionFrame::new();
+    page.press("", Some(Role::CheckBox), "beta");
+    assert_eq!(
+        status(&page.app.plugins, "beta"),
+        Status::Running,
+        "drawing the view changes nothing"
+    );
+    assert_eq!(
+        page.app.plugins.take_requests(),
+        [Request::Enable("beta".to_owned(), false)]
+    );
+    page.press("", Some(Role::CheckBox), "beta");
+    tick(&mut page.app);
+    assert_eq!(status(&page.app.plugins, "beta"), Status::Disabled);
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+#[test]
+fn settings_section_edits_a_plugin_setting_through_its_controls() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+    let mut page = SectionFrame::new();
+    page.add_configurable();
+    let tree = page.frame("gamma", vec![]);
+    for label in [
+        "Glow", "Speed", "Nickname", "Quality", "Tint", "low", "high",
+    ] {
+        assert!(shows(&tree, label), "{label} is listed");
+    }
+    assert_eq!(page.setting("glow"), json!(true));
+
+    page.click("gamma", Role::CheckBox, "Glow");
+    assert_eq!(page.setting("glow"), json!(false));
+    page.click_label("gamma", "high");
+    assert_eq!(page.setting("quality"), json!("high"));
+
+    let saved = page.state_text();
+    assert!(
+        saved.contains("\"glow\": false") && saved.contains("\"quality\": \"high\""),
+        "{saved}"
+    );
+    save_storage(&mut page.app);
+    page.app.files.flush(fastframe_file::FLUSH_TIMEOUT);
+    let stored = std::fs::read_to_string(storage_dir(&page.app.dirs).join("gamma.json"))
+        .expect("storage file written");
+    assert_eq!(
+        stored, "{\"last\":\"quality=high\"}",
+        "the plugin heard the change"
+    );
+
+    let mut restarted = PluginHost::load(&page.app.dirs);
+    restarted.tick(Observation::default());
+    let values: Vec<_> = restarted
+        .setting_values("gamma")
+        .into_iter()
+        .map(|(setting, value)| (setting.key, value))
+        .collect();
+    assert!(values.contains(&("glow".to_owned(), json!(false))));
+    assert!(values.contains(&("quality".to_owned(), json!("high"))));
+    let _ = std::fs::remove_dir_all(&page.root);
 }

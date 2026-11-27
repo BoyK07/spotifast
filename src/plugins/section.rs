@@ -1,11 +1,15 @@
 //! The Plugins section of the settings page.
 
+use egui::Color32;
+use serde_json::Value;
+
 use crate::app::App;
-use crate::theme::{self, Icon};
-use crate::ui::settings::{row_matches, section};
+use crate::i18n::Locale;
+use crate::theme::{self, Icon, Palette};
+use crate::ui::settings::{row_matches, section, setting_slider};
 use crate::ui::widgets;
 
-use super::{PluginInfo, Status, plugins_dir, save_state};
+use super::{PluginInfo, Request, Setting, SettingKind, Status};
 
 const TITLE: &str = "Plugins";
 const KEYWORDS: &str = "plugin plugins extensions enable disable reload open folder";
@@ -14,14 +18,10 @@ const RELOAD_ALL: &str = "Reload all";
 const RELOAD: &str = "Reload";
 const NONE_INSTALLED: &str = "No plugins installed. Add a plugin folder to the plugins folder.";
 
-/// What the owner asked for while the section was drawn, applied afterwards
-/// so no plugin state changes inside the borrowed view.
-#[derive(Default)]
-struct Requests {
-    toggle: Option<(String, bool)>,
-    reload: Option<String>,
-    reload_all: bool,
-    open_folder: bool,
+struct Entry {
+    info: PluginInfo,
+    enabled: bool,
+    settings: Vec<(Setting, Value)>,
 }
 
 fn name_of(info: &PluginInfo) -> &str {
@@ -60,21 +60,36 @@ fn status_line(info: &PluginInfo) -> String {
 /// Draws the section; returns whether it is visible for the settings search
 /// `needle` (already trimmed and lowercased).
 pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool {
-    let all: Vec<(PluginInfo, bool)> = app
+    let all: Vec<Entry> = app
         .plugins
         .plugins()
-        .map(|info| (info.clone(), app.plugins.is_enabled(&info.id)))
+        .map(|info| Entry {
+            info: info.clone(),
+            enabled: app.plugins.is_enabled(&info.id),
+            settings: app.plugins.setting_values(&info.id),
+        })
         .collect();
     // A word only the section knows shows it whole.
     let whole = row_matches(needle, TITLE, KEYWORDS);
-    let shown: Vec<&(PluginInfo, bool)> = all
+    let shown: Vec<&Entry> = all
         .iter()
-        .filter(|(info, _)| {
+        .filter(|entry| {
+            let info = &entry.info;
+            let labels: String = entry
+                .settings
+                .iter()
+                .map(|(setting, _)| format!(" {} {}", setting.label, setting.description))
+                .collect();
             whole
                 || row_matches(
                     needle,
                     name_of(info),
-                    &format!("{} {} {}", info.id, details(info), status_line(info)),
+                    &format!(
+                        "{} {} {}{labels}",
+                        info.id,
+                        details(info),
+                        status_line(info)
+                    ),
                 )
         })
         .collect();
@@ -83,34 +98,36 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
     }
 
     let palette = app.palette;
-    let mut requests = Requests::default();
+    let locale = app.locale;
+    let mut requests = Vec::new();
     section(ui, &palette, TITLE, |ui| {
         if whole {
             widgets::setting_row(ui, &palette, TITLE, "", |ui| {
                 if theme::soft_button(ui, &palette, Some(Icon::Refresh), RELOAD_ALL, false)
                     .clicked()
                 {
-                    requests.reload_all = true;
+                    requests.push(Request::ReloadAll);
                 }
                 if theme::soft_button(ui, &palette, Some(Icon::ExternalLink), OPEN_FOLDER, false)
                     .clicked()
                 {
-                    requests.open_folder = true;
+                    requests.push(Request::OpenFolder);
                 }
             });
         }
         if all.is_empty() && whole {
             widgets::setting_note(ui, &palette, "", NONE_INSTALLED);
         }
-        for (info, enabled) in shown {
+        for entry in shown {
+            let info = &entry.info;
             // A failed plugin shows as off so switching it on retries it.
-            let mut on = *enabled && !matches!(info.status, Status::Failed(_));
+            let mut on = entry.enabled && !matches!(info.status, Status::Failed(_));
             widgets::setting_row(ui, &palette, name_of(info), &details(info), |ui| {
                 if widgets::switch(ui, &palette, name_of(info), &mut on).changed() {
-                    requests.toggle = Some((info.id.clone(), on));
+                    requests.push(Request::Enable(info.id.clone(), on));
                 }
                 if theme::soft_button(ui, &palette, Some(Icon::Refresh), RELOAD, false).clicked() {
-                    requests.reload = Some(info.id.clone());
+                    requests.push(Request::Reload(info.id.clone()));
                 }
             });
             let color = match info.status {
@@ -126,28 +143,125 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
                 .wrap(),
             );
             ui.add_space(10.0);
+            for (setting, value) in &entry.settings {
+                let mut changed = None;
+                widgets::setting_row(ui, &palette, &setting.label, &setting.description, |ui| {
+                    changed = setting_control(ui, &palette, locale, &info.id, setting, value);
+                });
+                if let Some(value) = changed {
+                    requests.push(Request::Setting {
+                        id: info.id.clone(),
+                        key: setting.key.clone(),
+                        value,
+                    });
+                }
+            }
         }
     });
-    apply(app, requests);
+    if !requests.is_empty() {
+        ui.ctx().request_repaint();
+    }
+    for request in requests {
+        app.plugins.request(request);
+    }
     true
 }
 
-fn apply(app: &mut App, requests: Requests) {
-    if let Some((id, enabled)) = requests.toggle {
-        app.plugins.set_enabled(&id, enabled);
-        save_state(app);
-    }
-    if let Some(id) = requests.reload {
-        app.plugins.reload(&id);
-    }
-    if requests.reload_all {
-        app.plugins.reload_all();
-    }
-    if requests.open_folder {
-        let folder = plugins_dir(&app.dirs);
-        let opened = std::fs::create_dir_all(&folder).and_then(|()| crate::opener::open(&folder));
-        if let Err(error) = opened {
-            app.toast_error(format!("Couldn't open {}: {error}", folder.display()));
+/// The control for one setting; returns the value the owner just chose.
+fn setting_control(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    locale: Locale,
+    plugin: &str,
+    setting: &Setting,
+    value: &Value,
+) -> Option<Value> {
+    let edit_id = egui::Id::new(("plugin-setting", plugin, setting.key.as_str()));
+    match &setting.kind {
+        SettingKind::Bool => {
+            let mut on = value.as_bool().unwrap_or(false);
+            widgets::switch(ui, palette, &setting.label, &mut on)
+                .changed()
+                .then_some(Value::Bool(on))
         }
+        SettingKind::Number { min, max, step } => {
+            let mut number = value.as_f64().unwrap_or(*min);
+            let response = setting_slider(
+                ui,
+                palette,
+                &mut number,
+                *min..=*max,
+                |slider| match step {
+                    Some(step) => slider.step_by(*step),
+                    None => slider,
+                },
+                |drag| drag,
+            );
+            response.changed().then(|| Value::from(number))
+        }
+        SettingKind::Text => {
+            edit_text(ui, locale, edit_id, value.as_str().unwrap_or("")).map(Value::String)
+        }
+        SettingKind::Choice(choices) => {
+            let current = value.as_str().unwrap_or("");
+            let mut chosen = None;
+            ui.horizontal_wrapped(|ui| {
+                for choice in choices {
+                    let selected = choice == current;
+                    if ui.selectable_label(selected, choice).clicked() && !selected {
+                        chosen = Some(Value::String(choice.clone()));
+                    }
+                }
+            });
+            chosen
+        }
+        SettingKind::Color => {
+            let current = value.as_str().unwrap_or("");
+            let edited = edit_text(ui, locale, edit_id, current).map(Value::String);
+            let shown = edited.as_ref().and_then(Value::as_str).unwrap_or(current);
+            if let Some(color) = parse_color(shown) {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 6.0, color);
+            }
+            edited
+        }
+    }
+}
+
+/// A single-line field that keeps what is being typed until it loses focus,
+/// so half-typed text the plugin would refuse does not snap back.
+fn edit_text(ui: &mut egui::Ui, locale: Locale, id: egui::Id, current: &str) -> Option<String> {
+    let mut text = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| current.to_owned());
+    let response = widgets::text_edit(
+        ui,
+        locale,
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("field"))
+            .font(theme::regular(14.0))
+            .desired_width(200.0),
+    );
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text.clone()));
+    } else {
+        ui.data_mut(|data| data.remove_temp::<String>(id));
+    }
+    response.changed().then_some(text)
+}
+
+fn parse_color(text: &str) -> Option<Color32> {
+    let digits = text.strip_prefix('#')?;
+    let byte = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
+    match digits.len() {
+        6 => Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?)),
+        8 => Some(Color32::from_rgba_unmultiplied(
+            byte(0)?,
+            byte(2)?,
+            byte(4)?,
+            byte(6)?,
+        )),
+        _ => None,
     }
 }

@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use super::player::{LyricsView, Observation, Repeat, Theme, Window};
 
 /// The part of the now-playing state plugins see.
@@ -44,6 +46,11 @@ pub enum Event {
         dark: bool,
     },
     WindowChanged(Window),
+    /// The owner changed one of the plugin's settings.
+    SettingChanged {
+        key: String,
+        value: Value,
+    },
 }
 
 impl Event {
@@ -56,6 +63,7 @@ impl Event {
             Self::LyricsLoaded { .. } => "lyrics_loaded",
             Self::ThemeChanged { .. } => "theme_changed",
             Self::WindowChanged(_) => "window_changed",
+            Self::SettingChanged { .. } => "settings_changed",
         }
     }
 }
@@ -69,7 +77,32 @@ pub const EVENT_NAMES: &[&str] = &[
     "lyrics_loaded",
     "theme_changed",
     "window_changed",
+    "settings_changed",
 ];
+
+/// What a plugin that starts now missed of the current state: the events it
+/// would have got had it run since the player's last change.
+pub fn replay(observed: &Observation) -> Vec<Event> {
+    let mut events = Vec::new();
+    if let Some(now) = &observed.now {
+        events.push(Event::TrackChanged(now.clone()));
+        if now.playing {
+            events.push(Event::PlaybackChanged {
+                playing: true,
+                position_ms: now.position_ms,
+            });
+        }
+    }
+    if let Some(lyrics) = &observed.lyrics {
+        events.push(Event::LyricsLoaded {
+            uri: lyrics.uri.clone(),
+            synced: lyrics.synced,
+            instrumental: lyrics.instrumental,
+            lines: lyrics.lines.len(),
+        });
+    }
+    events
+}
 
 /// Default spacing of `position` events, about four per second.
 pub const DEFAULT_POSITION_INTERVAL: Duration = Duration::from_millis(250);
