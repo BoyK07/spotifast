@@ -64,7 +64,9 @@ fn channel(table: &Table, key: &str) -> mlua::Result<u8> {
         .get(key)
         .map_err(|_| mlua::Error::runtime(format!("colour needs a number {key:?}")))?;
     if value.is_nan() {
-        return Err(mlua::Error::runtime(format!("colour {key:?} is not a number")));
+        return Err(mlua::Error::runtime(format!(
+            "colour {key:?} is not a number"
+        )));
     }
     Ok(value.round().clamp(0.0, 255.0) as u8)
 }

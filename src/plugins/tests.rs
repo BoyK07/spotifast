@@ -1201,9 +1201,16 @@ fn theme_set_merges_with_the_earlier_override() {
 #[test]
 fn map_palette_overrides_listed_colours_and_keeps_light_or_dark() {
     let root = temp_root();
-    plugin(&root, "paint", r##"spotifast.theme.set{ accent = "#112233" }"##);
+    plugin(
+        &root,
+        "paint",
+        r##"spotifast.theme.set{ accent = "#112233" }"##,
+    );
     let host = host_for(&root);
-    for base in [crate::theme::Palette::dark(), crate::theme::Palette::light()] {
+    for base in [
+        crate::theme::Palette::dark(),
+        crate::theme::Palette::light(),
+    ] {
         let mapped = host.map_palette(base.clone());
         assert_eq!(mapped.accent.to_array(), [0x11, 0x22, 0x33, 255]);
         assert_eq!(mapped.dark, base.dark);
@@ -1216,7 +1223,11 @@ fn map_palette_overrides_listed_colours_and_keeps_light_or_dark() {
 #[test]
 fn plugin_theme_last_loaded_wins_and_a_failed_plugin_drops_its_override() {
     let root = temp_root();
-    plugin(&root, "aaa", r##"spotifast.theme.set{ accent = "#111111" }"##);
+    plugin(
+        &root,
+        "aaa",
+        r##"spotifast.theme.set{ accent = "#111111" }"##,
+    );
     plugin(
         &root,
         "bbb",
