@@ -182,8 +182,10 @@ fn ui_and_painter_are_only_valid_while_the_draw_callback_runs() {
 #[test]
 fn plugin_failing_while_drawing_is_disabled_and_the_others_keep_drawing() {
     let broken = r##"spotifast.overlay(function(ui, painter) error("boom") end)"##;
-    let bad_colour = r##"spotifast.overlay(function(ui, painter) painter:rect(0, 0, 1, 1, "red") end)"##;
-    let bad_number = r##"spotifast.overlay(function(ui, painter) painter:rect(0, 0, 1 / 0, 1, "#ffffff") end)"##;
+    let bad_colour =
+        r##"spotifast.overlay(function(ui, painter) painter:rect(0, 0, 1, 1, "red") end)"##;
+    let bad_number =
+        r##"spotifast.overlay(function(ui, painter) painter:rect(0, 0, 1 / 0, 1, "#ffffff") end)"##;
     let good = r##"spotifast.overlay(function(ui, painter) painter:rect(0, 0, 4, 4, "#ffffff"); spotifast.toast("good drew") end)"##;
     let (mut app, ctx) = app_with(&[
         ("broken", broken),
@@ -288,7 +290,8 @@ fn panel_toggle_and_close_follow_the_plugin_s_own_state() {
 
 #[test]
 fn overlay_layer_sits_above_the_content_and_below_toasts() {
-    let lua = r##"spotifast.overlay(function(ui, painter) painter:rect(0, 0, 9, 9, "#ffffff") end)"##;
+    let lua =
+        r##"spotifast.overlay(function(ui, painter) painter:rect(0, 0, 9, 9, "#ffffff") end)"##;
     let (mut app, ctx) = app_with(&[("layer", lua)]);
     app.toast("on top");
     frames(&mut app, &ctx, 3);
@@ -302,7 +305,10 @@ fn overlay_layer_sits_above_the_content_and_below_toasts() {
     let content = order
         .iter()
         .position(|layer| layer.order == egui::Order::Middle);
-    let (overlay, toasts) = (overlay.expect("overlay layer"), toasts.expect("toast layer"));
+    let (overlay, toasts) = (
+        overlay.expect("overlay layer"),
+        toasts.expect("toast layer"),
+    );
     assert!(overlay < toasts, "toasts are drawn over the overlay");
     assert!(
         content.is_none_or(|content| content < overlay),
@@ -366,9 +372,15 @@ fn a_redirect_from_spotify_artwork_to_another_host_is_not_followed() {
     assert!(leaves_spotify_cdn(&start, &url("https://evil.example/a")));
     assert!(leaves_spotify_cdn(&start, &url("http://i.scdn.co/a")));
     assert!(leaves_spotify_cdn(&start, &url("https://u@i.scdn.co/a")));
-    assert!(!leaves_spotify_cdn(&start, &url("https://mosaic.scdn.co/a")));
+    assert!(!leaves_spotify_cdn(
+        &start,
+        &url("https://mosaic.scdn.co/a")
+    ));
     let elsewhere = [url("https://example.com/a")];
-    assert!(!leaves_spotify_cdn(&elsewhere, &url("https://evil.example/a")));
+    assert!(!leaves_spotify_cdn(
+        &elsewhere,
+        &url("https://evil.example/a")
+    ));
 }
 
 #[test]

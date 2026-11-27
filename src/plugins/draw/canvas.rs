@@ -7,10 +7,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
-use mlua::{
-    AnyUserData, FromLua, Function, Lua, Table, UserDataMethods, UserDataRegistry, Value,
+use egui::{
+    Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
+use mlua::{AnyUserData, FromLua, Function, Lua, Table, UserDataMethods, UserDataRegistry, Value};
 
 use super::value::{self, color_or, font_size, number, numbers};
 use crate::images::ArtLoader;
@@ -124,7 +124,9 @@ impl Canvas<'_> {
 }
 
 fn busy() -> mlua::Error {
-    mlua::Error::runtime("this ui is inside a nested layout: use the ui that layout's callback received")
+    mlua::Error::runtime(
+        "this ui is inside a nested layout: use the ui that layout's callback received",
+    )
 }
 
 /// Runs `body` on the canvas, charging one call against the callback's
@@ -241,7 +243,9 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             let label: Option<String> = option(&options, "label")?;
             with(&this.0, |canvas| {
                 if !(current.is_finite() && min.is_finite() && max.is_finite() && min < max) {
-                    return Err(mlua::Error::runtime("slider: need finite value and min < max"));
+                    return Err(mlua::Error::runtime(
+                        "slider: need finite value and min < max",
+                    ));
                 }
                 let mut current = current.clamp(min, max);
                 let mut slider = egui::Slider::new(&mut current, min..=max);

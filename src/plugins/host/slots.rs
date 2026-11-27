@@ -94,7 +94,11 @@ impl PluginHost {
             return;
         };
         let now_art = self.current_art();
-        let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.info.id == owner) else {
+        let Some(plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|plugin| plugin.info.id == owner)
+        else {
             return;
         };
         let Some(runtime) = &plugin.runtime else {

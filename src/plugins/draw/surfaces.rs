@@ -100,15 +100,9 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 theme::text(ui, title, theme::bold(16.0), palette.text);
             },
             |ui| {
-                close = theme::icon_button(
-                    ui,
-                    Icon::X,
-                    18.0,
-                    palette.secondary,
-                    palette.text,
-                    "Close",
-                )
-                .clicked();
+                close =
+                    theme::icon_button(ui, Icon::X, 18.0, palette.secondary, palette.text, "Close")
+                        .clicked();
             },
         );
         ui.add_space(12.0);

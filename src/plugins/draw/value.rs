@@ -13,7 +13,9 @@ pub fn number(value: f32) -> mlua::Result<f32> {
     if value.is_finite() && value.abs() <= MAX_COORD {
         Ok(value)
     } else {
-        Err(mlua::Error::runtime(format!("number out of range: {value}")))
+        Err(mlua::Error::runtime(format!(
+            "number out of range: {value}"
+        )))
     }
 }
 
@@ -40,8 +42,7 @@ pub fn color(value: &Value) -> mlua::Result<Color32> {
     match value {
         Value::String(text) => {
             let text = text.to_str()?;
-            parse_hex(&text)
-                .ok_or_else(|| mlua::Error::runtime(format!("bad colour {:?}", &*text)))
+            parse_hex(&text).ok_or_else(|| mlua::Error::runtime(format!("bad colour {:?}", &*text)))
         }
         Value::Table(table) => parse_parts(table),
         _ => Err(mlua::Error::runtime(
@@ -94,7 +95,7 @@ pub fn image_allowed(url: &str, now_art: Option<&str>) -> Option<String> {
     if now_art == Some(url) {
         return Some(url.to_owned());
     }
-    if url.contains('\\') ||url.chars().any(char::is_control) {
+    if url.contains('\\') || url.chars().any(char::is_control) {
         return None;
     }
     let parsed = reqwest::Url::parse(url).ok()?;
