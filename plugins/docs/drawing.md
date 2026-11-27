@@ -1,0 +1,345 @@
+# Drawing
+
+A plugin draws by registering callbacks. The app calls a callback whenever it
+paints the surface the callback belongs to (every frame that surface is
+visible), and hands it two objects to draw with.
+
+| Surface | Register with | Where it shows |
+|---|---|---|
+| Overlay | `spotifast.overlay(fn)` | Over the whole window, below dialogs and toasts. Paint only. |
+| Panel | `spotifast.panel.set(title, fn)` | Right-hand panel, shared with Queue, Lyrics and Activity |
+| Page | `spotifast.page.set(title, fn)` | A page in the sidebar |
+| Mini window | `spotifast.mini.set(height, fn)` | Extra window in the Winamp-style mini player |
+
+Replacing parts of the built-in interface is covered in
+[Slots and animation](slots.md).
+
+## The callback
+
+```text
+function(ui, painter, info)
+```
+
+- `ui` lays out and reads widgets: labels, buttons, sliders, text inputs.
+- `painter` draws shapes and images at coordinates you choose.
+- `info` is a table about this call.
+
+Both objects exist only for the duration of the call. Keep nothing from them:
+a stored `ui` or `painter` raises an error when used later. Keep your own
+state in Lua variables instead.
+
+Draw callbacks run on every frame, so keep them cheap. They run under a
+smaller budget than event handlers (see [Sandbox](sandbox.md)), and an error
+in one stops the plugin.
+
+### `info`
+
+| Field | Meaning |
+|---|---|
+| `width`, `height` | Free space at the start of the callback, in points |
+| `time` | Seconds on the app clock, for animation |
+| `dt` | Seconds since the previous frame |
+| `scale` | Screen scale (pixels per point) |
+| `pointer` | `{ x, y, down }` relative to the surface's top-left, or nil when the pointer is outside the window |
+
+### Coordinates
+
+`painter` coordinates are relative to where the callback's layout started
+(the surface's top-left corner): `(0, 0)` is that corner, x grows right, y
+grows down, units are points. `ui:allocate`, `ui:pointer` and `info.pointer`
+use the same coordinates.
+
+## Overlay
+
+```lua
+spotifast.overlay(fn)
+```
+
+`fn` paints over the entire window. It takes no input: widgets cannot be
+clicked, and the app underneath stays clickable. It is skipped while a dialog
+or the update window is open. One overlay per plugin; registering again
+replaces the first.
+
+```lua
+spotifast.overlay(function(ui, painter, info)
+  local pointer = info.pointer
+  if pointer then
+    painter:circle(pointer.x, pointer.y, 14, "#ffffff22")
+  end
+end)
+```
+
+## Panel
+
+```lua
+spotifast.panel.set(title, fn)
+spotifast.panel.open()
+spotifast.panel.close()
+spotifast.panel.toggle()
+spotifast.panel.is_open()  --> boolean
+```
+
+`set` registers the panel (the title is cut at 60 characters). The panel does
+not appear by itself: open it from a button, shortcut, menu item or event.
+`open` and `toggle` raise an error when no panel is registered. One plugin
+shows its panel at a time, and opening it closes Queue, Lyrics and Activity
+(opening one of those closes the plugin panel). The panel has a title bar
+with a close button and can be resized; its width is remembered.
+
+```lua
+spotifast.panel.set("Stats", function(ui, painter, info)
+  local track = spotifast.now_playing()
+  ui:label(track and track.title or "Nothing playing", { bold = true })
+end)
+
+spotifast.button.topbar("St", "Stats", function() spotifast.panel.toggle() end)
+```
+
+```lua
+-- Open the panel for a new track, close it again from a shortcut.
+spotifast.on("track_changed", function()
+  if not spotifast.panel.is_open() then spotifast.panel.open() end
+end)
+
+spotifast.shortcut("ctrl+shift+c", function() spotifast.panel.close() end)
+```
+
+## Page
+
+```lua
+spotifast.page.set(title, fn)
+spotifast.page.open()
+```
+
+`set` registers a page and adds an entry with the plugin's title to the
+sidebar (a generic icon; the title is cut at 60 characters). `open` navigates
+to it and raises an error when no page is registered. The page is redrawn
+every 250 ms while music plays, and as animations require.
+
+```lua
+spotifast.page.set("Hello", function(ui, painter, info)
+  ui:label("Hello from a page", { size = 24, bold = true })
+  if ui:button("Pause") then spotifast.pause() end
+end)
+
+spotifast.button.topbar("He", "Open the Hello page", function()
+  spotifast.page.open()
+end)
+```
+
+## Mini-player window
+
+```lua
+spotifast.mini.set(height, fn)
+spotifast.mini.open()
+spotifast.mini.close()
+spotifast.mini.toggle()
+spotifast.mini.is_open()  --> boolean
+```
+
+An extra window stacked below the skin's windows in the Winamp-style mini
+player. It is as wide as the player (275 skin pixels) and `height` skin
+pixels tall (clamped to 24 to 480). The area is filled with the panel colour
+before your callback draws.
+
+- It is drawn for Winamp-style skins only, not for WMP skins.
+- There is no sidebar or menu entry for it: a plugin toggles its mini window
+  only from its own code (a page, panel, shortcut or button).
+- Open or closed is remembered across restarts.
+- `open` raises an error when no mini window is registered.
+
+```lua
+spotifast.mini.set(40, function(ui, painter, info)
+  local track = spotifast.now_playing()
+  painter:text(8, 12, track and track.title or "-", { size = 12 })
+end)
+
+spotifast.shortcut("ctrl+shift+m", function() spotifast.mini.toggle() end)
+spotifast.shortcut("ctrl+shift+o", function() spotifast.mini.open() end)
+spotifast.shortcut("ctrl+shift+x", function()
+  if spotifast.mini.is_open() then spotifast.mini.close() end
+end)
+```
+
+## `ui`
+
+Widgets are laid out top to bottom. All methods use `:` (colon) syntax.
+
+| Method | Returns | Notes |
+|---|---|---|
+| `ui:label(text [, opts])` | nothing | `opts`: `size` (default 13), `bold`, `color` |
+| `ui:button(text)` | `true` the frame it is clicked | |
+| `ui:toggle(text, on)` | the new boolean | A checkbox. Pass the current state, keep the result. |
+| `ui:slider(value, min, max [, opts])` | the new number | `min < max`, all finite; `opts.label`. The value is clamped. |
+| `ui:text_input(text [, opts])` | the new string | Single line, at most 2000 characters. `opts.hint` is the placeholder; give `opts.id` when a callback has several inputs. |
+| `ui:space(height)` | nothing | Vertical gap |
+| `ui:separator()` | nothing | Horizontal rule |
+| `ui:size()` | `width, height` | Free space now |
+| `ui:pointer()` | `x, y` or `nil, nil` | Pointer position |
+| `ui:allocate(width, height)` | `x, y, w, h` | Reserves a rectangle in the layout and returns it, in the coordinates `painter` uses. Draw into it. |
+| `ui:hit(x, y, w, h)` | `hovered, clicked, down` | A click area at the given rectangle |
+| `ui:horizontal(fn)` | nothing | Runs `fn(ui, painter)` with items laid out left to right |
+| `ui:vertical(fn)` | nothing | Runs `fn(ui, painter)` top to bottom |
+| `ui:scroll(fn)` | nothing | Runs `fn(ui, painter)` inside a vertical scroll area |
+
+State lives in your Lua variables: widgets return the new value and you store
+it.
+
+```lua
+local volume, loud, name = 50, false, ""
+
+spotifast.panel.set("Widgets", function(ui, painter, info)
+  volume = ui:slider(volume, 0, 100, { label = "Volume" })
+  loud = ui:toggle("Loud mode", loud)
+  name = ui:text_input(name, { hint = "Name", id = "name" })
+  if ui:button("Apply") then spotifast.set_volume(loud and 100 or volume) end
+  ui:separator()
+  ui:horizontal(function(row)
+    row:label("Skip:")
+    if row:button("Back") then spotifast.previous() end
+    if row:button("Next") then spotifast.next() end
+  end)
+  ui:scroll(function(list)
+    for i, item in ipairs(spotifast.queue()) do
+      list:label(i .. ". " .. item.title)
+    end
+  end)
+end)
+```
+
+```lua
+spotifast.page.set("Layout", function(ui, painter, info)
+  local width, height = ui:size()
+  local x, y = ui:pointer()
+  ui:vertical(function(column)
+    column:label(string.format("%dx%d free", width, height))
+    if x then column:label(string.format("pointer at %d, %d", x, y)) end
+  end)
+end)
+```
+
+Inside a nested layout (`horizontal`, `vertical`, `scroll`) use the `ui`
+(and `painter`) the inner function receives, not the outer one. Using the
+outer one inside raises an error.
+
+### Reserving space and hit areas
+
+`painter` draws at absolute positions, but widgets flow with the layout.
+`allocate` ties them together: reserve a block, then draw in it.
+
+```lua
+spotifast.page.set("Meter", function(ui, painter, info)
+  local x, y, w, h = ui:allocate(info.width, 24)
+  painter:rect(x, y, w, h, "#ffffff18", 6)
+
+  local hovered, clicked = ui:hit(x, y, w, h)
+  local track = spotifast.now_playing()
+  if track and track.duration_ms > 0 then
+    local fraction = track.position_ms / track.duration_ms
+    painter:rect(x, y, w * fraction, h, hovered and "#1ed760" or "#1db954", 6)
+    if clicked and info.pointer then
+      spotifast.seek(track.duration_ms * (info.pointer.x - x) / w)
+    end
+  end
+end)
+```
+
+## `painter`
+
+All methods use `:` syntax. Colours are described below. `radius` rounds
+corners (0 to 255).
+
+| Method | Notes |
+|---|---|
+| `painter:rect(x, y, w, h, color [, radius])` | Filled rectangle |
+| `painter:rect_stroke(x, y, w, h, color [, width, radius])` | Outline, drawn inside the rectangle |
+| `painter:circle(x, y, radius, color)` | Filled circle around `x, y` |
+| `painter:circle_stroke(x, y, radius, color [, width])` | Circle outline |
+| `painter:line(x1, y1, x2, y2, color [, width])` | |
+| `painter:gradient(x, y, w, h, top, bottom)` | Vertical gradient between two colours |
+| `painter:text(x, y, text [, opts])` | Returns `width, height` of the drawn text. `opts`: `size` (default 14), `bold`, `align` (`"left"`, `"center"` or `"right"` of `x`), `color` (default: the theme's text colour) |
+| `painter:text_size(text [, size, bold])` | Returns `width, height` without drawing |
+| `painter:image(url, x, y, w, h [, opts])` | `opts.radius` rounds the corners; see images below |
+| `painter:clip(x, y, w, h, fn)` | Runs `fn()` with drawing clipped to the rectangle |
+| `painter:opacity(alpha, fn)` | Runs `fn()` with everything drawn at `alpha` (0 to 1, multiplied with any outer opacity) |
+
+```lua
+spotifast.overlay(function(ui, painter, info)
+  painter:gradient(0, info.height - 60, info.width, 60, "#00000000", "#000000aa")
+  painter:clip(20, info.height - 50, 300, 30, function()
+    painter:text(20, info.height - 50, "A very long title that will be cut", { size = 16 })
+  end)
+  painter:opacity(0.5, function()
+    painter:circle(info.width - 40, info.height - 40, 12, "#1db954")
+    painter:circle_stroke(info.width - 40, info.height - 40, 16, "#ffffff", 2)
+  end)
+  painter:line(0, 0, 40, 40, { 255, 0, 0 }, 2)
+  painter:rect_stroke(8, 8, 120, 40, "#ffffff80", 1, 6)
+  local w = painter:text_size("Hello", 14, true)
+  painter:text(info.width - w - 8, 8, "Hello", { bold = true, align = "left" })
+end)
+```
+
+### Colours
+
+A colour is a string `"#rrggbb"` or `"#rrggbbaa"`, or a list `{ r, g, b }` /
+`{ r, g, b, a }` with parts from 0 to 255 (positional, not named: this is
+different from [`theme.set`](theme.md#spotifastthemesetcolors), which takes
+named parts). Anything else raises an error.
+
+### Images
+
+`painter:image(url, x, y, w, h [, opts])` draws a picture. Only two kinds of
+URL are accepted, and anything else raises an error:
+
+- the current cover (`spotifast.now_playing().art_url`), always;
+- an `https` URL on Spotify's artwork hosts: `scdn.co` and `spotifycdn.com`
+  and their subdomains (such as `i.scdn.co`), without a port or credentials.
+  A redirect from there to any other host is not followed.
+
+Images load asynchronously through the app's own cache and show a
+placeholder until they arrive. Plugins cannot draw arbitrary web images.
+
+Limits: a callback may draw at most 32 different images per frame, and at
+most 4 it has not drawn recently per frame (the rest are skipped for that
+frame and appear on later ones). The app remembers the last 256 images a
+plugin drew.
+
+```lua
+spotifast.panel.set("Cover", function(ui, painter, info)
+  local track = spotifast.now_playing()
+  if track and track.art_url then
+    painter:image(track.art_url, 0, 0, info.width, info.width, { radius = 8 })
+    ui:allocate(info.width, info.width)
+  end
+end)
+```
+
+## Frames and repaints
+
+The app draws on demand. A plugin that draws something static costs no extra
+frames. When it animates, it says so (see
+[`spotifast.anim`](slots.md#animation) and `spotifast.request_repaint`);
+repaints are then requested at most about every 33 ms, and never while the
+window is minimized. Plain `info.time` animation therefore only moves while
+something else repaints the window; ask for frames explicitly:
+
+```lua
+spotifast.overlay(function(ui, painter, info)
+  local x = 50 + 40 * math.sin(info.time * 2)
+  painter:circle(x, 80, 10, "#1db954")
+  spotifast.request_repaint()
+end)
+```
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Calls into `ui` and `painter` per callback | 10 000 (then "too many draw calls in one frame") |
+| Nested layouts (`horizontal`, `vertical`, `scroll`) | 32 deep |
+| Coordinates and sizes | within +-100 000 (else an error) |
+| Text per call | 2000 characters (longer is cut) |
+| Font size | 1 to 512 |
+| Stroke width | 0 to 64 |
+| Instructions per draw callback | 250 000, or 50 ms |
