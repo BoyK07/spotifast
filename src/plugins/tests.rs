@@ -1634,6 +1634,8 @@ struct SectionFrame {
     app: crate::app::App,
     ctx: egui::Context,
     root: PathBuf,
+    /// The frames' clock: a second passes with every frame.
+    time: f64,
 }
 
 impl SectionFrame {
@@ -1660,17 +1662,24 @@ impl SectionFrame {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
-        Self { app, ctx, root }
+        Self {
+            app,
+            ctx,
+            root,
+            time: 0.0,
+        }
     }
 
     fn frame(&mut self, needle: &str, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
         market::set_query(&self.ctx, needle);
+        self.time += 1.0;
         let mut output = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(800.0, 900.0),
                 )),
+                time: Some(self.time),
                 events,
                 ..Default::default()
             },

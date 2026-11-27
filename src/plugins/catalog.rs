@@ -267,6 +267,44 @@ impl Market {
         &self.index_url
     }
 
+    /// Fills the catalog with sample entries, or marks it unreachable.
+    #[cfg(feature = "demo")]
+    pub fn demo(&mut self, offline: bool) {
+        let entry =
+            |id: &str, name: &str, version: &str, author: &str, description: &str| CatalogEntry {
+                id: id.into(),
+                name: name.into(),
+                version: version.into(),
+                author: author.into(),
+                description: description.into(),
+                icon: None,
+                url: format!("https://example.com/{id}.zip"),
+                sha256: "0".repeat(64),
+            };
+        self.entries = vec![
+            entry(
+                "scrobbler",
+                "Scrobbler",
+                "1.2.0",
+                "Kasia",
+                "Sends every finished track to your Last.fm profile.",
+            ),
+            entry(
+                "sleep-timer",
+                "Sleep timer",
+                "0.4.1",
+                "Sam",
+                "Fades the music out and pauses after a set time.",
+            ),
+        ];
+        self.status = if offline {
+            Status::Failed("could not reach raw.githubusercontent.com".to_owned())
+        } else {
+            Status::Ready
+        };
+        self.settled_at = Some(Instant::now());
+    }
+
     pub fn entries(&self) -> &[CatalogEntry] {
         &self.entries
     }

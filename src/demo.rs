@@ -1173,6 +1173,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
     if let Some(page) = page.and_then(Page::decode) {
         app.open(page);
     }
+    if page == Some("plugins") {
+        let offline =
+            show.is_some_and(|show| show.split(',').any(|s| s.trim() == "plugins-offline"));
+        app.plugins.demo_catalog(offline);
+    }
     for surface in show.unwrap_or("").split(',').map(str::trim) {
         match surface {
             "recommendations-denied-before"
