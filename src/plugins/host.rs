@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::catalog::{CatalogEntry, Installed, Market, is_newer};
 use super::events::{Event, EventTracker, replay};
+use super::icons;
 use super::install;
 use super::local::Local;
 use super::manifest::{Manifest, Setting};
@@ -17,6 +18,8 @@ use super::runtime::{Runtime, resolve_inside};
 use super::state::{STARTER_ORIGIN, State};
 use super::storage::{Storage, StorageData, WRITE_DELAY};
 
+mod browse;
+pub use browse::{Chip, Listed, Origin};
 mod extend;
 mod slots;
 
@@ -68,7 +71,7 @@ pub enum Notice {
     Disabled { plugin: String, error: String },
 }
 
-/// Something the owner asked for from inside the settings view. The view
+/// Something the owner asked for from the Plugins page. The view
 /// only queues it; the app applies it in the plugins tick.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -88,6 +91,8 @@ pub enum Request {
     RefreshCatalog,
     /// Install or update the catalog's plugin with this id.
     Install(String),
+    /// Delete the installed plugin's folder.
+    Uninstall(String),
 }
 
 struct Plugin {
@@ -125,7 +130,8 @@ pub struct PluginHost {
     storages: HashMap<String, Storage>,
     pub(super) net: Dispatcher,
     pub(super) market: Market,
-    /// The settings view wants the catalog; the next tick fetches it when
+    pub(super) icons: icons::Store,
+    /// The Plugins page wants the catalog; the next tick fetches it when
     /// it is out of date.
     catalog_wanted: bool,
 }
@@ -224,7 +230,7 @@ impl PluginHost {
 
     /// Whether plugin requests or catalog downloads are still running.
     pub fn net_busy(&self) -> bool {
-        self.net.busy() || self.market.busy()
+        self.net.busy() || self.market.busy() || self.icons.busy()
     }
 
     /// The plugin catalog and where its fetch stands.
@@ -266,17 +272,17 @@ impl PluginHost {
             .cloned()
     }
 
-    /// Whether the section should ask for the catalog.
+    /// Whether the page should ask for the catalog.
     pub fn catalog_stale(&self) -> bool {
         self.market.stale(Instant::now())
     }
 
-    /// Called while the Plugins section is on screen.
+    /// Called while the Plugins page is on screen.
     pub fn want_catalog(&mut self) {
         self.catalog_wanted = true;
     }
 
-    /// Fetches the catalog when the section wants it and it is out of date.
+    /// Fetches the catalog when the page wants it and it is out of date.
     pub fn fetch_wanted_catalog(&mut self) {
         if std::mem::take(&mut self.catalog_wanted) && self.catalog_stale() {
             self.refresh_catalog();
@@ -441,6 +447,7 @@ impl PluginHost {
             Request::Setting { id, key, value } => self.set_setting(&id, &key, &value),
             Request::RefreshCatalog => self.refresh_catalog(),
             Request::Install(id) => self.install_from_catalog(&id),
+            Request::Uninstall(id) => self.uninstall(&id),
             Request::OpenFolder => {}
         }
     }
@@ -544,6 +551,7 @@ impl PluginHost {
     /// Rescans the plugins folder and starts every enabled plugin afresh.
     pub fn reload_all(&mut self) {
         self.sync_mini_state();
+        self.icons.forget_all();
         self.plugins.clear();
         self.started.clear();
         let mut folders: Vec<_> = std::fs::read_dir(&self.dir)
@@ -578,6 +586,7 @@ impl PluginHost {
     /// gone drops off the list; a folder that appeared (an install) joins it.
     pub fn reload(&mut self, id: &str) {
         self.sync_mini_state();
+        self.icons.forget(&format!("local:{id}:"));
         let at = self.plugins.iter().position(|plugin| plugin.info.id == id);
         let dir = self.dir.join(id);
         if !dir.is_dir() {

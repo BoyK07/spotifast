@@ -227,6 +227,10 @@ pub struct Manifest {
     pub author: String,
     #[serde(default)]
     pub description: String,
+    /// A png or jpeg file inside the plugin folder, used as its icon. Only
+    /// read when the page shows the plugin, so a bad one never stops it.
+    #[serde(default)]
+    pub icon: Option<String>,
     pub api_version: u32,
     pub entry: String,
     #[serde(default)]

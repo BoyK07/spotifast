@@ -708,7 +708,7 @@ fn network_prompt_in_the_plugins_section_allows_and_revokes_access() {
                 ..Default::default()
             },
             |ui| {
-                settings_section(app, ui, "");
+                plugins_page(app, ui);
             },
         );
         output.textures_delta.clear();
@@ -738,6 +738,27 @@ fn network_prompt_in_the_plugins_section_allows_and_revokes_access() {
             .any(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
     };
 
+    let cards = frame(&mut app, vec![]);
+    let card = cards
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Button
+                && node
+                    .label()
+                    .is_some_and(|label| label.starts_with("wants-net, "))
+        })
+        .map(|(id, _)| *id)
+        .expect("the plugin's card");
+    frame(
+        &mut app,
+        vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: card,
+            action: Action::Click,
+            data: None,
+        })],
+    );
     let tree = frame(&mut app, vec![]);
     assert!(has_button(&tree, "Allow") && has_button(&tree, "Deny"));
     assert!(!has_button(&tree, "Revoke"));

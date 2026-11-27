@@ -127,6 +127,8 @@ pub enum Page {
     Radio(String),
     Queue,
     Settings,
+    /// The page that lists, installs and removes plugins.
+    Plugins,
     /// A page a plugin registered, by the plugin's id.
     Plugin(String),
 }
@@ -150,6 +152,7 @@ impl Page {
             Page::Radio(seed) => format!("radio:{seed}"),
             Page::Queue => "queue".into(),
             Page::Settings => "settings".into(),
+            Page::Plugins => "plugins".into(),
             Page::Plugin(id) => format!("plugin:{id}"),
         }
     }
@@ -167,6 +170,7 @@ impl Page {
             "episodes" => Page::Episodes,
             "queue" => Page::Queue,
             "settings" => Page::Settings,
+            "plugins" => Page::Plugins,
             other => {
                 let (kind, id) = other.split_once(':')?;
                 match kind {

@@ -114,6 +114,7 @@ def update(plugins, out, index, repo, tag):
             out.mkdir(parents=True, exist_ok=True)
             (out / name).write_bytes(data)
             changed.append(plugin_id)
+            icon = manifest.get("icon")
             entry = {
                 "id": plugin_id,
                 "name": manifest["name"],
@@ -123,6 +124,8 @@ def update(plugins, out, index, repo, tag):
                 "url": f"{own_prefix}releases/download/{tag}/{name}",
                 "sha256": sha256,
             }
+            if isinstance(icon, str) and (folder / icon).is_file():
+                entry["icon"] = f"https://raw.githubusercontent.com/{repo}/main/plugins/{plugin_id}/{icon}"
         entries.append(entry)
     entries = sorted(entries + kept, key=lambda entry: entry["id"])
     text = json.dumps({"format": FORMAT, "plugins": entries}, indent=2, ensure_ascii=False) + "\n"

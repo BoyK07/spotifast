@@ -1,6 +1,6 @@
 # Publishing a plugin
 
-Spotifast has a plugin catalog: the Plugins section in Settings lists what
+Spotifast has a plugin catalog: the Plugins page (sidebar, under Search) lists what
 [`plugins/index.json`](../index.json) offers, installs a plugin with one click
 and offers an update when an entry's version is newer than the installed one.
 The exact format of the index and of the zip files is in
@@ -14,7 +14,7 @@ The exact format of the index and of the zip files is in
   digits, `.`, `+` and `-`: it ends up in file names and URLs.
 - The folder name equals the `id` (lowercase letters, digits, `-`, `_`; at
   most 64).
-- It works after Settings, Plugins, Reload, and again after a restart.
+- It works after Plugins page, Reload, and again after a restart.
 - It declares only the network hosts it needs. The owner sees them and must
   approve them; every install or update from the catalog asks again.
 - It keeps its state in `spotifast.storage` and `spotifast.settings`, which
@@ -62,10 +62,15 @@ Then add an entry:
   "version": "0.1.0",
   "author": "Your Name",
   "description": "What it does, in a sentence.",
+  "icon": "https://raw.githubusercontent.com/you/repo/main/plugins/my-plugin/icon.png",
   "url": "https://example.com/downloads/my-plugin-0.1.0.zip",
   "sha256": "<64 hex digits>"
 }
 ```
+
+`icon` is optional: a `png` or `jpeg` on the same host as the catalog's
+`index.json`. `packaging/plugin-index.py` fills it in from the `icon` file
+named in a plugin's `plugin.toml`.
 
 The `version` in the entry must equal the `version` in the zip's
 `plugin.toml`, and the zip must contain that `id`. Entries for plugins that

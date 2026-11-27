@@ -44,6 +44,8 @@ pub struct CatalogEntry {
     pub version: String,
     pub author: String,
     pub description: String,
+    /// An https URL of a png or jpeg icon; unusable ones are dropped.
+    pub icon: Option<String>,
     pub url: String,
     pub sha256: String,
 }
@@ -57,6 +59,9 @@ struct RawEntry {
     author: String,
     #[serde(default)]
     description: String,
+    /// Any JSON: a wrong type is no reason to refuse the entry.
+    #[serde(default)]
+    icon: Value,
     url: String,
     sha256: String,
 }
@@ -71,7 +76,7 @@ pub fn valid_version(version: &str) -> bool {
 
 /// Text for display: no control characters and none of the invisible or
 /// direction-changing ones that could make an entry look like another.
-fn plain_text(text: &str, limit: usize) -> String {
+pub(super) fn plain_text(text: &str, limit: usize) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -111,6 +116,11 @@ impl RawEntry {
             version,
             author: plain_text(&self.author, MAX_TEXT_CHARS),
             description: plain_text(&self.description, MAX_TEXT_CHARS),
+            icon: self
+                .icon
+                .as_str()
+                .and_then(|icon| crate::http::sane_url(icon).ok())
+                .map(|icon| icon.to_string()),
             url,
             sha256,
         })

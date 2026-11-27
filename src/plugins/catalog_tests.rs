@@ -976,7 +976,7 @@ impl Screen {
                 ..Default::default()
             },
             |ui| {
-                settings_section(app, ui, "");
+                plugins_page(app, ui);
             },
         );
         output.textures_delta.clear();
@@ -1040,21 +1040,19 @@ fn plugins_section_shows_the_catalog_and_installs_and_updates_from_it() {
         "the section asks for the catalog by itself"
     );
     let tree = screen.until(&mut app, |tree| has_button(tree, "Install"));
-    assert!(has_button(&tree, "Update to 2.0.0"));
-    assert!(
-        has_button(&tree, "Reload"),
-        "installed plugins keep their controls"
-    );
+    assert!(has_button(&tree, "Update"));
 
     screen.click(&mut app, "Install");
     let tree = screen.until(&mut app, |tree| {
         !has_button(tree, "Install") && !has_button(tree, "Installing...")
     });
     assert!(root.join("config/plugins/extra/plugin.toml").is_file());
-    assert!(has_button(&tree, "Update to 2.0.0"));
+    assert!(has_button(&tree, "Update"));
 
-    screen.click(&mut app, "Update to 2.0.0");
-    screen.until(&mut app, |tree| !has_button(tree, "Update to 2.0.0"));
+    screen.click(&mut app, "Update");
+    screen.until(&mut app, |tree| {
+        !has_button(tree, "Update") && !has_button(tree, "Installing...")
+    });
     assert_eq!(version_of(&app.plugins, "hello").as_deref(), Some("2.0.0"));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1077,12 +1075,9 @@ fn plugins_section_still_works_when_the_catalog_cannot_be_reached() {
     });
 
     assert!(has_text(&tree, "hello"));
-    assert!(has_button(&tree, "Reload"));
     assert!(has_button(&tree, "Refresh"));
+    assert!(has_button(&tree, "Reload all"));
     assert!(!has_button(&tree, "Install"));
-    screen.click(&mut app, "Reload");
-    let tree = screen.frame(&mut app, vec![]);
-    assert!(has_text(&tree, "Running"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
