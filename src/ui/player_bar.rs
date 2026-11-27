@@ -57,6 +57,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         )
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            let slot = crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Playbar, rect, "");
+            if slot.replaced() {
+                return;
+            }
             let now = app.now_playing();
             // The whole bar, margins included, behind everything else.
             let behind = rect.expand2(vec2(16.0, 0.0));
@@ -104,7 +108,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // egui's cross-axis centring is unreliable across nested layouts of
             // mixed heights, so each region is placed in an explicit band that
             // is sized to its content and centred on the bar's midline.
-            now_playing_block(app, ui, left, now.as_ref());
+            crate::plugins::slot(
+                app,
+                ui,
+                crate::plugins::Slot::NowPlaying,
+                left,
+                "",
+                |app, ui| {
+                    now_playing_block(app, ui, left, now.as_ref());
+                },
+            );
 
             transport(app, ui, now.as_ref(), center);
 
@@ -117,6 +130,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             let transport_right = center.center().x + transport_width() / 2.0;
             extras(app, &mut right_ui, now.as_ref(), transport_right);
+            crate::plugins::slot_end(ui, slot);
         });
 }
 
@@ -450,14 +464,23 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         return;
     };
 
-    super::widgets::playing_cover(
+    crate::plugins::slot(
+        app,
         ui,
-        &palette,
-        app.backend.art(),
-        "player-bar",
-        app.small_art(now, cover_rect.width()),
+        crate::plugins::Slot::Cover,
         cover_rect,
-        6.0,
+        "player_bar",
+        |app, ui| {
+            super::widgets::playing_cover(
+                ui,
+                &palette,
+                app.backend.art(),
+                "player-bar",
+                app.small_art(now, cover_rect.width()),
+                cover_rect,
+                6.0,
+            );
+        },
     );
     let song = app.now_playing_item();
     let drag_sense = if song.is_some() {

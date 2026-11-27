@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::Images;
 use super::value::{color, image_allowed};
 use crate::app::{App, AppOptions};
 use crate::model::Action;
@@ -52,18 +53,46 @@ fn app_with(plugins: &[(&str, &str)]) -> (App, egui::Context) {
         },
     );
     let ctx = egui::Context::default();
+    ctx.enable_accesskit();
     app.attach(&ctx);
     crate::demo::populate(&mut app);
     (app, ctx)
 }
 
-fn frame(app: &mut App, ctx: &egui::Context) {
+struct Shown {
+    tree: Option<egui::accesskit::TreeUpdate>,
+    shapes: Vec<egui::epaint::ClippedShape>,
+    /// How soon egui wants the next frame.
+    repaint: std::time::Duration,
+}
+
+fn run_frame(app: &mut App, ctx: &egui::Context, time: Option<f64>, minimized: bool) -> Shown {
+    run_frame_sized(app, ctx, time, minimized, 1000.0)
+}
+
+fn run_frame_sized(
+    app: &mut App,
+    ctx: &egui::Context,
+    time: Option<f64>,
+    minimized: bool,
+    width: f32,
+) -> Shown {
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            minimized: minimized.then_some(true),
+            ..Default::default()
+        },
+    );
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1000.0, 700.0),
+                egui::vec2(width, 700.0),
             )),
+            time,
+            viewports,
             ..Default::default()
         },
         |ui| app.frame_ui(ui),
@@ -72,6 +101,18 @@ fn frame(app: &mut App, ctx: &egui::Context) {
     tick(app);
     // Spaced past the tick pacing so every frame reaches the plugins.
     std::thread::sleep(std::time::Duration::from_millis(120));
+    Shown {
+        tree: output.platform_output.accesskit_update,
+        shapes: output.shapes,
+        repaint: output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay),
+    }
+}
+
+fn frame(app: &mut App, ctx: &egui::Context) -> Shown {
+    run_frame(app, ctx, None, false)
 }
 
 fn frames(app: &mut App, ctx: &egui::Context, count: usize) {
@@ -222,7 +263,10 @@ fn drawing_more_than_the_call_allowance_is_refused() {
     end)"##;
     let (mut app, ctx) = app_with(&[("flood", lua)]);
     frames(&mut app, &ctx, 2);
-    assert!(failure(&app, "flood").is_some_and(|error| error.contains("too many")));
+    assert!(
+        failure(&app, "flood")
+            .is_some_and(|error| { error.contains("too many") || error.contains("budget") })
+    );
 }
 
 #[test]
@@ -474,4 +518,410 @@ fn overlay_is_skipped_while_a_dialog_is_open_and_never_takes_input() {
         layer.is_none_or(|layer| layer.id != egui::Id::new(("plugin-overlay", "cover"))),
         "the overlay must not capture pointer input: {layer:?}"
     );
+}
+
+const ALL_SLOTS: [&str; 4] = ["cover", "now_playing", "lyrics", "playbar"];
+
+fn every_slot(mode: &str, slots: &[&str], wanted: &[&str], done: &str) -> String {
+    let slots: Vec<String> = slots.iter().map(|name| format!("\"{name}\"")).collect();
+    let wanted: Vec<String> = wanted.iter().map(|name| format!("\"{name}\"")).collect();
+    let (args, body) = if mode == "wrap" {
+        (
+            "info",
+            r##"return { x = 1, y = 2, scale = 0.98, opacity = 0.9 }"##,
+        )
+    } else {
+        (
+            "ui, painter, info",
+            r##"painter:rect(0, 0, 4, 4, "#ffffff"); ui:label("plugin slot")"##,
+        )
+    };
+    format!(
+        r#"
+        local wanted, seen, left = {{ {wanted} }}, {{}}, 0
+        for _ in ipairs(wanted) do left = left + 1 end
+        local function note(name)
+          local known = false
+          for _, want in ipairs(wanted) do if want == name then known = true end end
+          if known and not seen[name] then
+            seen[name] = true
+            left = left - 1
+            if left == 0 then spotifast.toast("{done}") end
+          end
+        end
+        for _, slot in ipairs({{ {slots} }}) do
+          spotifast.slot.{mode}(slot, function({args})
+            assert(info.width and info.height and info.time)
+            if info.part ~= "" then note(slot .. ":" .. info.part) else note(slot) end
+            {body}
+          end)
+        end
+        "#,
+        wanted = wanted.join(", "),
+        slots = slots.join(", ")
+    )
+}
+
+fn track_title(app: &App) -> String {
+    app.now_playing().expect("demo playback").title
+}
+
+#[test]
+fn fixture_plugin_wraps_every_slot_while_the_built_in_drawing_stays() {
+    let lua = every_slot(
+        "wrap",
+        &ALL_SLOTS,
+        &["cover:player_bar", "now_playing", "lyrics:panel", "playbar"],
+        "all wrapped",
+    );
+    let (mut app, ctx) = app_with(&[("wrapper", &lua)]);
+    app.show_lyrics_panel = true;
+    frames(&mut app, &ctx, 4);
+    assert_eq!(failure(&app, "wrapper"), None);
+    assert!(toasted(&app, "all wrapped"), "every slot's wrapper ran");
+    let title = track_title(&app);
+    let tree = frame(&mut app, &ctx).tree.expect("accessibility tree");
+    assert!(shows(&tree, &title), "the player bar still draws {title}");
+}
+
+#[test]
+fn fixture_plugin_replaces_every_slot_and_the_built_in_drawing_is_skipped() {
+    // Replacing the playbar skips what it holds, so the inner slots are
+    // replaced in a second app.
+    let outer = every_slot(
+        "replace",
+        &ALL_SLOTS,
+        &["lyrics:panel", "playbar"],
+        "outer replaced",
+    );
+    let inner = every_slot(
+        "replace",
+        &["cover", "now_playing", "lyrics"],
+        &["cover:player_bar", "now_playing", "lyrics:panel"],
+        "inner replaced",
+    );
+    for (lua, done) in [(&outer, "outer replaced"), (&inner, "inner replaced")] {
+        let (mut app, ctx) = app_with(&[("replacer", lua)]);
+        app.show_lyrics_panel = true;
+        let title = track_title(&app);
+        frames(&mut app, &ctx, 4);
+        assert_eq!(failure(&app, "replacer"), None);
+        assert!(toasted(&app, done), "{done}");
+        let tree = frame(&mut app, &ctx).tree.expect("accessibility tree");
+        assert!(
+            shows(&tree, "plugin slot"),
+            "the plugin's own drawing shows"
+        );
+        if done == "inner replaced" {
+            assert!(!shows(&tree, &title), "the built-in now playing is gone");
+        }
+    }
+}
+
+#[test]
+fn fullscreen_lyrics_backdrop_contents_and_covers_can_be_wrapped_and_replaced() {
+    let layouts = [
+        (1000.0, ["lyrics:backdrop", "cover:fullscreen"]),
+        (800.0, ["lyrics:fullscreen", "cover:heading"]),
+    ];
+    for mode in ["wrap", "replace"] {
+        for (width, wanted) in layouts {
+            let lua = every_slot(mode, &ALL_SLOTS, &wanted, "fullscreen done");
+            let (mut app, ctx) = app_with(&[("fullscreen", &lua)]);
+            app.lyrics_fullscreen = Some(false);
+            for _ in 0..4 {
+                run_frame_sized(&mut app, &ctx, None, false, width);
+            }
+            assert_eq!(failure(&app, "fullscreen"), None, "{mode} {width}");
+            assert!(
+                toasted(&app, "fullscreen done"),
+                "{mode} {width}: {wanted:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn replacement_that_fails_falls_back_to_the_built_in_slot_and_leaves_nothing_behind() {
+    let lua = r##"spotifast.slot.replace("playbar", function(ui, painter)
+        painter:rect(0, 0, 300, 20, "#12ab34")
+        error("boom")
+    end)"##;
+    let (mut app, ctx) = app_with(&[("flaky", lua)]);
+    let title = track_title(&app);
+    let first = frame(&mut app, &ctx);
+    assert!(failure(&app, "flaky").is_some_and(|error| error.contains("boom")));
+    let tree = first.tree.expect("accessibility tree");
+    assert!(shows(&tree, &title), "the same frame falls back to the bar");
+    let leftover = egui::Color32::from_rgb(0x12, 0xab, 0x34);
+    assert!(
+        !first.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Rect(rect) if rect.fill == leftover
+        )),
+        "half a replacement must not stay beneath the built-in drawing"
+    );
+}
+
+#[test]
+fn wrapper_returning_a_bad_number_fails_only_that_plugin_and_unknown_slots_are_refused() {
+    let bad = r##"spotifast.slot.wrap("cover", function() return { scale = 1 / 0 } end)"##;
+    let unknown = r##"spotifast.slot.wrap("sidebar", function() end)"##;
+    let good = r##"spotifast.slot.wrap("cover", function() spotifast.toast("good wrapped") end)"##;
+    let (mut app, ctx) = app_with(&[("bad", bad), ("unknown", unknown), ("good", good)]);
+    frames(&mut app, &ctx, 3);
+    assert!(failure(&app, "bad").is_some_and(|error| error.contains("finite")));
+    assert!(failure(&app, "unknown").is_some_and(|error| error.contains("unknown slot")));
+    assert_eq!(failure(&app, "good"), None);
+    assert!(toasted(&app, "good wrapped"));
+}
+
+fn placed(region: egui::Rect, placement: super::Placement) -> egui::epaint::RectShape {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let open = super::hook::wrapped_for_test(ui, region, placement);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(egui::pos2(40.0, 40.0), egui::pos2(60.0, 60.0)),
+            0.0,
+            egui::Color32::WHITE,
+        );
+        super::slot_end(ui, open);
+    });
+    output.textures_delta.clear();
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect.clone()),
+            _ => None,
+        })
+        .expect("the rect")
+}
+
+#[test]
+fn wrapping_moves_scales_about_the_centre_and_fades_what_the_slot_drew() {
+    let region = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+    let moved = placed(
+        region,
+        super::Placement {
+            offset: egui::vec2(5.0, 20.0),
+            scale: 1.0,
+            opacity: 1.0,
+        },
+    );
+    assert_eq!(moved.rect.min, egui::pos2(45.0, 60.0));
+    let scaled = placed(
+        region,
+        super::Placement {
+            offset: egui::Vec2::ZERO,
+            scale: 2.0,
+            opacity: 1.0,
+        },
+    );
+    assert_eq!(scaled.rect.min, egui::pos2(30.0, 30.0));
+    assert_eq!(scaled.rect.max, egui::pos2(70.0, 70.0));
+    let faded = placed(
+        region,
+        super::Placement {
+            offset: egui::Vec2::ZERO,
+            scale: 1.0,
+            opacity: 0.5,
+        },
+    );
+    assert!(
+        faded.fill.a() < 200,
+        "faded to about half: {:?}",
+        faded.fill
+    );
+}
+
+#[test]
+fn wrappers_stack_offsets_add_and_scales_and_opacities_multiply() {
+    let one = super::Placement {
+        offset: egui::vec2(1.0, 2.0),
+        scale: 0.5,
+        opacity: 0.5,
+    };
+    let two = super::Placement {
+        offset: egui::vec2(3.0, 4.0),
+        scale: 0.5,
+        opacity: 0.5,
+    };
+    let both = one.then(two);
+    assert_eq!(both.offset, egui::vec2(4.0, 6.0));
+    assert_eq!((both.scale, both.opacity), (0.25, 0.25));
+    assert!(super::Placement::IDENTITY.is_identity());
+}
+
+fn quiet() -> std::time::Duration {
+    std::time::Duration::from_millis(33)
+}
+
+/// How long egui waits for the next frame after a few frames at fixed times.
+fn settled_repaint(app: &mut App, ctx: &egui::Context, minimized: bool) -> std::time::Duration {
+    let mut shown = run_frame(app, ctx, Some(1.0), minimized);
+    for step in 2..9 {
+        shown = run_frame(app, ctx, Some(f64::from(step)), minimized);
+    }
+    shown.repaint
+}
+
+#[test]
+fn static_overlay_and_panel_cost_no_repaints_but_an_animating_plugin_stays_within_30_fps() {
+    let statics = r##"
+        spotifast.overlay(function(ui, painter) painter:rect(0, 0, 9, 9, "#ffffff") end)
+        spotifast.panel.set("Static", function(ui) ui:label("still") end)
+        spotifast.panel.open()
+    "##;
+    let animating = r##"
+        spotifast.overlay(function(ui, painter)
+          painter:rect(0, 0, 9, 9, "#ffffff")
+          spotifast.request_repaint()
+        end)
+    "##;
+    let (mut baseline, ctx) = app_with(&[]);
+    let idle = settled_repaint(&mut baseline, &ctx, false);
+    assert!(idle > quiet(), "the bare app is idle: {idle:?}");
+    let (mut still, ctx) = app_with(&[("still", statics)]);
+    assert_eq!(settled_repaint(&mut still, &ctx, false), idle);
+    let (mut moving, ctx) = app_with(&[("moving", animating)]);
+    let moving = settled_repaint(&mut moving, &ctx, false);
+    assert!(
+        moving < idle && moving > std::time::Duration::ZERO,
+        "{moving:?}"
+    );
+    assert!(moving <= quiet(), "no faster than ~30 fps: {moving:?}");
+}
+
+#[test]
+fn no_repaint_loop_while_the_window_is_minimized() {
+    let animating = r##"
+        spotifast.overlay(function(ui, painter) spotifast.request_repaint() end)
+        spotifast.slot.wrap("playbar", function() spotifast.request_repaint() end)
+    "##;
+    let (mut baseline, ctx) = app_with(&[]);
+    let idle = settled_repaint(&mut baseline, &ctx, true);
+    let (mut moving, ctx) = app_with(&[("moving", animating)]);
+    assert_eq!(settled_repaint(&mut moving, &ctx, true), idle);
+}
+
+/// Frames at fixed times; the first few ask for repaints whatever plugins
+/// do, so the last one is what shows a plugin's effect.
+fn run_frames_at(app: &mut App, ctx: &egui::Context, times: &[f64]) -> std::time::Duration {
+    let mut repaint = std::time::Duration::MAX;
+    for time in times {
+        repaint = run_frame(app, ctx, Some(*time), false).repaint;
+    }
+    repaint
+}
+
+const WARM_UP: [f64; 4] = [0.5, 0.6, 0.7, 0.8];
+
+#[test]
+fn animation_repaints_only_while_it_moves_and_jumps_with_reduced_motion() {
+    let lua = r##"
+        local started = false
+        spotifast.overlay(function(ui, painter)
+          if not started then started = true; spotifast.anim.set("x", 0) end
+          local x = spotifast.anim.to("x", 100, { duration = 0.5, ease = "linear" })
+          assert(x >= 0)
+        end)
+    "##;
+    let (mut baseline, ctx) = app_with(&[]);
+    let idle = settled_repaint(&mut baseline, &ctx, false);
+
+    let (mut app, ctx) = app_with(&[("tween", lua)]);
+    let moving = run_frames_at(&mut app, &ctx, &WARM_UP);
+    assert!(moving <= quiet(), "moving: {moving:?}");
+    let end = run_frames_at(&mut app, &ctx, &[5.0, 6.0, 7.0, 8.0]);
+    assert_eq!(end, idle, "a finished tween asks for nothing more");
+
+    let (mut reduced, ctx) = app_with(&[("tween", lua)]);
+    run_frame(&mut reduced, &ctx, Some(0.5), false);
+    crate::motion::apply(&ctx, true);
+    let jump = run_frames_at(&mut reduced, &ctx, &WARM_UP);
+    assert_eq!(jump, idle, "reduced motion shows the end at once");
+}
+
+#[test]
+fn example_plugin_slides_the_cover_in_on_a_track_change_then_goes_quiet() {
+    let lua = include_str!("../../../plugins/slide-cover/main.lua");
+    let (mut baseline, ctx) = app_with(&[]);
+    let idle = settled_repaint(&mut baseline, &ctx, false);
+    let (mut app, ctx) = app_with(&[("slide-cover", lua)]);
+    let sliding = run_frames_at(&mut app, &ctx, &[1.0, 1.05, 1.1, 1.15, 1.2]);
+    assert_eq!(failure(&app, "slide-cover"), None);
+    assert!(sliding <= quiet(), "sliding in: {sliding:?}");
+    let done = run_frames_at(&mut app, &ctx, &[3.0, 4.0, 5.0, 6.0, 7.0]);
+    assert_eq!(done, idle, "done sliding");
+}
+
+#[test]
+fn draw_callbacks_get_a_smaller_budget_than_event_handlers() {
+    let spin = "for _ = 1, 300000 do end";
+    let drawing = format!("spotifast.overlay(function() {spin} end)");
+    let handling = format!(
+        r##"spotifast.on("track_changed", function() {spin}; spotifast.toast("handled") end)"##
+    );
+    let (mut app, ctx) = app_with(&[("drawing", &drawing), ("handling", &handling)]);
+    frames(&mut app, &ctx, 3);
+    assert!(failure(&app, "drawing").is_some_and(|error| error.contains("budget")));
+    assert_eq!(failure(&app, "handling"), None);
+    assert!(
+        toasted(&app, "handled"),
+        "the same loop fits an event handler"
+    );
+}
+
+#[test]
+fn a_plugin_cannot_draw_unbounded_different_images() {
+    let mut images = Images::default();
+    for index in 0..32 {
+        let url = format!("https://i.scdn.co/{index}");
+        assert_eq!(images.admit(1, &url), Ok(()));
+    }
+    assert_eq!(
+        images.admit(1, "https://i.scdn.co/3"),
+        Ok(()),
+        "again is free"
+    );
+    assert!(images.admit(1, "https://i.scdn.co/new").is_err());
+    assert!(
+        images.admit(2, "https://i.scdn.co/new").is_ok(),
+        "a new frame"
+    );
+    let mut total = 33;
+    for frame in 3..40 {
+        for index in 0..32 {
+            let url = format!("https://i.scdn.co/f{frame}-{index}");
+            if images.admit(frame, &url).is_ok() {
+                total += 1;
+            }
+        }
+    }
+    assert!(total <= 256, "the plugin drew {total} different images");
+    assert!(images.admit(100, "https://i.scdn.co/another").is_err());
+    assert!(
+        images.admit(100, "https://i.scdn.co/3").is_ok(),
+        "known stays"
+    );
+}
+
+#[test]
+fn drawing_more_than_32_different_images_in_a_frame_fails_the_plugin() {
+    let lua = r##"spotifast.overlay(function(ui, painter)
+        for i = 1, 40 do painter:image("https://i.scdn.co/image/" .. i, 0, 0, 4, 4) end
+    end)"##;
+    let (mut app, ctx) = app_with(&[("gallery", lua)]);
+    frames(&mut app, &ctx, 2);
+    assert!(
+        failure(&app, "gallery").is_some_and(|error| error.contains("too many different images"))
+    );
+}
+
+fn shows(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {
+    tree.nodes.iter().any(|(_, node)| {
+        node.label().is_some_and(|label| label.contains(text))
+            || node.value().is_some_and(|value| value.contains(text))
+    })
 }

@@ -6,7 +6,10 @@
 //! error when it uses it later. Images go through the app's own art loader
 //! and cache.
 
+mod anim;
 mod canvas;
+mod hook;
+mod slots;
 mod surfaces;
 mod value;
 
@@ -14,15 +17,19 @@ mod value;
 mod tests;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use mlua::{Function, Lua, Table};
 
 use super::player::Link;
 
+pub use hook::{SlotOpen, slot, slot_begin, slot_end};
+pub use slots::Slot;
 pub use surfaces::{overlay, panel};
 
-pub(super) use canvas::{Target, call};
+pub(super) use canvas::{Images, Target, call};
+pub(super) use slots::{Mode, Placement};
 
 const MAX_TITLE_CHARS: usize = 60;
 
@@ -42,6 +49,9 @@ struct PanelSlot {
 pub struct Registry {
     overlay: RefCell<Option<Function>>,
     panel: RefCell<Option<PanelSlot>>,
+    slots: RefCell<HashMap<(Slot, Mode), Function>>,
+    anim: anim::Anim,
+    images: Rc<RefCell<Images>>,
 }
 
 impl Registry {
@@ -62,10 +72,39 @@ impl Registry {
     pub fn panel_title(&self) -> Option<String> {
         self.panel.borrow().as_ref().map(|slot| slot.title.clone())
     }
+
+    fn set_slot(&self, slot: Slot, mode: Mode, function: Function) {
+        self.slots.borrow_mut().insert((slot, mode), function);
+    }
+
+    pub fn has_slot(&self, slot: Slot, mode: Mode) -> bool {
+        self.slots.borrow().contains_key(&(slot, mode))
+    }
+
+    pub fn slot_function(&self, slot: Slot, mode: Mode) -> Option<Function> {
+        self.slots.borrow().get(&(slot, mode)).cloned()
+    }
+
+    /// Starts a frame of this plugin's drawing: its animations read the
+    /// frame's clock and the reduced-motion preference.
+    pub fn begin_frame(&self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        self.anim.begin_frame(now, crate::motion::reduced(ctx));
+    }
+
+    /// Whether the plugin is animating or asked for a frame since the last
+    /// call.
+    pub fn take_repaint(&self) -> bool {
+        self.anim.take_wanted()
+    }
+
+    pub(super) fn images(&self) -> Rc<RefCell<Images>> {
+        Rc::clone(&self.images)
+    }
 }
 
 #[derive(Default)]
-struct Slot {
+struct PanelShared {
     owner: Option<String>,
     opened: bool,
     width: f32,
@@ -74,7 +113,7 @@ struct Slot {
 /// The right-hand plugin panel, shared by every plugin: at most one plugin
 /// shows its panel at a time.
 #[derive(Clone, Default)]
-pub struct PanelState(Rc<RefCell<Slot>>);
+pub struct PanelState(Rc<RefCell<PanelShared>>);
 
 impl PanelState {
     pub fn owner(&self) -> Option<String> {
@@ -112,8 +151,9 @@ impl PanelState {
     }
 }
 
-/// Adds `spotifast.overlay` and `spotifast.panel` to the `spotifast` table
-/// and returns the registry they fill.
+/// Adds `spotifast.overlay`, `spotifast.panel`, `spotifast.slot` and the
+/// animation helpers to the `spotifast` table and returns the registry they
+/// fill.
 pub fn install(lua: &Lua, plugin_id: &str, link: &Link) -> mlua::Result<Rc<Registry>> {
     let registry = Rc::new(Registry::default());
     let api: Table = lua.globals().get("spotifast")?;
@@ -176,6 +216,8 @@ pub fn install(lua: &Lua, plugin_id: &str, link: &Link) -> mlua::Result<Rc<Regis
         lua.create_function(move |_, ()| Ok(state.is_open_for(&id)))?,
     )?;
     api.set("panel", panel)?;
+    slots::install(lua, &registry)?;
+    anim::install(lua, &registry.anim)?;
     Ok(registry)
 }
 

@@ -20,7 +20,7 @@ mod theme;
 #[cfg(test)]
 mod tests;
 
-pub use draw::{overlay, panel};
+pub use draw::{Slot, SlotOpen, overlay, panel, slot, slot_begin, slot_end};
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
 pub use location::{plugins_dir, state_file};

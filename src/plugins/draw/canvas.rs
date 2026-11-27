@@ -5,6 +5,7 @@
 //! can touch egui outside of the call.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use egui::{
@@ -12,6 +13,7 @@ use egui::{
 };
 use mlua::{AnyUserData, FromLua, Function, Lua, Table, UserDataMethods, UserDataRegistry, Value};
 
+use super::Registry;
 use super::value::{self, color_or, font_size, number, numbers};
 use crate::images::ArtLoader;
 use crate::theme::{self, Icon, Palette};
@@ -22,6 +24,40 @@ const MAX_INPUT_CHARS: usize = 2_000;
 const MAX_STROKE: f32 = 64.0;
 /// Layouts one callback may nest inside each other.
 const MAX_NESTING: u32 = 32;
+/// Different images one plugin may draw in a frame, and over its lifetime.
+/// Every new image is a fetch, so neither can be left unbounded.
+const MAX_IMAGES_PER_FRAME: usize = 32;
+const MAX_IMAGES_TOTAL: usize = 256;
+
+/// The images a plugin has asked to draw.
+#[derive(Default)]
+pub struct Images {
+    frame: u64,
+    this_frame: HashSet<String>,
+    known: HashSet<String>,
+}
+
+impl Images {
+    /// Allows drawing `url` in frame number `frame`, or says why not.
+    pub fn admit(&mut self, frame: u64, url: &str) -> Result<(), &'static str> {
+        if self.frame != frame {
+            self.frame = frame;
+            self.this_frame.clear();
+        }
+        if self.this_frame.contains(url) {
+            return Ok(());
+        }
+        if self.this_frame.len() >= MAX_IMAGES_PER_FRAME {
+            return Err("image: too many different images in one frame");
+        }
+        if !self.known.contains(url) && self.known.len() >= MAX_IMAGES_TOTAL {
+            return Err("image: this plugin has drawn too many different images");
+        }
+        self.this_frame.insert(url.to_owned());
+        self.known.insert(url.to_owned());
+        Ok(())
+    }
+}
 
 /// What a draw callback draws into.
 pub struct Target<'a> {
@@ -40,6 +76,7 @@ struct Canvas<'a> {
     /// Coordinates plugins pass are relative to this point.
     origin: Pos2,
     calls: Rc<Cell<u32>>,
+    images: Rc<RefCell<Images>>,
     depth: u32,
     hits: u32,
 }
@@ -49,8 +86,15 @@ type Shared<'a> = Rc<RefCell<Canvas<'a>>>;
 struct UiHandle<'a>(Shared<'a>);
 struct PaintHandle<'a>(Shared<'a>);
 
-/// Runs `function(ui, painter, info)` with fresh scoped objects.
-pub fn call(lua: &Lua, function: &Function, target: Target<'_>) -> mlua::Result<()> {
+/// Runs `function(ui, painter, info)` with fresh scoped objects. `part`
+/// becomes `info.part`.
+pub fn call(
+    lua: &Lua,
+    function: &Function,
+    target: Target<'_>,
+    registry: &Registry,
+    part: Option<&str>,
+) -> mlua::Result<()> {
     let Target {
         ui,
         palette,
@@ -59,6 +103,9 @@ pub fn call(lua: &Lua, function: &Function, target: Target<'_>) -> mlua::Result<
     } = target;
     let origin = ui.cursor().min;
     let info = info_table(lua, ui, origin)?;
+    if let Some(part) = part {
+        info.set("part", part)?;
+    }
     let canvas = Canvas {
         ui,
         palette,
@@ -66,6 +113,7 @@ pub fn call(lua: &Lua, function: &Function, target: Target<'_>) -> mlua::Result<
         now_art: now_art.map(str::to_owned),
         origin,
         calls: Rc::new(Cell::new(MAX_CALLS)),
+        images: registry.images(),
         depth: 0,
         hits: 0,
     };
@@ -204,6 +252,7 @@ fn nest(
     }
     let depth = parent.depth + 1;
     let (palette, art, calls) = (parent.palette, parent.art, Rc::clone(&parent.calls));
+    let images = Rc::clone(&parent.images);
     let now_art = parent.now_art.clone();
     let mut outcome = Ok(());
     layout(&mut *parent.ui, &mut |child: &mut Ui| {
@@ -214,6 +263,7 @@ fn nest(
             art,
             now_art: now_art.clone(),
             calls: Rc::clone(&calls),
+            images: Rc::clone(&images),
             depth,
             hits: 0,
         };
@@ -498,6 +548,14 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                         "image: only Spotify artwork URLs and the current cover can be drawn",
                     ));
                 };
+                if canvas.now_art.as_deref() != Some(url.as_str()) {
+                    let frame = canvas.ui.ctx().cumulative_frame_nr();
+                    canvas
+                        .images
+                        .borrow_mut()
+                        .admit(frame, &url)
+                        .map_err(mlua::Error::runtime)?;
+                }
                 let rect = canvas.rect(x, y, w, h)?;
                 let radius = number(radius.unwrap_or(0.0))?.clamp(0.0, 255.0);
                 crate::ui::widgets::paint_cover(
