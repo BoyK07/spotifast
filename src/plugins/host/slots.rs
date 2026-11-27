@@ -53,7 +53,10 @@ impl PluginHost {
     /// Remembers the width the person gave the panel, also across restarts.
     pub fn set_panel_width(&mut self, width: f32) {
         self.link.panel().set_width(width);
-        self.state_unsaved |= self.state.set_panel_width(width);
+        if self.state.set_panel_width(width) {
+            self.state_unsaved = true;
+            self.state_touched = Some(std::time::Instant::now());
+        }
     }
 
     /// Settles who holds the right-hand slot, given whether Queue, Lyrics or

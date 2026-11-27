@@ -230,6 +230,8 @@ fn observe(app: &mut App) -> Observation {
 pub fn tick(app: &mut App) {
     apply_requests(app);
     write_storage(app, false);
+    write_settled_state(app);
+    drop_dead_pages(app);
     if app.plugins.take_close_others() {
         app.show_queue_panel = false;
         app.show_lyrics_panel = false;
@@ -294,10 +296,70 @@ pub fn save_state(app: &mut App) {
     }
 }
 
-/// Hands every plugin's stored values to the background file writer, at
-/// exit and whenever the window closes.
+/// Hands every plugin's stored values and `plugins.json` to the background
+/// file writer, at exit and whenever the window closes.
 pub fn save_storage(app: &mut App) {
+    save_state(app);
     write_storage(app, true);
+}
+
+fn write_settled_state(app: &mut App) {
+    if app.offline {
+        return;
+    }
+    if let Some(text) = app.plugins.take_settled_state(std::time::Instant::now()) {
+        app.files.write(
+            &state_file(&app.dirs),
+            text,
+            fastframe_file::Access::Default,
+        );
+    }
+}
+
+/// Removes plugin pages whose plugin no longer shows them from the
+/// navigation history, so Back and Forward skip them. When the page on
+/// screen goes, the person lands on the entry before it.
+fn drop_dead_pages(app: &mut App) {
+    use crate::model::Page;
+    let dead = |page: &Page, plugins: &PluginHost| matches!(page, Page::Plugin(id) if !plugins.has_page(id));
+    if !app.history.iter().any(|page| dead(page, &app.plugins)) {
+        return;
+    }
+    let shown = app.history.get(app.history_index).cloned();
+    let before = app.history[..app.history_index.min(app.history.len())]
+        .iter()
+        .filter(|page| !dead(page, &app.plugins))
+        .count();
+    let current_survives = shown.as_ref().is_some_and(|page| !dead(page, &app.plugins));
+    let plugins = &app.plugins;
+    app.history.retain(|page| !dead(page, plugins));
+    if app.history.is_empty() {
+        app.history.push(Page::Home);
+    }
+    let index = if current_survives {
+        before
+    } else {
+        before.saturating_sub(1)
+    };
+    app.history_index = index.min(app.history.len() - 1);
+    if !current_survives {
+        app.actions.push(Action::Open(app.page().clone()));
+    }
+}
+
+/// Draws the sidebar rows of the plugin pages with `row`, which draws one
+/// navigation row for a title and whether that page is shown.
+pub fn sidebar_pages(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    row: impl Fn(&mut egui::Ui, &str, bool) -> egui::Response,
+) {
+    for (id, title) in app.plugins.page_entries() {
+        let page = crate::model::Page::Plugin(id);
+        if row(ui, &title, *app.page() == page).clicked() {
+            app.actions.push(Action::Open(page));
+        }
+    }
 }
 
 fn write_storage(app: &mut App, all: bool) {

@@ -23,7 +23,8 @@ pub struct NavState(Rc<RefCell<Nav>>);
 struct Nav {
     page_requests: Vec<String>,
     mini_open: HashSet<String>,
-    mini_changed: bool,
+    /// Plugins that opened or closed their window since the last read.
+    mini_changed: HashSet<String>,
 }
 
 impl NavState {
@@ -60,14 +61,23 @@ impl NavState {
         } else {
             nav.mini_open.remove(plugin)
         };
-        nav.mini_changed |= changed;
+        if changed {
+            nav.mini_changed.insert(plugin.to_owned());
+        }
     }
 
-    /// The plugins whose window is open, once a plugin changed that since
-    /// the last call.
-    pub fn take_mini_change(&self) -> Option<HashSet<String>> {
+    /// The windows plugins opened (true) or closed (false) since the last
+    /// call.
+    pub fn take_mini_changes(&self) -> Vec<(String, bool)> {
         let mut nav = self.0.borrow_mut();
-        std::mem::take(&mut nav.mini_changed).then(|| nav.mini_open.clone())
+        let changed = std::mem::take(&mut nav.mini_changed);
+        changed
+            .into_iter()
+            .map(|id| {
+                let open = nav.mini_open.contains(&id);
+                (id, open)
+            })
+            .collect()
     }
 }
 

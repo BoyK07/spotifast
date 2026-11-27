@@ -11,7 +11,6 @@ use crate::app::App;
 use crate::theme::{self, Icon};
 
 use super::Surface;
-use crate::model::{Action, Page};
 
 const PANEL_ID: &str = "plugin-panel";
 const PANEL_MAX_WIDTH: f32 = 560.0;
@@ -136,11 +135,11 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     ctx.request_repaint_after(REPAINT_EVERY);
 }
 
-/// Draws a plugin's page into the central panel. A page whose plugin is gone
-/// sends the person Home.
+/// Draws a plugin's page into the central panel.
 pub fn page(app: &mut App, ui: &mut egui::Ui, plugin: &str) {
     if !app.plugins.has_page(plugin) {
-        app.actions.push(Action::Open(Page::Home));
+        // The tick drops the page from the history and moves on.
+        ui.ctx().request_repaint();
         return;
     }
     let palette = app.palette;

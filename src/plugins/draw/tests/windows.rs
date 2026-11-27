@@ -4,7 +4,7 @@ use super::{frame, frames, temp_root, toasted, write_plugin};
 use crate::app::{App, AppOptions};
 use crate::model::{Action, Page};
 use crate::paths::AppDirs;
-use crate::plugins::{PluginHost, mini_height, page_exists, save_state, tick};
+use crate::plugins::{PluginHost, mini_height, page_exists, save_storage, tick};
 use crate::settings::{SessionState, Settings};
 
 fn dirs_for(root: &std::path::Path) -> AppDirs {
@@ -48,9 +48,19 @@ fn mini_settings() -> Settings {
     }
 }
 
+/// What happens at exit.
 fn persist(app: &mut App) {
     app.offline = false;
-    save_state(app);
+    save_storage(app);
+    app.files.flush(fastframe_file::FLUSH_TIMEOUT);
+}
+
+/// What the running app does by itself: the tick writes the state once it
+/// stopped changing.
+fn settle(app: &mut App) {
+    app.offline = false;
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    tick(app);
     app.files.flush(fastframe_file::FLUSH_TIMEOUT);
 }
 
@@ -223,7 +233,7 @@ fn mini_window_toggle_is_kept_in_plugins_json_across_restarts() {
     let (mut app, ctx) = start(&root, mini_settings());
     frames(&mut app, &ctx, 4);
     assert_eq!(mini_height(&app), 60, "the plugin opened its window");
-    persist(&mut app);
+    settle(&mut app);
     let text = std::fs::read_to_string(dirs_for(&root).config.join("plugins.json"))
         .expect("plugins.json written");
     assert!(text.contains("mini_open"), "{text}");
@@ -319,7 +329,7 @@ fn plugin_panel_width_survives_a_restart_in_plugins_json() {
     let (mut app, _ctx) = start(&root, Settings::default());
     assert_eq!(app.plugins.panel_width(), 0.0);
     app.plugins.set_panel_width(432.0);
-    persist(&mut app);
+    settle(&mut app);
     let text = std::fs::read_to_string(dirs_for(&root).config.join("plugins.json"))
         .expect("plugins.json written");
     assert!(text.contains("panel_width"), "{text}");
@@ -335,4 +345,71 @@ fn plugin_panel_width_is_not_rewritten_when_it_did_not_change() {
     assert!(host.take_unsaved_state().is_some());
     host.set_panel_width(400.2);
     assert!(host.take_unsaved_state().is_none());
+}
+
+#[test]
+fn plugin_panel_width_reaches_plugins_json_at_exit_without_waiting() {
+    let lua = r##"spotifast.panel.set("P", function(ui) ui:label("x") end)"##;
+    let root = root_with(&[("slot", lua)]);
+    let (mut app, _ctx) = start(&root, Settings::default());
+    app.plugins.set_panel_width(401.0);
+    persist(&mut app);
+    assert_eq!(PluginHost::load(&dirs_for(&root)).panel_width(), 401.0);
+}
+
+#[test]
+fn dragging_the_panel_edge_writes_plugins_json_once_the_drag_settles() {
+    let mut host = PluginHost::default();
+    let start = std::time::Instant::now();
+    for step in 0..20 {
+        host.set_panel_width(300.0 + step as f32 * 5.0);
+        assert!(host.take_settled_state(start).is_none(), "step {step}");
+    }
+    assert!(
+        host.take_settled_state(start + std::time::Duration::from_secs(2))
+            .is_some()
+    );
+}
+
+#[test]
+fn closing_a_plugin_window_does_not_forget_a_disabled_plugin_s_open_window() {
+    let lua = format!(
+        "{MINI_PLUGIN}
+spotifast.mini.open()"
+    );
+    let root = root_with(&[("a", &lua), ("b", &lua)]);
+    let (mut app, ctx) = start(&root, mini_settings());
+    frames(&mut app, &ctx, 2);
+    app.plugins.set_enabled("b", false);
+    settle(&mut app);
+    // Only "a" changes its window now; "b" stays disabled with its choice.
+    app.plugins.set_enabled("a", false);
+    app.plugins.set_enabled("a", true);
+    frames(&mut app, &ctx, 2);
+    settle(&mut app);
+    let restarted = PluginHost::load(&dirs_for(&root));
+    assert_eq!(restarted.mini_windows(), vec![("a".to_owned(), 60)]);
+    let mut reenabled = restarted;
+    reenabled.set_enabled("b", true);
+    assert_eq!(reenabled.mini_windows().len(), 2);
+}
+
+#[test]
+fn history_skips_plugin_pages_that_are_gone() {
+    let root = root_with(&[("pg", PAGE_PLUGIN)]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    app.apply(Action::Open(Page::Plugin("pg".into())), &ctx);
+    app.apply(Action::Open(Page::LikedSongs), &ctx);
+    app.apply(Action::Back, &ctx);
+    assert_eq!(app.page(), &Page::Plugin("pg".into()));
+    std::fs::remove_dir_all(root.join("config").join("plugins").join("pg")).expect("remove");
+    app.plugins.reload("pg");
+    frames(&mut app, &ctx, 3);
+    assert_eq!(app.page(), &Page::Home);
+    app.apply(Action::Forward, &ctx);
+    assert_eq!(app.page(), &Page::LikedSongs);
+    app.apply(Action::Back, &ctx);
+    assert_eq!(app.page(), &Page::Home);
+    app.apply(Action::Back, &ctx);
+    assert_eq!(app.page(), &Page::Home, "no dead entry left to land on");
 }
