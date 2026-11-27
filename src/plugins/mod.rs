@@ -9,22 +9,29 @@ mod api;
 mod draw;
 mod events;
 mod host;
+mod local;
 mod location;
 mod manifest;
+mod net;
+mod permissions;
 mod player;
 mod runtime;
 mod section;
 mod state;
+mod storage;
 mod theme;
 
+#[cfg(test)]
+mod net_tests;
 #[cfg(test)]
 mod tests;
 
 pub use draw::{Slot, SlotOpen, overlay, panel, slot, slot_begin, slot_end};
 pub use events::{Event, Snapshot};
-pub use host::{Notice, PluginHost, PluginInfo, Status};
-pub use location::{plugins_dir, state_file};
-pub use manifest::{API_VERSION, Manifest};
+pub use host::{Notice, PluginHost, PluginInfo, Request, Status};
+pub use location::{plugins_dir, state_file, storage_dir};
+pub use manifest::{API_VERSION, Manifest, Permissions, Setting, SettingKind};
+pub use permissions::Approval;
 pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
 pub use section::settings_section;
 
@@ -43,6 +50,7 @@ impl PluginHost {
         if let Ok(text) = std::fs::read_to_string(state_file(dirs)) {
             host.set_state(state::State::parse(&text));
         }
+        host.set_storage_dir(storage_dir(dirs));
         host.load_dir(&plugins_dir(dirs));
         host
     }
@@ -207,6 +215,9 @@ fn observe(app: &mut App) -> Observation {
 /// Per-tick hook: derives events from what the app shows, runs the plugins
 /// and applies what they asked for.
 pub fn tick(app: &mut App) {
+    app.plugins.set_proxy(&app.applied_proxy);
+    apply_requests(app);
+    write_storage(app, false);
     if !app.plugins.due(std::time::Instant::now()) {
         return;
     }
@@ -225,6 +236,37 @@ pub fn tick(app: &mut App) {
     }
 }
 
+/// Carries out what the settings view queued while it was drawn.
+fn apply_requests(app: &mut App) {
+    let requests = app.plugins.take_requests();
+    if requests.is_empty() {
+        return;
+    }
+    for request in requests {
+        match request {
+            Request::OpenFolder => open_plugins_folder(app),
+            other => app.plugins.apply(other),
+        }
+    }
+    save_state(app);
+}
+
+fn open_plugins_folder(app: &mut App) {
+    let folder = plugins_dir(&app.dirs);
+    let opened = std::fs::create_dir_all(&folder).and_then(|()| crate::opener::open(&folder));
+    if let Err(error) = opened {
+        app.toast_error(format!("Couldn't open {}: {error}", folder.display()));
+    }
+}
+
+/// Keeps frames coming while a plugin's request runs, so its result is
+/// delivered without waiting for input.
+pub fn wake_for_requests(app: &App, ctx: &egui::Context) {
+    if app.plugins.net_busy() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Hands a changed `plugins.json` to the background file writer.
 pub fn save_state(app: &mut App) {
     if app.offline {
@@ -236,5 +278,21 @@ pub fn save_state(app: &mut App) {
             text,
             fastframe_file::Access::Default,
         );
+    }
+}
+
+/// Hands every plugin's stored values to the background file writer, at
+/// exit and whenever the window closes.
+pub fn save_storage(app: &mut App) {
+    write_storage(app, true);
+}
+
+fn write_storage(app: &mut App, all: bool) {
+    if app.offline {
+        return;
+    }
+    for (path, text) in app.plugins.take_unsaved_storage(all) {
+        app.files
+            .write(&path, text, fastframe_file::Access::Default);
     }
 }
