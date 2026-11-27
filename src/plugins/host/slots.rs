@@ -54,8 +54,7 @@ impl PluginHost {
     pub fn set_panel_width(&mut self, width: f32) {
         self.link.panel().set_width(width);
         if self.state.set_panel_width(width) {
-            self.state_unsaved = true;
-            self.state_touched = Some(std::time::Instant::now());
+            self.state_changed_at = Some(std::time::Instant::now());
         }
     }
 

@@ -1478,6 +1478,7 @@ impl SectionFrame {
     }
 
     fn state_text(&mut self) -> String {
+        save_storage(&mut self.app);
         self.app.files.flush(fastframe_file::FLUSH_TIMEOUT);
         std::fs::read_to_string(state_file(&self.app.dirs)).unwrap_or_default()
     }

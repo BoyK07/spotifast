@@ -14,7 +14,7 @@ use crate::settings::ProxyConfig;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-fn temp_root() -> PathBuf {
+pub(super) fn temp_root() -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "spotifast-plugins-net-{}-{}",
         std::process::id(),
@@ -24,7 +24,7 @@ fn temp_root() -> PathBuf {
     root
 }
 
-fn reply(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+pub(super) fn reply(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut out = format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
@@ -38,11 +38,11 @@ fn reply(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn ok(body: &str) -> Vec<u8> {
+pub(super) fn ok(body: &str) -> Vec<u8> {
     reply("200 OK", &[], body.as_bytes())
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     port: u16,
     seen: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
@@ -50,7 +50,7 @@ struct Fixture {
 
 impl Fixture {
     /// Serves each connection with `respond(request text)`.
-    fn start(respond: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
+    pub(super) fn start(respond: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("addr").port();
@@ -72,11 +72,11 @@ impl Fixture {
         Self { port, seen, stop }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(super) fn requests(&self) -> Vec<String> {
         self.seen.lock().expect("log").clone()
     }
 }
@@ -120,7 +120,7 @@ fn serve(mut stream: TcpStream, log: &Mutex<Vec<String>>, respond: &dyn Fn(&str)
     let _ = stream.write_all(&respond(&request));
 }
 
-fn write_plugin(root: &Path, id: &str, network: &[&str], lua: &str) {
+pub(super) fn write_plugin(root: &Path, id: &str, network: &[&str], lua: &str) {
     let hosts = network
         .iter()
         .map(|host| format!("\"{host}\""))
@@ -744,6 +744,7 @@ fn network_prompt_in_the_plugins_section_allows_and_revokes_access() {
     let tree = click(&mut app, "Allow");
     assert!(has_button(&tree, "Revoke") && !has_button(&tree, "Allow"));
     assert_eq!(app.plugins.network_approval("wants-net"), Approval::Granted);
+    save_storage(&mut app);
     app.files.flush(fastframe_file::FLUSH_TIMEOUT);
     let saved = std::fs::read_to_string(state_file(&app.dirs)).unwrap_or_default();
     assert!(saved.contains("127.0.0.1"), "{saved}");

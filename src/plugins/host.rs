@@ -5,14 +5,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::catalog::{CatalogEntry, Installed, Market, is_newer};
 use super::events::{Event, EventTracker, replay};
+use super::install;
 use super::local::Local;
 use super::manifest::{Manifest, Setting};
 use super::net::{Dispatcher, Done};
 use super::permissions::{self, Approval};
 use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
-use super::state::State;
+use super::state::{STARTER_ORIGIN, State};
 use super::storage::{Storage, StorageData, WRITE_DELAY};
 
 mod extend;
@@ -23,6 +25,12 @@ const MIN_TICK_SPACING: Duration = Duration::from_millis(100);
 /// How long `plugins.json` waits after its last quick-repeating change.
 const STATE_SETTLE: Duration = Duration::from_secs(1);
 const MANIFEST_FILE: &str = "plugin.toml";
+
+/// A folder name `reload` may adopt as a new plugin: not hidden (those are
+/// installs in progress).
+fn valid_folder_name(id: &str) -> bool {
+    !id.starts_with('.')
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -64,6 +72,10 @@ pub enum Request {
     },
     /// Handled by the app, which owns the folder location.
     OpenFolder,
+    /// Fetch the plugin catalog (again).
+    RefreshCatalog,
+    /// Install or update the catalog's plugin with this id.
+    Install(String),
 }
 
 struct Plugin {
@@ -79,7 +91,8 @@ struct Plugin {
 pub struct PluginHost {
     dir: PathBuf,
     state: State,
-    state_unsaved: bool,
+    /// When a choice last changed and `plugins.json` was not written since.
+    state_changed_at: Option<Instant>,
     plugins: Vec<Plugin>,
     /// Plugin ids, the one started most recently last.
     started: Vec<String>,
@@ -89,8 +102,6 @@ pub struct PluginHost {
     /// The plugin panel took the right-hand slot while Queue, Lyrics or
     /// Activity was open: the app closes those before the panel shows.
     close_others: bool,
-    /// When the stored state last changed in a way that can repeat quickly.
-    state_touched: Option<Instant>,
     last_tick: Option<Instant>,
     /// Plugin code the person's last frame asked to run.
     queued: Vec<crate::plugins::Call>,
@@ -99,6 +110,10 @@ pub struct PluginHost {
     storage_dir: Option<PathBuf>,
     storages: HashMap<String, Storage>,
     pub(super) net: Dispatcher,
+    pub(super) market: Market,
+    /// The settings view wants the catalog; the next tick fetches it when
+    /// it is out of date.
+    catalog_wanted: bool,
 }
 
 impl PluginHost {
@@ -118,6 +133,30 @@ impl PluginHost {
     pub fn set_state(&mut self, state: State) {
         self.link.panel().set_width(state.panel_width());
         self.state = state;
+    }
+
+    fn state_changed(&mut self, changed: bool) {
+        if changed {
+            self.state_changed_at = Some(Instant::now());
+        }
+    }
+
+    /// Copies the plugins of the starter set that are missing, once: later
+    /// runs leave the plugins folder alone, so a plugin the owner removed
+    /// stays removed.
+    pub fn seed_starter(&mut self, starter: &Path, plugins: &Path) {
+        if self.state.starter_seeded() || !starter.is_dir() {
+            return;
+        }
+        let (copied, complete) = install::seed_starter(starter, plugins);
+        let mut changed = false;
+        for id in copied {
+            changed |= self.state.set_origin(&id, STARTER_ORIGIN);
+        }
+        if complete {
+            changed |= self.state.set_starter_seeded();
+        }
+        self.state_changed(changed);
     }
 
     /// Whether the owner wants `id` running.
@@ -152,7 +191,7 @@ impl PluginHost {
             Vec::new()
         };
         let changed = self.state.set_network_grant(id, &hosts);
-        self.state_unsaved |= changed;
+        self.state_changed(changed);
         if changed && !granted {
             self.reload(id);
         }
@@ -163,41 +202,189 @@ impl PluginHost {
         self.net.set_proxy(proxy);
     }
 
-    /// Whether plugin requests are still running.
+    /// Plugin requests and catalog downloads run on the backend's runtime.
+    pub fn set_runtime(&mut self, handle: &tokio::runtime::Handle) {
+        self.net.transport().set_runtime(handle);
+    }
+
+    /// Whether plugin requests or catalog downloads are still running.
     pub fn net_busy(&self) -> bool {
-        self.net.busy()
+        self.net.busy() || self.market.busy()
+    }
+
+    /// The plugin catalog and where its fetch stands.
+    pub fn catalog(&self) -> &Market {
+        &self.market
+    }
+
+    /// The catalog's plugins that are not installed.
+    pub fn installable(&self) -> Vec<CatalogEntry> {
+        self.market
+            .entries()
+            .iter()
+            .filter(|entry| !self.plugins.iter().any(|plugin| plugin.info.id == entry.id))
+            .cloned()
+            .collect()
+    }
+
+    /// The catalog entry that would update installed plugin `id`. Only a
+    /// plugin that came from this catalog is offered one: a plugin the owner
+    /// made or added by hand is never replaced by catalog code.
+    pub fn update_for(&self, id: &str) -> Option<CatalogEntry> {
+        if self.state.origin(id) != Some(self.market.index_url()) {
+            return None;
+        }
+        let installed = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.info.id == id)?
+            .info
+            .manifest
+            .as_ref()
+            .map(|manifest| manifest.version.as_str());
+        self.market
+            .entries()
+            .iter()
+            .find(|entry| {
+                entry.id == id && installed.is_none_or(|version| is_newer(&entry.version, version))
+            })
+            .cloned()
+    }
+
+    /// Whether the section should ask for the catalog.
+    pub fn catalog_stale(&self) -> bool {
+        self.market.stale(Instant::now())
+    }
+
+    /// Called while the Plugins section is on screen.
+    pub fn want_catalog(&mut self) {
+        self.catalog_wanted = true;
+    }
+
+    /// Fetches the catalog when the section wants it and it is out of date.
+    pub fn fetch_wanted_catalog(&mut self) {
+        if std::mem::take(&mut self.catalog_wanted) && self.catalog_stale() {
+            self.refresh_catalog();
+        }
+    }
+
+    fn refresh_catalog(&mut self) {
+        self.market.refresh(self.net.transport());
+    }
+
+    fn install_from_catalog(&mut self, id: &str) {
+        let Some(entry) = self
+            .market
+            .entries()
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let installed = self.plugins.iter().any(|plugin| plugin.info.id == id);
+        if installed && self.update_for(id).is_none() {
+            self.notices.push(Notice::Toast {
+                plugin: entry.id,
+                message: format!("{} was not installed from the catalog", entry.name),
+            });
+            return;
+        }
+        let started = self
+            .market
+            .install(self.net.transport(), self.dir.clone(), &entry);
+        if let Err(error) = started {
+            self.notices.push(Notice::Toast {
+                plugin: entry.id.clone(),
+                message: format!("Couldn't install {}: {error}", entry.name),
+            });
+        }
+    }
+
+    /// A starter plugin that matches the catalog's entry (same version) is
+    /// from that catalog and gets its updates; any other stays local.
+    fn adopt_starter_origins(&mut self) {
+        let mut changed = false;
+        for plugin in &self.plugins {
+            let id = plugin.info.id.as_str();
+            let same = plugin.info.manifest.as_ref().is_some_and(|manifest| {
+                self.market
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.id == id && entry.version == manifest.version)
+            });
+            if same && self.state.origin(id) == Some(STARTER_ORIGIN) {
+                changed |= self.state.set_origin(id, self.market.index_url());
+            }
+        }
+        self.state_changed(changed);
+    }
+
+    /// Records that `id` came from the catalog, as an install would.
+    #[cfg(test)]
+    pub(super) fn trust_catalog_origin(&mut self, id: &str) {
+        let url = self.market.index_url().to_owned();
+        self.state.set_origin(id, &url);
+    }
+
+    /// Takes in a finished install: a new or updated plugin starts, a failed
+    /// one leaves what was installed as it was.
+    fn finish_install(&mut self, done: Installed) {
+        let message = match done.result {
+            Ok(manifest) => {
+                // New code asks for its network access afresh.
+                let mut changed = self.state.clear_network_grant(&done.id);
+                changed |= self.state.set_origin(&done.id, self.market.index_url());
+                self.state_changed(changed);
+                self.reload(&done.id);
+                format!("Installed {} {}", done.name, manifest.version)
+            }
+            Err(error) => format!("Couldn't install {}: {error}", done.name),
+        };
+        self.notices.push(Notice::Toast {
+            plugin: done.id,
+            message,
+        });
     }
 
     /// Switches a plugin on or off and applies it at once. Switching a
     /// failed plugin on retries it.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
-        self.state_unsaved |= self.state.set_enabled(id, enabled);
+        let changed = self.state.set_enabled(id, enabled);
+        self.state_changed(changed);
         self.reload(id);
     }
 
-    /// Like [`PluginHost::take_unsaved_state`], but waits until the state
-    /// stopped changing for [`STATE_SETTLE`], so dragging the panel edge does
-    /// not write a file per frame.
-    pub fn take_settled_state(&mut self, at: Instant) -> Option<String> {
-        self.sync_mini_state();
-        let settled = self
-            .state_touched
-            .is_none_or(|touched| at.saturating_duration_since(touched) >= STATE_SETTLE);
-        if settled {
-            self.take_unsaved_state()
-        } else {
-            None
-        }
+    /// The text to write to `plugins.json` when a choice changed since the
+    /// last call, at once (at exit).
+    pub fn take_unsaved_state(&mut self) -> Option<String> {
+        self.take_unsaved_state_at(Instant::now(), Duration::ZERO)
     }
 
-    /// The text to write to `plugins.json` when a choice changed since the
-    /// last call.
-    pub fn take_unsaved_state(&mut self) -> Option<String> {
+    /// Like [`PluginHost::take_unsaved_state`], but waits until the state
+    /// stopped changing for [`STATE_SETTLE`], so dragging a slider or the
+    /// panel edge does not write a file per frame.
+    pub fn take_settled_state(&mut self, at: Instant) -> Option<String> {
+        self.take_unsaved_state_at(at, STATE_SETTLE)
+    }
+
+    pub(super) fn take_unsaved_state_at(
+        &mut self,
+        now: Instant,
+        delay: Duration,
+    ) -> Option<String> {
         self.sync_mini_state();
-        if !std::mem::take(&mut self.state_unsaved) {
+        let changed = self.state_changed_at?;
+        if now.saturating_duration_since(changed) < delay {
             return None;
         }
+        self.state_changed_at = None;
         self.state.encode()
+    }
+
+    /// Whether a change waits to be written.
+    pub fn state_pending(&self) -> bool {
+        self.state_changed_at.is_some()
     }
 
     /// Queues a request from the settings view for the next tick.
@@ -223,6 +410,8 @@ impl PluginHost {
             Request::ReloadAll => self.reload_all(),
             Request::Network(id, granted) => self.set_network_approval(&id, granted),
             Request::Setting { id, key, value } => self.set_setting(&id, &key, &value),
+            Request::RefreshCatalog => self.refresh_catalog(),
+            Request::Install(id) => self.install_from_catalog(&id),
             Request::OpenFolder => {}
         }
     }
@@ -267,7 +456,9 @@ impl PluginHost {
         if value == setting.resolve(self.state.setting(id, key)) {
             return;
         }
-        self.state_unsaved |= self.state.set_setting(id, key, value.clone());
+        if self.state.set_setting(id, key, value.clone()) {
+            self.state_changed_at = Some(Instant::now());
+        }
         plugin
             .local
             .values
@@ -346,16 +537,21 @@ impl PluginHost {
     }
 
     /// Reads one plugin's files from disk again. A plugin whose folder is
-    /// gone drops off the list.
+    /// gone drops off the list; a folder that appeared (an install) joins it.
     pub fn reload(&mut self, id: &str) {
         self.sync_mini_state();
-        let Some(at) = self.plugins.iter().position(|plugin| plugin.info.id == id) else {
-            return;
-        };
+        let at = self.plugins.iter().position(|plugin| plugin.info.id == id);
         let dir = self.dir.join(id);
         if !dir.is_dir() {
-            self.plugins.remove(at);
-            self.started.retain(|started| started != id);
+            if let Some(at) = at {
+                self.plugins.remove(at);
+                self.started.retain(|started| started != id);
+            }
+            let changed = self.state.clear_origin(id);
+            self.state_changed(changed);
+            return;
+        }
+        if at.is_none() && !valid_folder_name(id) {
             return;
         }
         let mut seen = HashSet::new();
@@ -365,14 +561,22 @@ impl PluginHost {
         self.started.retain(|started| started != id);
         self.started.push(id.to_owned());
         self.catch_up(&mut plugin);
-        self.plugins[at] = plugin;
+        match at {
+            Some(at) => self.plugins[at] = plugin,
+            None => {
+                let place = self
+                    .plugins
+                    .partition_point(|other| other.info.id.as_str() < id);
+                self.plugins.insert(place, plugin);
+            }
+        }
     }
 
     /// Moves a mini-player window choice a plugin made into the stored state.
     fn sync_mini_state(&mut self) {
         for (id, open) in self.link.nav().take_mini_changes() {
             if self.state.set_mini_open(&id, open) {
-                self.state_unsaved = true;
+                self.state_changed_at = Some(Instant::now());
             }
         }
     }
@@ -386,7 +590,7 @@ impl PluginHost {
     /// observations nobody reads.
     pub fn needs_tick(&self) -> bool {
         !self.notices.is_empty()
-            || self.net.busy()
+            || self.net_busy()
             || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
     }
 
@@ -439,6 +643,7 @@ impl PluginHost {
 
     pub(super) fn tick_at(&mut self, observation: Observation, at: Instant) -> Vec<Notice> {
         self.last_tick = Some(at);
+        self.sync_mini_state();
         self.deliver_net_results();
         let events = self.tracker.update(&observation, at);
         self.link.observe(observation);
@@ -450,8 +655,13 @@ impl PluginHost {
         std::mem::take(&mut self.notices)
     }
 
-    /// Hands the results of finished requests to their plugins.
+    /// Hands the results of finished requests to their plugins and takes in
+    /// what the catalog fetched or installed.
     fn deliver_net_results(&mut self) {
+        for done in self.market.finished() {
+            self.finish_install(done);
+        }
+        self.adopt_starter_origins();
         for Done {
             plugin,
             id,

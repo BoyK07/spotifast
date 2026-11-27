@@ -19,3 +19,9 @@ pub fn state_file(dirs: &AppDirs) -> PathBuf {
 pub fn storage_dir(dirs: &AppDirs) -> PathBuf {
     dirs.state.join("plugin-storage")
 }
+
+/// The `plugins` folder beside the executable: the release zip ships the
+/// starter set there.
+pub fn starter_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("plugins"))
+}

@@ -3,6 +3,9 @@ use serde_json::{Map, Value};
 /// The contents of `plugins.json`. Only the keys this build knows are read;
 /// everything else is kept as found so a newer or hand-edited file survives a
 /// rewrite.
+/// The origin recorded for plugins copied from the starter set.
+pub const STARTER_ORIGIN: &str = "starter";
+
 #[derive(Debug, Default)]
 pub struct State {
     root: Map<String, Value>,
@@ -27,6 +30,65 @@ impl State {
             .and_then(|entry| entry.get("enabled"))
             .and_then(Value::as_bool)
             .unwrap_or(true)
+    }
+
+    /// Where the plugin's code came from: the URL of the catalog it was
+    /// installed from, or [`STARTER_ORIGIN`]. `None` for anything the owner
+    /// put there themselves.
+    pub fn origin(&self, id: &str) -> Option<&str> {
+        self.root.get("plugins")?.get(id)?.get("origin")?.as_str()
+    }
+
+    /// Returns whether the stored origin changed.
+    pub fn set_origin(&mut self, id: &str, origin: &str) -> bool {
+        let changed = self.origin(id) != Some(origin);
+        with_object(&mut self.root, "plugins", |plugins| {
+            with_object(plugins, id, |entry| {
+                entry.insert("origin".to_owned(), Value::String(origin.to_owned()));
+            });
+        });
+        changed
+    }
+
+    /// Forgets where the plugin came from (its folder is gone). Returns
+    /// whether there was an origin.
+    pub fn clear_origin(&mut self, id: &str) -> bool {
+        self.root
+            .get_mut("plugins")
+            .and_then(|plugins| plugins.get_mut(id))
+            .and_then(Value::as_object_mut)
+            .is_some_and(|entry| entry.remove("origin").is_some())
+    }
+
+    /// Forgets the network decision, so the plugin asks again. Returns
+    /// whether there was one.
+    pub fn clear_network_grant(&mut self, id: &str) -> bool {
+        let Some(permissions) = self
+            .root
+            .get_mut("plugins")
+            .and_then(|plugins| plugins.get_mut(id))
+            .and_then(|entry| entry.get_mut("permissions"))
+            .and_then(Value::as_object_mut)
+        else {
+            return false;
+        };
+        permissions.remove("network").is_some()
+    }
+
+    /// Whether the starter set was already copied into the plugins folder.
+    pub fn starter_seeded(&self) -> bool {
+        self.root
+            .get("starter_seeded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Returns whether the stored flag changed.
+    pub fn set_starter_seeded(&mut self) -> bool {
+        let changed = !self.starter_seeded();
+        self.root
+            .insert("starter_seeded".to_owned(), Value::Bool(true));
+        changed
     }
 
     /// Returns whether the stored choice changed.
