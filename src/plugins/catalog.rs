@@ -169,11 +169,7 @@ pub enum Status {
 
 enum Job {
     Index(Result<Vec<CatalogEntry>, String>),
-    Installed {
-        id: String,
-        name: String,
-        result: Result<Manifest, String>,
-    },
+    Installed(Box<Installed>),
 }
 
 /// What an install or update came to.
@@ -230,6 +226,10 @@ impl Market {
     #[cfg(test)]
     pub fn set_index_url(&mut self, url: &str) {
         url.clone_into(&mut self.index_url);
+    }
+
+    pub fn index_url(&self) -> &str {
+        &self.index_url
     }
 
     pub fn entries(&self) -> &[CatalogEntry] {
@@ -307,11 +307,11 @@ impl Market {
             );
             transport.spawn(async move {
                 let result = download_and_install(&client, &limits, &plugins, &entry).await;
-                let _ = sender.send(Job::Installed {
+                let _ = sender.send(Job::Installed(Box::new(Installed {
                     id: entry.id,
                     name: entry.name,
                     result,
-                });
+                })));
             })
         });
         if started.is_err() {
@@ -335,9 +335,9 @@ impl Market {
                     self.status = Status::Failed(error);
                     self.settled_at = Some(Instant::now());
                 }
-                Job::Installed { id, name, result } => {
-                    self.installing.remove(&id);
-                    installs.push(Installed { id, name, result });
+                Job::Installed(done) => {
+                    self.installing.remove(&done.id);
+                    installs.push(*done);
                 }
             }
         }

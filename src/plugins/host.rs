@@ -14,7 +14,7 @@ use super::net::{Dispatcher, Done};
 use super::permissions::{self, Approval};
 use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
-use super::state::State;
+use super::state::{STARTER_ORIGIN, State};
 use super::storage::{Storage, StorageData, WRITE_DELAY};
 
 mod slots;
@@ -145,8 +145,10 @@ impl PluginHost {
         if self.state.starter_seeded() || !starter.is_dir() {
             return;
         }
-        install::seed_starter(starter, plugins);
-        let changed = self.state.set_starter_seeded();
+        let mut changed = self.state.set_starter_seeded();
+        for id in install::seed_starter(starter, plugins) {
+            changed |= self.state.set_origin(&id, STARTER_ORIGIN);
+        }
         self.state_changed(changed);
     }
 
@@ -218,8 +220,13 @@ impl PluginHost {
             .collect()
     }
 
-    /// The catalog entry that would update installed plugin `id`.
+    /// The catalog entry that would update installed plugin `id`. Only a
+    /// plugin that came from this catalog is offered one: a plugin the owner
+    /// made or added by hand is never replaced by catalog code.
     pub fn update_for(&self, id: &str) -> Option<CatalogEntry> {
+        if self.state.origin(id) != Some(self.market.index_url()) {
+            return None;
+        }
         let installed = self
             .plugins
             .iter()
@@ -265,6 +272,14 @@ impl PluginHost {
         else {
             return;
         };
+        let installed = self.plugins.iter().any(|plugin| plugin.info.id == id);
+        if installed && self.update_for(id).is_none() {
+            self.notices.push(Notice::Toast {
+                plugin: entry.id,
+                message: format!("{} was not installed from the catalog", entry.name),
+            });
+            return;
+        }
         let started = self
             .market
             .install(self.net.transport(), self.dir.clone(), &entry);
@@ -276,11 +291,41 @@ impl PluginHost {
         }
     }
 
+    /// A starter plugin that matches the catalog's entry (same version) is
+    /// from that catalog and gets its updates; any other stays local.
+    fn adopt_starter_origins(&mut self) {
+        let mut changed = false;
+        for plugin in &self.plugins {
+            let id = plugin.info.id.as_str();
+            let same = plugin.info.manifest.as_ref().is_some_and(|manifest| {
+                self.market
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.id == id && entry.version == manifest.version)
+            });
+            if same && self.state.origin(id) == Some(STARTER_ORIGIN) {
+                changed |= self.state.set_origin(id, self.market.index_url());
+            }
+        }
+        self.state_changed(changed);
+    }
+
+    /// Records that `id` came from the catalog, as an install would.
+    #[cfg(test)]
+    pub(super) fn trust_catalog_origin(&mut self, id: &str) {
+        let url = self.market.index_url().to_owned();
+        self.state.set_origin(id, &url);
+    }
+
     /// Takes in a finished install: a new or updated plugin starts, a failed
     /// one leaves what was installed as it was.
     fn finish_install(&mut self, done: Installed) {
         let message = match done.result {
             Ok(manifest) => {
+                // New code asks for its network access afresh.
+                let mut changed = self.state.clear_network_grant(&done.id);
+                changed |= self.state.set_origin(&done.id, self.market.index_url());
+                self.state_changed(changed);
                 self.reload(&done.id);
                 format!("Installed {} {}", done.name, manifest.version)
             }
@@ -603,6 +648,7 @@ impl PluginHost {
         for done in self.market.finished() {
             self.finish_install(done);
         }
+        self.adopt_starter_origins();
         for Done {
             plugin,
             id,

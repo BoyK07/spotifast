@@ -254,6 +254,8 @@ fn catalog_lists_what_is_not_installed_and_offers_newer_versions() {
         Offer::plugin("extra", "0.3.0"),
     ]);
     let mut host = host_for(&root, &server);
+    host.trust_catalog_origin("hello");
+    host.trust_catalog_origin("same");
     assert!(host.catalog_stale(), "never fetched");
     refresh(&mut host);
 
@@ -362,6 +364,7 @@ fn a_failed_download_or_verification_leaves_the_installed_version_intact() {
         installed(&plugins, "hello", "1.0.0", &[("old.txt", "o")]);
         let server = serve(vec![offer]);
         let mut host = host_for(&root, &server);
+        host.trust_catalog_origin("hello");
         refresh(&mut host);
         assert!(
             host.update_for("hello").is_some(),
@@ -413,6 +416,7 @@ fn an_update_replaces_the_whole_plugin_folder_and_restarts_it() {
         plugin_zip("hello", "2.0.0", &[("new.txt", "n")]),
     )]);
     let mut host = host_for(&root, &server);
+    host.trust_catalog_origin("hello");
     refresh(&mut host);
     let toasts = install_and_wait(&mut host, "hello");
 
@@ -1009,6 +1013,7 @@ fn plugins_section_shows_the_catalog_and_installs_and_updates_from_it() {
     ]);
     let mut app = app_for(&root);
     app.plugins.market.set_index_url(&server.url("/index.json"));
+    app.plugins.trust_catalog_origin("hello");
     let screen = Screen::new();
 
     let tree = screen.frame(&mut app, vec![]);
@@ -1082,4 +1087,147 @@ fn plugin_urls_and_catalog_urls_share_one_rule_set() {
     }
     let url = crate::http::sane_url("https://Example.com/x?y=1#frag").expect("fine");
     assert_eq!(url.as_str(), "https://example.com/x?y=1");
+}
+
+#[test]
+fn a_plugin_with_the_same_id_but_another_origin_is_never_replaced_by_the_catalog() {
+    let root = temp_root();
+    let plugins = root.join("plugins");
+    installed(&plugins, "hello", "1.0.0", &[("mine.txt", "mine")]);
+    let server = serve(vec![Offer::plugin("hello", "2.0.0")]);
+    let mut host = host_for(&root, &server);
+    refresh(&mut host);
+    assert!(
+        host.update_for("hello").is_none(),
+        "no update for a local plugin"
+    );
+    assert!(host.installable().is_empty());
+    let toasts = install_and_wait(&mut host, "hello");
+    assert!(
+        toasts
+            .iter()
+            .any(|toast| toast.contains("not installed from the catalog")),
+        "{toasts:?}"
+    );
+    assert_eq!(version_of(&host, "hello").as_deref(), Some("1.0.0"));
+    assert!(plugins.join("hello/mine.txt").is_file());
+
+    host.market
+        .set_index_url("https://example.com/other/index.json");
+    host.trust_catalog_origin("hello");
+    host.market.set_index_url(&server.url("/index.json"));
+    assert!(
+        host.update_for("hello").is_none(),
+        "another catalog's plugin is not ours"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_catalog_install_remembers_its_origin_so_later_updates_are_offered() {
+    let root = temp_root();
+    let server = serve(vec![Offer::plugin("extra", "1.0.0")]);
+    let mut host = host_for(&root, &server);
+    refresh(&mut host);
+    install_and_wait(&mut host, "extra");
+    let saved = host.take_unsaved_state().expect("origin is stored");
+    assert!(saved.contains(&server.url("/index.json")), "{saved}");
+
+    let newer = serve(vec![Offer::plugin("extra", "1.1.0")]);
+    let moved = saved.replace(&server.url("/index.json"), &newer.url("/index.json"));
+    let mut restarted = PluginHost::default();
+    restarted.set_proxy(&ProxyConfig::Off);
+    restarted.set_state(state::State::parse(&moved));
+    restarted.market.set_index_url(&newer.url("/index.json"));
+    restarted.load_dir(&root.join("plugins"));
+    refresh(&mut restarted);
+    assert_eq!(
+        restarted.update_for("extra").map(|e| e.version),
+        Some("1.1.0".to_owned())
+    );
+
+    restarted.market.set_index_url(&server.url("/index.json"));
+    assert!(
+        restarted.update_for("extra").is_none(),
+        "another catalog address"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_update_makes_the_plugin_ask_for_its_network_access_again() {
+    let root = temp_root();
+    let plugins = root.join("plugins");
+    installed(&plugins, "hello", "1.0.0", &[]);
+    let network = "[permissions]\nnetwork = [\"127.0.0.1\"]\n";
+    std::fs::write(
+        plugins.join("hello/plugin.toml"),
+        format!("{}{network}", toml_for("hello", "1.0.0")),
+    )
+    .expect("manifest");
+    let toml = format!("{}{network}", toml_for("hello", "2.0.0"));
+    let zip = zip_of(&[("plugin.toml", toml.as_bytes()), ("main.lua", b"x")]);
+    let server = serve(vec![Offer::new("hello", "2.0.0", zip)]);
+    let mut host = PluginHost::default();
+    host.set_proxy(&ProxyConfig::Off);
+    host.set_state(state::State::parse(
+        r#"{"plugins":{"hello":{"permissions":{"network":["127.0.0.1"]}}}}"#,
+    ));
+    host.market.set_index_url(&server.url("/index.json"));
+    host.load_dir(&plugins);
+    host.trust_catalog_origin("hello");
+    assert_eq!(host.network_approval("hello"), Approval::Granted);
+    refresh(&mut host);
+    install_and_wait(&mut host, "hello");
+    assert_eq!(version_of(&host, "hello").as_deref(), Some("2.0.0"));
+    assert_eq!(
+        host.network_approval("hello"),
+        Approval::Pending,
+        "the new code is not trusted yet"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn starter_plugins_follow_the_catalog_only_when_they_match_its_entry() {
+    let root = temp_root();
+    let starter = root.join("exe/plugins");
+    installed(&starter, "alpha", "1.0.0", &[]);
+    installed(&starter, "beta", "1.0.0", &[]);
+    let dirs = app_dirs(&root);
+    let mut host = PluginHost::load_with_starter(&dirs, Some(&starter));
+    let server = serve(vec![
+        Offer::plugin("alpha", "1.0.0"),
+        Offer::plugin("beta", "2.0.0"),
+    ]);
+    host.set_proxy(&ProxyConfig::Off);
+    host.market.set_index_url(&server.url("/index.json"));
+    refresh(&mut host);
+    assert!(
+        host.update_for("beta").is_none(),
+        "differs from the entry: local"
+    );
+    let saved = host.take_unsaved_state().expect("state");
+    assert!(
+        saved.contains(&server.url("/index.json")),
+        "alpha adopted: {saved}"
+    );
+
+    let newer = serve(vec![
+        Offer::plugin("alpha", "1.1.0"),
+        Offer::plugin("beta", "2.0.0"),
+    ]);
+    let moved = saved.replace(&server.url("/index.json"), &newer.url("/index.json"));
+    let mut again = PluginHost::default();
+    again.set_proxy(&ProxyConfig::Off);
+    again.set_state(state::State::parse(&moved));
+    again.market.set_index_url(&newer.url("/index.json"));
+    again.load_dir(&dirs.config.join("plugins"));
+    refresh(&mut again);
+    assert_eq!(
+        again.update_for("alpha").map(|e| e.version),
+        Some("1.1.0".to_owned())
+    );
+    assert!(again.update_for("beta").is_none());
+    let _ = std::fs::remove_dir_all(&root);
 }
