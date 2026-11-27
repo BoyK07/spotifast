@@ -634,6 +634,7 @@ impl PluginHost {
 
     pub(super) fn tick_at(&mut self, observation: Observation, at: Instant) -> Vec<Notice> {
         self.last_tick = Some(at);
+        self.sync_mini_state();
         self.deliver_net_results();
         let events = self.tracker.update(&observation, at);
         self.link.observe(observation);

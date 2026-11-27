@@ -259,7 +259,6 @@ pub fn tick(app: &mut App) {
         app.plugins.run_queued();
         let notices = app.plugins.take_notices();
         settle(app, notices);
-        save_state(app);
     }
     app.plugins.set_proxy(&app.applied_proxy);
     app.plugins.set_runtime(&app.backend.art().runtime());
