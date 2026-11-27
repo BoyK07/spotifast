@@ -115,7 +115,8 @@ impl Store {
         self.entries.clear();
     }
 
-    fn poll(&mut self) {
+    /// Takes in the icons that finished loading.
+    pub fn poll(&mut self) {
         for (key, ticket, outcome) in self.receiver.try_iter() {
             if !matches!(self.entries.get(&key), Some(Entry::Loading(wanted)) if *wanted == ticket)
             {

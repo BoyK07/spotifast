@@ -705,6 +705,7 @@ impl PluginHost {
     /// Hands the results of finished requests to their plugins and takes in
     /// what the catalog fetched or installed.
     fn deliver_net_results(&mut self) {
+        self.icons.poll();
         for done in self.market.finished() {
             self.finish_install(done);
         }

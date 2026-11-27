@@ -64,6 +64,8 @@ struct PageState {
     selected: Option<String>,
     /// The plugin whose uninstall waits for the owner's confirmation.
     confirm: Option<String>,
+    /// The pass of the last frame that drew the page.
+    last_pass: u64,
 }
 
 fn state_id() -> Id {
@@ -155,6 +157,14 @@ pub fn plugins_page(app: &mut App, ui: &mut Ui) {
         .data(|data| data.get_temp(state_id()))
         .unwrap_or_default();
     let items = app.plugins.listing();
+    // The page was not drawn for a while (the person went elsewhere):
+    // coming back shows the list again.
+    let pass = ui.ctx().cumulative_pass_nr();
+    if pass > state.last_pass + 3 {
+        state.selected = None;
+        state.confirm = None;
+    }
+    state.last_pass = pass;
     if state
         .selected
         .as_ref()
@@ -454,6 +464,22 @@ fn chip(ui: &mut Ui, palette: &Palette, kind: Chip) -> egui::Response {
 /// The one action of a card or row: the switch of an installed plugin, Update
 /// when a newer one is offered, Install for one that is not installed.
 fn action(ui: &mut Ui, palette: &Palette, item: &Listed, requests: &mut Vec<Request>) {
+    if item.installed && item.update.is_none() {
+        switch(ui, palette, item, requests);
+    } else {
+        pill(ui, palette, item, requests);
+    }
+}
+
+fn switch(ui: &mut Ui, palette: &Palette, item: &Listed, requests: &mut Vec<Request>) {
+    let mut on = item.enabled;
+    if widgets::switch(ui, palette, &item.name, &mut on).changed() {
+        requests.push(Request::Enable(item.id.clone(), on));
+    }
+}
+
+/// Install, or Update when a newer version is offered.
+fn pill(ui: &mut Ui, palette: &Palette, item: &Listed, requests: &mut Vec<Request>) {
     if !item.installed {
         let label = if item.installing { INSTALLING } else { INSTALL };
         ui.add_enabled_ui(!item.installing, |ui| {
@@ -468,11 +494,6 @@ fn action(ui: &mut Ui, palette: &Palette, item: &Listed, requests: &mut Vec<Requ
                 requests.push(Request::Install(item.id.clone()));
             }
         });
-    } else {
-        let mut on = item.enabled;
-        if widgets::switch(ui, palette, &item.name, &mut on).changed() {
-            requests.push(Request::Enable(item.id.clone(), on));
-        }
     }
 }
 
@@ -773,7 +794,12 @@ fn detail(
             ui.horizontal(|ui| {
                 chip(ui, &palette, item.chip());
                 ui.add_space(4.0);
-                action(ui, &palette, item, requests);
+                if item.installed {
+                    switch(ui, &palette, item, requests);
+                }
+                if !item.installed || item.update.is_some() {
+                    pill(ui, &palette, item, requests);
+                }
             });
         });
     });
@@ -914,11 +940,13 @@ fn detail(
                 UNINSTALL,
                 "Delete this plugin's folder.",
                 |ui| {
-                    if theme::soft_button(ui, &palette, Some(Icon::Trash), UNINSTALL, false)
-                        .clicked()
-                    {
-                        state.confirm = Some(item.id.clone());
-                    }
+                    ui.add_enabled_ui(!item.installing, |ui| {
+                        if theme::soft_button(ui, &palette, Some(Icon::Trash), UNINSTALL, false)
+                            .clicked()
+                        {
+                            state.confirm = Some(item.id.clone());
+                        }
+                    });
                 },
             );
         }

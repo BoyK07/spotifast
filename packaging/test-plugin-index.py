@@ -80,7 +80,7 @@ class PluginIndexTest(unittest.TestCase):
         by_id = self.entries()
         self.assertEqual(
             by_id["pretty"]["icon"],
-            f"https://raw.githubusercontent.com/{REPO}/main/plugins/pretty/icon.png",
+            f"https://raw.githubusercontent.com/{REPO}/v1.0.0/plugins/pretty/icon.png",
         )
         self.assertNotIn("icon", by_id["plain"])
 

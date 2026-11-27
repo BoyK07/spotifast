@@ -84,6 +84,26 @@ fn manifest_icon_is_optional() {
 }
 
 #[test]
+fn a_wrong_typed_manifest_icon_does_not_fail_the_manifest() {
+    let parsed = Manifest::parse(&manifest(
+        "p",
+        "icon = 5
+",
+    ))
+    .expect("still parses");
+    assert_eq!(parsed.icon, None);
+}
+
+#[test]
+fn the_plugins_page_is_a_page_that_survives_the_session_codec() {
+    assert_eq!(crate::model::Page::Plugins.encode(), "plugins");
+    assert_eq!(
+        crate::model::Page::decode("plugins"),
+        Some(crate::model::Page::Plugins)
+    );
+}
+
+#[test]
 fn tiles_use_initials_and_a_colour_that_depends_only_on_the_id() {
     assert_eq!(market::initials("Slide Cover"), "SC");
     assert_eq!(market::initials("hello"), "H");

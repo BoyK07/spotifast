@@ -80,6 +80,15 @@ def load_index(path):
     return list(root.get("plugins", []))
 
 
+def usable_icon(folder, icon):
+    """Whether `icon` names a png or jpeg file inside `folder` (no `..`, no absolute path)."""
+    if not isinstance(icon, str) or not icon or icon.startswith("/") or "\\" in icon or ":" in icon:
+        return False
+    if ".." in icon.split("/") or not icon.lower().endswith((".png", ".jpg", ".jpeg")):
+        return False
+    return (folder / icon).is_file()
+
+
 def update(plugins, out, index, repo, tag):
     """Writes the changed zips to `out` and the index; returns the ids that changed."""
     own_prefix = f"https://github.com/{repo}/"
@@ -124,8 +133,8 @@ def update(plugins, out, index, repo, tag):
                 "url": f"{own_prefix}releases/download/{tag}/{name}",
                 "sha256": sha256,
             }
-            if isinstance(icon, str) and (folder / icon).is_file():
-                entry["icon"] = f"https://raw.githubusercontent.com/{repo}/main/plugins/{plugin_id}/{icon}"
+            if usable_icon(folder, icon):
+                entry["icon"] = f"https://raw.githubusercontent.com/{repo}/{tag}/plugins/{plugin_id}/{icon}"
         entries.append(entry)
     entries = sorted(entries + kept, key=lambda entry: entry["id"])
     text = json.dumps({"format": FORMAT, "plugins": entries}, indent=2, ensure_ascii=False) + "\n"
