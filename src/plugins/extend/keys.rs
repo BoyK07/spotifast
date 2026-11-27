@@ -155,6 +155,9 @@ impl fmt::Display for Combo {
 }
 
 fn key_named(name: &str) -> Result<Key, String> {
+    if let Some(key) = Key::from_name(name) {
+        return Ok(key);
+    }
     let lower = name.to_ascii_lowercase();
     let canonical = match lower.as_str() {
         "up" => "ArrowUp".to_owned(),

@@ -32,6 +32,18 @@ fn valid_folder_name(id: &str) -> bool {
     !id.starts_with('.')
 }
 
+/// Whether a folder is meant as a plugin: it has a manifest or some Lua. A
+/// folder with neither (documentation, assets) is not reported as broken.
+fn looks_like_plugin(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    entries.filter_map(Result::ok).any(|entry| {
+        let name = entry.file_name();
+        name == MANIFEST_FILE || Path::new(&name).extension().is_some_and(|e| e == "lua")
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Running,
@@ -143,9 +155,9 @@ impl PluginHost {
         }
     }
 
-    /// Copies the plugins of the starter set that are missing, once: later
-    /// runs leave the plugins folder alone, so a plugin the owner removed
-    /// stays removed.
+    /// Copies the plugins of the starter set that are missing, once, switched
+    /// off until the owner enables them: later runs leave the plugins folder
+    /// alone, so a plugin the owner removed stays removed.
     pub fn seed_starter(&mut self, starter: &Path, plugins: &Path) {
         if self.state.starter_seeded() || !starter.is_dir() {
             return;
@@ -154,6 +166,7 @@ impl PluginHost {
         let mut changed = false;
         for id in copied {
             changed |= self.state.set_origin(&id, STARTER_ORIGIN);
+            changed |= self.state.set_enabled(&id, false);
         }
         if complete {
             changed |= self.state.set_starter_seeded();
@@ -540,6 +553,7 @@ impl PluginHost {
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|name| !name.starts_with('.'))
+            .filter(|name| looks_like_plugin(&self.dir.join(name)))
             .collect();
         folders.sort();
         // A plugin whose folder is gone takes its origin with it, so a new

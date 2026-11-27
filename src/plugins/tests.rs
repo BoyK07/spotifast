@@ -132,6 +132,18 @@ fn plugin_host_loads_every_plugin_found_with_its_manifest() {
 }
 
 #[test]
+fn plugin_host_skips_folders_with_neither_manifest_nor_lua_but_reports_a_lua_folder() {
+    let root = temp_root();
+    write(&root, "docs", "guide.md", "text");
+    write(&root, "lonely", "main.lua", "");
+    plugin(&root, "fine", "");
+    let host = host_for(&root);
+    let ids: Vec<_> = host.plugins().map(|info| info.id.as_str()).collect();
+    assert_eq!(ids, ["fine", "lonely"]);
+    assert!(failure(&host, "lonely").contains("plugin.toml"));
+}
+
+#[test]
 fn plugin_host_with_no_plugins_folder_loads_nothing() {
     let mut host = PluginHost::default();
     host.load_dir(&temp_root().join("missing"));
@@ -571,6 +583,263 @@ fn example_hello_plugin_toasts_the_new_track_title() {
     assert_eq!(status(&host, "hello"), Status::Running);
     let notices = host.tick(seen(Some(track("spotify:track:1", "Blue Monday", true))));
     assert_eq!(toasts(&notices), ["Now playing: Blue Monday"]);
+}
+
+fn copy_example(name: &str, to: &Path) {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("create dir");
+        for entry in std::fs::read_dir(from).expect("read dir") {
+            let entry = entry.expect("entry");
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).expect("copy file");
+            }
+        }
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins")
+            .join(name),
+        &to.join(name),
+    );
+}
+
+/// Every ```lua block of the plugin author docs, with the file it is in.
+fn author_doc_examples() -> Vec<(PathBuf, String)> {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    let mut files = vec![docs.join("README.md")];
+    for entry in std::fs::read_dir(docs.join("docs")).expect("docs folder") {
+        files.push(entry.expect("entry").path());
+    }
+    let mut examples = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read doc");
+        let mut block: Option<String> = None;
+        for line in text.lines() {
+            match (&mut block, line.trim_end()) {
+                (None, "```lua") => block = Some(String::new()),
+                (Some(_), "```") => examples.extend(block.take().map(|b| (file.clone(), b))),
+                (Some(source), code) => {
+                    source.push_str(code);
+                    source.push('\n');
+                }
+                (None, _) => {}
+            }
+        }
+    }
+    examples
+}
+
+#[test]
+fn author_docs_lua_examples_are_valid_lua() {
+    let checker = runtime("");
+    let examples = author_doc_examples();
+    let broken: Vec<String> = examples
+        .iter()
+        .filter_map(|(file, source)| {
+            let probe = format!(
+                "local chunk, err = load([==[{source}]==]) if chunk then return '' end return err"
+            );
+            let verdict: String = checker.eval(&probe).expect("probe runs");
+            (!verdict.is_empty()).then(|| format!("{}: {verdict}", file.display()))
+        })
+        .collect();
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+    assert!(
+        examples.len() > 40,
+        "found only {} examples",
+        examples.len()
+    );
+}
+
+#[test]
+fn author_docs_show_every_public_function_in_an_example() {
+    let examples: String = author_doc_examples()
+        .into_iter()
+        .map(|(_, source)| source)
+        .collect();
+    let api = [
+        "spotifast.on(",
+        "spotifast.toast(",
+        "spotifast.log(",
+        "spotifast.json.decode(",
+        "spotifast.json.encode(",
+        "spotifast.text.split(",
+        "spotifast.now_playing(",
+        "spotifast.queue(",
+        "spotifast.lyrics(",
+        "spotifast.cover_palette(",
+        "spotifast.theme(",
+        "spotifast.window(",
+        "spotifast.play(",
+        "spotifast.pause(",
+        "spotifast.toggle_play(",
+        "spotifast.next(",
+        "spotifast.previous(",
+        "spotifast.seek(",
+        "spotifast.set_volume(",
+        "spotifast.set_shuffle(",
+        "spotifast.set_repeat(",
+        "spotifast.add_to_queue(",
+        "spotifast.play_uri(",
+        "spotifast.theme.set(",
+        "spotifast.theme.reset(",
+        "spotifast.theme.get(",
+        "spotifast.storage.get(",
+        "spotifast.storage.set(",
+        "spotifast.storage.delete(",
+        "spotifast.storage.keys(",
+        "spotifast.storage.limit_bytes",
+        "spotifast.settings.get(",
+        "spotifast.settings.all(",
+        "spotifast.http.get(",
+        "spotifast.http.post(",
+        "spotifast.overlay(",
+        "spotifast.panel.set(",
+        "spotifast.panel.open(",
+        "spotifast.panel.close(",
+        "spotifast.panel.toggle(",
+        "spotifast.panel.is_open(",
+        "spotifast.page.set(",
+        "spotifast.page.open(",
+        "spotifast.mini.set(",
+        "spotifast.mini.open(",
+        "spotifast.mini.close(",
+        "spotifast.mini.toggle(",
+        "spotifast.mini.is_open(",
+        "spotifast.button.playbar(",
+        "spotifast.button.topbar(",
+        "spotifast.menu.track(",
+        "spotifast.menu.context(",
+        "spotifast.shortcut(",
+        "spotifast.dialog.message(",
+        "spotifast.dialog.confirm(",
+        "spotifast.dialog.input(",
+        "spotifast.slot.wrap(",
+        "spotifast.slot.replace(",
+        "spotifast.anim.to(",
+        "spotifast.anim.set(",
+        "spotifast.request_repaint(",
+        "spotifast.api_version",
+        "require(",
+        ":label(",
+        ":button(",
+        ":toggle(",
+        ":slider(",
+        ":text_input(",
+        ":space(",
+        ":separator(",
+        ":size(",
+        ":pointer(",
+        ":allocate(",
+        ":hit(",
+        ":horizontal(",
+        ":vertical(",
+        ":scroll(",
+        ":rect(",
+        ":rect_stroke(",
+        ":circle(",
+        ":circle_stroke(",
+        ":line(",
+        ":gradient(",
+        ":text(",
+        ":text_size(",
+        ":image(",
+        ":clip(",
+        ":opacity(",
+    ];
+    let missing: Vec<_> = api
+        .iter()
+        .filter(|name| !examples.contains(**name))
+        .collect();
+    assert!(missing.is_empty(), "no example uses {missing:?}");
+}
+
+#[test]
+fn example_listening_log_plugin_counts_tracks_follows_its_settings_and_registers_a_panel() {
+    let root = temp_root();
+    copy_example("listening-log", &root);
+    let mut host = host_for(&root);
+    host.set_storage_dir(root.join("storage"));
+    assert_eq!(status(&host, "listening-log"), Status::Running);
+    host.set_setting("listening-log", "goal", &serde_json::json!(2));
+
+    let first = host.tick(seen(Some(track("spotify:track:1", "One", true))));
+    assert!(toasts(&first).is_empty());
+    let second = host.tick(seen(Some(track("spotify:track:2", "Two", true))));
+    assert_eq!(toasts(&second), ["Goal reached: 2 tracks this session"]);
+
+    let saved = host.take_unsaved_storage(true);
+    assert_eq!(saved.len(), 1);
+    let stored: serde_json::Value = serde_json::from_str(&saved[0].1).expect("storage is JSON");
+    assert_eq!(stored["total"], 2);
+    assert_eq!(stored["recent"][0]["title"], "Two");
+    assert_eq!(stored["recent"][1]["artist"], "Artist");
+
+    assert!(
+        host.find_shortcut(egui::Key::J, true, false, true)
+            .is_some(),
+        "the shortcut is registered"
+    );
+    assert!(host.panel_title().is_none());
+    host.press_button("listening-log", 0);
+    assert_eq!(host.panel_title().as_deref(), Some("Listening log"));
+}
+
+#[test]
+fn example_listening_log_panel_draws_in_a_frame_without_failing() {
+    use crate::app::{App, AppOptions};
+    use crate::paths::AppDirs;
+    use crate::settings::Settings;
+
+    let root = temp_root();
+    let config = root.join("config");
+    copy_example("listening-log", &config.join("plugins"));
+    let mut app = App::new(
+        &crate::backend::Waker::default(),
+        AppDirs {
+            config,
+            state: root.join("state"),
+            cache: root.join("cache"),
+        },
+        Settings::default(),
+        AppOptions {
+            media_controls: false,
+            restore_sign_in: false,
+            tray: false,
+            autostart: false,
+        },
+    );
+    let ctx = egui::Context::default();
+    app.attach(&ctx);
+    crate::demo::populate(&mut app);
+    for frame in 0..4 {
+        if frame == 1 {
+            app.plugins.press_button("listening-log", 0);
+        }
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+        tick(&mut app);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    assert!(app.plugins.panel_open());
+    assert!(
+        app.plugins
+            .plugins()
+            .all(|info| info.status == Status::Running),
+        "the panel callback ran without an error"
+    );
 }
 
 #[test]

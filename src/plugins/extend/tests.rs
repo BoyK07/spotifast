@@ -60,6 +60,14 @@ fn status(host: &PluginHost, id: &str) -> Status {
 }
 
 #[test]
+fn shortcut_combos_accept_multi_word_key_names_and_lowercase_aliases() {
+    for name in ["PageUp", "PageDown", "ctrl+PageUp", "up", "esc", "f5", "a"] {
+        assert!(Combo::parse(name).is_ok(), "{name}");
+    }
+    assert!(Combo::parse("nonsense").is_err());
+}
+
+#[test]
 fn shortcut_combos_parse_modifiers_and_key_names() {
     let combo = Combo::parse("ctrl+shift+J").expect("parses");
     assert!(combo.matches(Key::J, true, false, true));
