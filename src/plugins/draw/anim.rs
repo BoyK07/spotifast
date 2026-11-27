@@ -51,7 +51,9 @@ impl Ease {
 struct Tween {
     from: f64,
     to: f64,
-    start: f64,
+    /// Unset for a tween an event handler started: it begins with the next
+    /// frame, whenever that comes.
+    start: Option<f64>,
     duration: f64,
     ease: Ease,
     value: f64,
@@ -61,6 +63,9 @@ struct Tween {
 struct State {
     now: f64,
     reduced: bool,
+    /// Whether `now` is the clock of the frame being drawn. Event handlers
+    /// run between frames, when it may be long out of date.
+    in_frame: bool,
     tweens: HashMap<String, Tween>,
     wanted: bool,
 }
@@ -76,6 +81,12 @@ impl Anim {
         let mut state = self.0.borrow_mut();
         state.now = now;
         state.reduced = reduced;
+        state.in_frame = true;
+    }
+
+    /// Marks that what follows runs outside a frame.
+    pub fn leave_frame(&self) {
+        self.0.borrow_mut().in_frame = false;
     }
 
     /// The value of `key` now, moving towards `target`. The first call for a
@@ -98,12 +109,13 @@ impl Anim {
         let duration = duration.clamp(0.0, MAX_DURATION);
         let ease = ease.unwrap_or_default();
         let mut state = self.0.borrow_mut();
-        let (now, reduced) = (state.now, state.reduced);
+        let (now, reduced, in_frame) = (state.now, state.reduced, state.in_frame);
+        let clock = in_frame.then_some(now);
         check_key(key, &state)?;
         let tween = state.tweens.entry(key.to_owned()).or_insert_with(|| Tween {
             from: target,
             to: target,
-            start: now,
+            start: clock,
             duration,
             ease,
             value: target,
@@ -112,16 +124,19 @@ impl Anim {
             *tween = Tween {
                 from: tween.value,
                 to: target,
-                start: now,
+                start: clock,
                 duration,
                 ease,
                 value: tween.value,
             };
         }
-        let progress = if reduced || tween.duration <= 0.0 {
-            1.0
-        } else {
-            ((now - tween.start) / tween.duration).clamp(0.0, 1.0)
+        if tween.start.is_none() {
+            tween.start = clock;
+        }
+        let progress = match tween.start {
+            _ if reduced || tween.duration <= 0.0 => 1.0,
+            Some(start) => ((now - start) / tween.duration).clamp(0.0, 1.0),
+            None => 0.0,
         };
         tween.value = if progress >= 1.0 {
             tween.to
@@ -140,13 +155,12 @@ impl Anim {
         }
         let mut state = self.0.borrow_mut();
         check_key(key, &state)?;
-        let now = state.now;
         state.tweens.insert(
             key.to_owned(),
             Tween {
                 from: value,
                 to: value,
-                start: now,
+                start: None,
                 duration: 0.0,
                 ease: Ease::default(),
                 value,
@@ -268,6 +282,19 @@ mod tests {
         anim.set("x", 40.0).expect("set");
         assert_eq!(at(&anim, 1.0, "x", 0.0), 40.0);
         assert_eq!(at(&anim, 1.5, "x", 0.0), 20.0);
+    }
+
+    #[test]
+    fn tween_started_by_an_event_after_a_long_idle_begins_with_the_next_frame() {
+        let anim = Anim::default();
+        anim.begin_frame(1.0, false);
+        anim.set("x", 0.0).expect("set");
+        anim.leave_frame();
+        let started = anim.to("x", 100.0, Some(1.0), Some(Ease::Linear));
+        assert_eq!(started, Ok(0.0));
+        assert_eq!(at(&anim, 500.0, "x", 100.0), 0.0, "no jump after the idle");
+        assert_eq!(at(&anim, 500.5, "x", 100.0), 50.0);
+        assert_eq!(at(&anim, 501.5, "x", 100.0), 100.0);
     }
 
     #[test]

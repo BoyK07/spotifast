@@ -5,7 +5,7 @@
 //! can touch egui outside of the call.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
 use egui::{
@@ -24,38 +24,57 @@ const MAX_INPUT_CHARS: usize = 2_000;
 const MAX_STROKE: f32 = 64.0;
 /// Layouts one callback may nest inside each other.
 const MAX_NESTING: u32 = 32;
-/// Different images one plugin may draw in a frame, and over its lifetime.
-/// Every new image is a fetch, so neither can be left unbounded.
+/// Limits on the images one plugin draws. Every image the app has not seen
+/// from this plugin recently is a fetch, so a frame may start only a few; the
+/// rest of that frame's images are skipped and appear on later frames.
 const MAX_IMAGES_PER_FRAME: usize = 32;
-const MAX_IMAGES_TOTAL: usize = 256;
+const MAX_NEW_IMAGES_PER_FRAME: usize = 4;
+/// Images remembered as recently drawn; the oldest is forgotten first.
+const RECENT_IMAGES: usize = 256;
 
 /// The images a plugin has asked to draw.
 #[derive(Default)]
 pub struct Images {
     frame: u64,
     this_frame: HashSet<String>,
-    known: HashSet<String>,
+    new_this_frame: usize,
+    /// Least recently drawn first.
+    recent: VecDeque<String>,
 }
 
 impl Images {
-    /// Allows drawing `url` in frame number `frame`, or says why not.
-    pub fn admit(&mut self, frame: u64, url: &str) -> Result<(), &'static str> {
+    /// Whether `url` may be drawn in frame number `frame`.
+    pub fn admit(&mut self, frame: u64, url: &str) -> bool {
         if self.frame != frame {
             self.frame = frame;
             self.this_frame.clear();
+            self.new_this_frame = 0;
         }
         if self.this_frame.contains(url) {
-            return Ok(());
+            return true;
         }
         if self.this_frame.len() >= MAX_IMAGES_PER_FRAME {
-            return Err("image: too many different images in one frame");
+            return false;
         }
-        if !self.known.contains(url) && self.known.len() >= MAX_IMAGES_TOTAL {
-            return Err("image: this plugin has drawn too many different images");
+        match self.recent.iter().position(|known| known == url) {
+            Some(at) => {
+                if let Some(known) = self.recent.remove(at) {
+                    self.recent.push_back(known);
+                }
+            }
+            None => {
+                if self.new_this_frame >= MAX_NEW_IMAGES_PER_FRAME {
+                    return false;
+                }
+                self.new_this_frame += 1;
+                self.recent.push_back(url.to_owned());
+                if self.recent.len() > RECENT_IMAGES {
+                    self.recent.pop_front();
+                }
+            }
         }
         self.this_frame.insert(url.to_owned());
-        self.known.insert(url.to_owned());
-        Ok(())
+        true
     }
 }
 
@@ -555,11 +574,9 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                 };
                 if canvas.now_art.as_deref() != Some(url.as_str()) {
                     let frame = canvas.ui.ctx().cumulative_frame_nr();
-                    canvas
-                        .images
-                        .borrow_mut()
-                        .admit(frame, &url)
-                        .map_err(mlua::Error::runtime)?;
+                    if !canvas.images.borrow_mut().admit(frame, &url) {
+                        return Ok(());
+                    }
                 }
                 let rect = canvas.rect(x, y, w, h)?;
                 let radius = number(radius.unwrap_or(0.0))?.clamp(0.0, 255.0);

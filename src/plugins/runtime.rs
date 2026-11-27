@@ -157,9 +157,16 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Arms the budget for code that runs between frames, where animations
+    /// must not read the last frame's clock.
+    fn arm_event(&self) {
+        self.draw.leave_frame();
+        self.guard.arm();
+    }
+
     fn run_file(&self, path: &Path) -> Result<(), String> {
         let source = read_source(path)?;
-        self.guard.arm();
+        self.arm_event();
         self.lua
             .load(source)
             .set_name(format!(
@@ -186,7 +193,7 @@ impl Runtime {
             .collect::<mlua::Result<Vec<_>>>()?;
         for handler in handlers {
             let payload = api::payload(&self.lua, event)?;
-            self.guard.arm();
+            self.arm_event();
             handler.call::<()>(payload)?;
         }
         Ok(())
@@ -300,7 +307,7 @@ impl Runtime {
         function: &Function,
         args: A,
     ) -> Result<(), String> {
-        self.guard.arm();
+        self.arm_event();
         function.call::<()>(args).map_err(|error| error.to_string())
     }
 
@@ -311,7 +318,7 @@ impl Runtime {
 
     /// Hands a finished HTTP request to its callback, under a fresh budget.
     pub fn deliver_http(&self, id: i64, outcome: &Outcome) -> Result<(), String> {
-        self.guard.arm();
+        self.arm_event();
         self.net
             .deliver(&self.lua, id, outcome)
             .map_err(|error| error.to_string())
@@ -324,7 +331,7 @@ impl Runtime {
     /// Runs a chunk of Lua source in the sandbox. Test support.
     #[cfg(test)]
     pub fn eval<T: mlua::FromLuaMulti>(&self, source: &str) -> Result<T, String> {
-        self.guard.arm();
+        self.arm_event();
         self.lua
             .load(source)
             .eval()

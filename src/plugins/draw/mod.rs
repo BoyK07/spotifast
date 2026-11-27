@@ -108,6 +108,11 @@ impl Registry {
         self.anim.begin_frame(now, crate::motion::reduced(ctx));
     }
 
+    /// Marks that what follows (event handlers) runs between frames.
+    pub fn leave_frame(&self) {
+        self.anim.leave_frame();
+    }
+
     /// Whether the plugin is animating or asked for a frame since the last
     /// call.
     pub fn take_repaint(&self) -> bool {
