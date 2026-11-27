@@ -72,6 +72,8 @@ pub struct PluginHost {
     state: State,
     state_unsaved: bool,
     plugins: Vec<Plugin>,
+    /// Plugin ids, the one started most recently last.
+    started: Vec<String>,
     tracker: EventTracker,
     notices: Vec<Notice>,
     link: Link,
@@ -244,6 +246,7 @@ impl PluginHost {
     /// Rescans the plugins folder and starts every enabled plugin afresh.
     pub fn reload_all(&mut self) {
         self.plugins.clear();
+        self.started.clear();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -272,12 +275,15 @@ impl PluginHost {
         let dir = self.dir.join(id);
         if !dir.is_dir() {
             self.plugins.remove(at);
+            self.started.retain(|started| started != id);
             return;
         }
         let mut seen = HashSet::new();
         let enabled = self.state.enabled(id);
         let mut plugin = self.load_plugin(&dir, id, enabled, &mut seen);
         self.announce(&plugin);
+        self.started.retain(|started| started != id);
+        self.started.push(id.to_owned());
         self.catch_up(&mut plugin);
         self.plugins[at] = plugin;
     }
@@ -307,6 +313,26 @@ impl PluginHost {
     /// How often `position` events fire while playing.
     pub fn set_position_interval(&mut self, interval: Duration) {
         self.tracker.set_position_interval(interval);
+    }
+
+    /// Palette colours the running plugins override, one entry per colour.
+    /// When several plugins set the same colour the one started last wins
+    /// (switching a plugin on or reloading it counts as starting it).
+    pub fn theme_overrides(&self) -> Vec<(&'static str, [u8; 3])> {
+        let mut merged: Vec<(&'static str, [u8; 3])> = Vec::new();
+        let layers = self
+            .started
+            .iter()
+            .filter_map(|id| self.plugins.iter().find(|plugin| plugin.info.id == *id))
+            .filter_map(|plugin| plugin.runtime.as_ref())
+            .flat_map(Runtime::theme_overrides);
+        for (name, color) in layers {
+            match merged.iter_mut().find(|(known, _)| *known == name) {
+                Some(entry) => entry.1 = color,
+                None => merged.push((name, color)),
+            }
+        }
+        merged
     }
 
     /// What plugins asked the player to do since the last call.
@@ -366,6 +392,7 @@ impl PluginHost {
 
     fn adopt(&mut self, mut plugin: Plugin) {
         self.announce(&plugin);
+        self.started.push(plugin.info.id.clone());
         self.catch_up(&mut plugin);
         self.plugins.push(plugin);
     }

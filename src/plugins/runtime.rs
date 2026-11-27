@@ -16,6 +16,7 @@ use super::api::{self, Toasts};
 use super::events::Event;
 use super::local::Local;
 use super::player::Link;
+use super::theme::Overrides;
 
 /// Instructions a single call into Lua may run.
 pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
@@ -88,6 +89,7 @@ pub struct Runtime {
     handlers: Table,
     guard: Rc<Guard>,
     toasts: Toasts,
+    overrides: Overrides,
 }
 
 impl Runtime {
@@ -108,13 +110,14 @@ impl Runtime {
         .map_err(|error| error.to_string())?;
         let toasts = Toasts::default();
         let guard = Rc::new(Guard::new());
+        let overrides = Overrides::default();
 
         let setup = || -> mlua::Result<Table> {
             restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
             lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
-            let handlers = api::install(&lua, plugin_id, &toasts, link, own)?;
+            let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides, own)?;
             install_require(&lua, root.clone())?;
             Ok(handlers)
         };
@@ -124,6 +127,7 @@ impl Runtime {
             handlers,
             guard,
             toasts,
+            overrides,
         };
         runtime.run_file(&entry)?;
         Ok(runtime)
@@ -162,6 +166,15 @@ impl Runtime {
             handler.call::<()>(payload)?;
         }
         Ok(())
+    }
+
+    /// The palette colours this plugin currently overrides.
+    pub fn theme_overrides(&self) -> Vec<(&'static str, [u8; 3])> {
+        self.overrides
+            .borrow()
+            .iter()
+            .map(|(name, color)| (*name, *color))
+            .collect()
     }
 
     pub fn take_toasts(&self) -> Vec<String> {

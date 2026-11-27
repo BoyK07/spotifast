@@ -9,6 +9,7 @@ use super::events::{EVENT_NAMES, Event};
 use super::local::{self, Local};
 use super::manifest::API_VERSION;
 use super::player::{self, Link};
+use super::theme::{self, Overrides};
 
 const MAX_PENDING_TOASTS: usize = 16;
 const MAX_TOAST_CHARS: usize = 200;
@@ -24,6 +25,7 @@ pub fn install(
     plugin_id: &str,
     toasts: &Toasts,
     link: &Link,
+    overrides: &Overrides,
     own: &Local,
 ) -> mlua::Result<Table> {
     let handlers = lua.create_table()?;
@@ -72,6 +74,7 @@ pub fn install(
     api.set("json", json_helpers(lua)?)?;
     api.set("text", text_helpers(lua)?)?;
     player::install(lua, &api, link)?;
+    theme::install(lua, &api, overrides)?;
     local::install(lua, &api, own)?;
 
     lua.globals().set("spotifast", api)?;
