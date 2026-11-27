@@ -346,6 +346,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 };
 
             let search_room = (ui.available_width() - window_controls.topbar_width).max(0.0);
+            // Plugin buttons only take room the field can spare beyond its
+            // narrowest layout, so `least_width` stays true.
+            let plugin_buttons = crate::plugins::topbar_buttons(
+                app,
+                search_room - controls - badges(false) - SEARCH_MIN,
+            );
+            let controls = controls + crate::plugins::buttons_width(plugin_buttons.len());
             // What sits before the field: the page padding, the navigation
             // buttons, and any window buttons. The panels beside the page
             // keep room for it (`least_width`).
@@ -594,6 +601,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .clicked()
                 {
                     app.actions.push(Action::ToggleWinampWindow);
+                }
+                for view in &plugin_buttons {
+                    crate::plugins::button(ui, app, view);
                 }
                 // A quiet spinner once the app has been at something in the
                 // background for a while, long enough that fast requests
