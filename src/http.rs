@@ -64,14 +64,71 @@ impl From<reqwest::Client> for Http {
 
 const SPOTIFY_CDN_DOMAINS: [&str; 2] = ["scdn.co", "spotifycdn.com"];
 
+const MAX_URL_BYTES: usize = 2048;
+const BACKSLASH: char = '\\';
+
+/// Plain http to the loopback interface exists for the tests' local servers;
+/// in a real build only public https hosts pass.
+fn is_test_loopback(host: &str) -> bool {
+    cfg!(test)
+        && (host == "localhost"
+            || host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|address| address.is_loopback()))
+}
+
+/// Accepts `url` only as plain https: no userinfo and no port. Loopback
+/// hosts of the tests are the exception, for http and for ports.
+fn require_plain_https(url: &reqwest::Url, loopback: bool) -> Result<(), String> {
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("URL must not contain credentials".to_owned());
+    }
+    match url.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        scheme => return Err(format!("{scheme} URLs are not allowed, use https")),
+    }
+    if !loopback && url.port().is_some() {
+        return Err("custom ports are not allowed".to_owned());
+    }
+    Ok(())
+}
+
+/// Text that is about to be parsed as (part of) a URL from outside must be
+/// plain ASCII without whitespace, control characters or backslashes, which
+/// URL parsers treat as slashes.
+pub(crate) fn clean_url_text(raw: &str) -> Result<(), String> {
+    if raw.len() > MAX_URL_BYTES {
+        return Err("URL is too long".to_owned());
+    }
+    let forbidden = raw
+        .chars()
+        .any(|c| !c.is_ascii() || c.is_control() || c.is_whitespace() || c == BACKSLASH);
+    if forbidden {
+        return Err("URL contains forbidden characters".to_owned());
+    }
+    Ok(())
+}
+
+/// Parses a URL that came from outside (a plugin, the plugin catalog) and
+/// accepts it only when it is plain https with a host name. Fragments are
+/// dropped.
+pub(crate) fn sane_url(raw: &str) -> Result<reqwest::Url, String> {
+    clean_url_text(raw)?;
+    let mut url = reqwest::Url::parse(raw).map_err(|error| format!("invalid URL: {error}"))?;
+    let loopback = match url.host_str() {
+        Some(host) if !host.starts_with('[') && !host.is_empty() => is_test_loopback(host),
+        _ => return Err("URL needs a host name".to_owned()),
+    };
+    require_plain_https(&url, loopback)?;
+    url.set_fragment(None);
+    Ok(url)
+}
+
 /// Whether `url` is plain https on a Spotify artwork host: no userinfo, no
 /// port, and a host that is one of those domains or a subdomain of one.
 pub(crate) fn is_spotify_cdn(url: &reqwest::Url) -> bool {
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-    {
+    if require_plain_https(url, false).is_err() {
         return false;
     }
     let Some(host) = url.host_str() else {
@@ -107,6 +164,18 @@ pub fn build_client(proxy: &ProxyConfig) -> Result<reqwest::Client, String> {
     client_builder(proxy)?
         .redirect(redirects())
         .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| error.without_url().to_string())
+}
+
+/// A client for requests whose redirects, retries and headers the caller
+/// controls itself: none are followed or repeated for it, and no timeout is
+/// set (each request carries its own).
+pub(crate) fn build_plain_client(proxy: &ProxyConfig) -> Result<reqwest::Client, String> {
+    client_builder(proxy)?
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
         .build()
         .map_err(|error| error.without_url().to_string())
 }

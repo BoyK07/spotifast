@@ -1,27 +1,25 @@
 //! Network access for plugins: URL validation, the Lua `spotifast.http`
-//! functions, and the blocking fetch that runs on a worker thread.
+//! functions, and the fetch that runs on the backend runtime.
 //!
 //! A plugin never touches a socket. It queues a [`Request`]; the host checks
-//! the URL against the hosts the owner approved, fetches it off the UI thread
-//! with the app's proxy settings, and hands the result to the callback on a
-//! later tick. Requests carry no cookies, no credentials and no
-//! plugin-chosen headers.
+//! the URL against the hosts the owner approved, fetches it on the backend
+//! runtime with the app's proxy settings, and hands the result to the
+//! callback on a later tick. Requests carry no cookies, no credentials and
+//! no plugin-chosen headers.
 
 use std::cell::{Cell, RefCell};
-use std::io::Read;
-use std::net::Ipv4Addr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mlua::{Function, Lua, Table, Value};
 use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, LOCATION};
 
+use super::transport::Transport;
 use crate::settings::ProxyConfig;
 
-const MAX_URL_BYTES: usize = 2048;
 const MAX_HOSTS: usize = 16;
 const MAX_HOST_BYTES: usize = 253;
 /// Callbacks a plugin may have waiting at once.
@@ -86,32 +84,6 @@ impl Default for Limits {
     }
 }
 
-/// Loopback hosts (plain http, any port) exist for the tests' local server;
-/// in a real build a plugin can only reach public https hosts.
-fn is_loopback(host: &str) -> bool {
-    cfg!(test)
-        && (host == "localhost"
-            || host
-                .parse::<Ipv4Addr>()
-                .is_ok_and(|address| address.is_loopback()))
-}
-
-/// Text that is about to be parsed as (part of) a URL must be plain ASCII
-/// without whitespace, control characters or backslashes, which URL parsers
-/// treat as slashes.
-fn clean(raw: &str) -> Result<(), String> {
-    if raw.len() > MAX_URL_BYTES {
-        return Err("URL is too long".to_owned());
-    }
-    let forbidden = raw
-        .chars()
-        .any(|c| !c.is_ascii() || c.is_control() || c.is_whitespace() || c == '\\');
-    if forbidden {
-        return Err("URL contains forbidden characters".to_owned());
-    }
-    Ok(())
-}
-
 /// Checks one manifest host: a plain lowercase DNS name or IPv4 address, no
 /// scheme, port, path, userinfo or wildcard.
 pub fn normalize_host(raw: &str) -> Result<String, String> {
@@ -152,55 +124,42 @@ pub fn normalize_hosts(raw: &[String]) -> Result<Vec<String>, String> {
 /// (plain http only for loopback), no userinfo, no custom port (loopback
 /// excepted).
 pub fn check_url(raw: &str, allowed: &[String]) -> Result<Url, String> {
-    clean(raw)?;
-    let mut url = Url::parse(raw).map_err(|error| format!("invalid URL: {error}"))?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("URL must not contain credentials".to_owned());
-    }
-    let host = match url.host_str() {
-        Some(host) if !host.starts_with('[') && !host.is_empty() => host.to_owned(),
-        _ => return Err("URL needs a host name".to_owned()),
-    };
-    let loopback = is_loopback(&host);
-    match url.scheme() {
-        "https" => {}
-        "http" if loopback => {}
-        scheme => return Err(format!("{scheme} URLs are not allowed, use https")),
-    }
-    if !loopback && url.port().is_some() {
-        return Err("custom ports are not allowed".to_owned());
-    }
-    if !allowed.contains(&host) {
+    let url = crate::http::sane_url(raw)?;
+    let host = url.host_str().unwrap_or_default();
+    if !allowed.iter().any(|allowed| allowed == host) {
         return Err(format!(
             "network access to {host} is not permitted for this plugin"
         ));
     }
-    url.set_fragment(None);
     Ok(url)
 }
 
-/// Follows redirects by hand so that every hop is checked like the first
-/// request. Runs on a worker thread.
-pub fn fetch(
-    proxy: &ProxyConfig,
+/// How a fetch decides whether it may go to a URL, for the first request and
+/// for every redirect.
+pub type Check<'a> = &'a (dyn Fn(&str) -> Result<Url, String> + Sync);
+
+/// Follows redirects by hand so that every hop passes `check` like the first
+/// request, and gives up when `limits.timeout` is over.
+pub async fn fetch(
+    client: &reqwest::Client,
     limits: &Limits,
     request: &Request,
-    allowed: &[String],
+    check: Check<'_>,
 ) -> Outcome {
-    let started = Instant::now();
-    let mut url = check_url(&request.url, allowed)?;
+    let call = follow(client, limits, request, check);
+    tokio::time::timeout(limits.timeout, call)
+        .await
+        .unwrap_or_else(|_| Err("request timed out".to_owned()))
+}
+
+async fn follow(
+    client: &reqwest::Client,
+    limits: &Limits,
+    request: &Request,
+    check: Check<'_>,
+) -> Outcome {
+    let mut url = check(&request.url)?;
     for hop in 0..=limits.max_redirects {
-        let remaining = limits
-            .timeout
-            .checked_sub(started.elapsed())
-            .filter(|left| !left.is_zero())
-            .ok_or_else(|| "request timed out".to_owned())?;
-        let client = crate::http::blocking_builder(proxy)?
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .timeout(remaining)
-            .build()
-            .map_err(|error| error.without_url().to_string())?;
         let call = match request.method {
             Method::Get => client.get(url.clone()),
             Method::Post => client
@@ -210,6 +169,7 @@ pub fn fetch(
         };
         let response = call
             .send()
+            .await
             .map_err(|error| error.without_url().to_string())?;
         if response.status().is_redirection() {
             if request.method == Method::Post {
@@ -223,21 +183,21 @@ pub fn fetch(
                 .get(LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| "redirect without a location".to_owned())?;
-            url = clean(location)
+            url = crate::http::clean_url_text(location)
                 .and_then(|()| {
                     url.join(location)
                         .map_err(|error| format!("invalid URL: {error}"))
                 })
-                .and_then(|next| check_url(next.as_str(), allowed))
+                .and_then(|next| check(next.as_str()))
                 .map_err(|error| format!("redirect refused: {error}"))?;
             continue;
         }
-        return read_reply(response, limits.max_response);
+        return read_reply(response, limits.max_response).await;
     }
     Err("too many redirects".to_owned())
 }
 
-fn read_reply(response: reqwest::blocking::Response, max: usize) -> Outcome {
+async fn read_reply(mut response: reqwest::Response, max: usize) -> Outcome {
     let too_large = || format!("response is larger than {max} bytes");
     if response
         .content_length()
@@ -247,12 +207,15 @@ fn read_reply(response: reqwest::blocking::Response, max: usize) -> Outcome {
     }
     let status = response.status().as_u16();
     let mut body = Vec::new();
-    response
-        .take(max as u64 + 1)
-        .read_to_end(&mut body)
-        .map_err(|error| error.to_string())?;
-    if body.len() > max {
-        return Err(too_large());
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error.without_url().to_string())?
+    {
+        if body.len() + chunk.len() > max {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
     }
     Ok(Reply { status, body })
 }
@@ -264,10 +227,10 @@ pub struct Done {
     pub outcome: Outcome,
 }
 
-/// Starts requests on worker threads and collects what they bring back.
+/// Starts requests on the backend runtime and collects what they bring back.
 pub struct Dispatcher {
     pub limits: Limits,
-    proxy: ProxyConfig,
+    transport: Transport,
     sender: Sender<Done>,
     receiver: Receiver<Done>,
     in_flight: usize,
@@ -278,7 +241,7 @@ impl Default for Dispatcher {
         let (sender, receiver) = std::sync::mpsc::channel();
         Self {
             limits: Limits::default(),
-            proxy: ProxyConfig::default(),
+            transport: Transport::default(),
             sender,
             receiver,
             in_flight: 0,
@@ -289,9 +252,12 @@ impl Default for Dispatcher {
 impl Dispatcher {
     /// Requests follow the app's proxy settings.
     pub fn set_proxy(&mut self, proxy: &ProxyConfig) {
-        if self.proxy != *proxy {
-            proxy.clone_into(&mut self.proxy);
-        }
+        self.transport.set_proxy(proxy);
+    }
+
+    /// The transport plugin requests and catalog downloads share.
+    pub fn transport(&mut self) -> &mut Transport {
+        &mut self.transport
     }
 
     pub fn busy(&self) -> bool {
@@ -319,19 +285,18 @@ impl Dispatcher {
         if self.in_flight >= self.limits.max_in_flight {
             return Err("too many requests in flight".to_owned());
         }
-        let (proxy, limits, allowed) = (self.proxy.clone(), self.limits.clone(), allowed.to_vec());
+        let client = self.transport.client()?;
+        let (limits, allowed) = (self.limits.clone(), allowed.to_vec());
         let (sender, plugin) = (self.sender.clone(), plugin.to_owned());
-        std::thread::Builder::new()
-            .name("plugin-http".to_owned())
-            .spawn(move || {
-                let outcome = fetch(&proxy, &limits, &request, &allowed);
-                let _ = sender.send(Done {
-                    plugin,
-                    id: request.id,
-                    outcome,
-                });
-            })
-            .map_err(|error| format!("could not start the request: {error}"))?;
+        self.transport.spawn(async move {
+            let check = |raw: &str| check_url(raw, &allowed);
+            let outcome = fetch(&client, &limits, &request, &check).await;
+            let _ = sender.send(Done {
+                plugin,
+                id: request.id,
+                outcome,
+            });
+        })?;
         self.in_flight += 1;
         Ok(())
     }
