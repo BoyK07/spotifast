@@ -14,8 +14,8 @@ network = ["api.example.com"]
 ```
 
 Until the owner approves them, every request fails with
-`network access to <host> is not permitted for this plugin`. In Settings,
-Plugins, the plugin shows what it asks for with Allow and Deny buttons; an
+`network access to <host> is not permitted for this plugin`. On the Plugins page,
+the plugin's detail view shows what it asks for with Allow and Deny buttons; an
 allowed grant can be revoked there. A plugin whose manifest later asks for
 more hosts than were approved is back to waiting for approval, and installing
 or updating a plugin from the catalog clears the decision.

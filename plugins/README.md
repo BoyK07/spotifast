@@ -30,8 +30,8 @@ spotifast.on("track_changed", function(track)
 end)
 ```
 
-Put the folder in Spotifast's plugins folder (Settings, Plugins, "Open plugins
-folder"), and it shows up in the Plugins section, running.
+Put the folder in Spotifast's plugins folder (Plugins page, "Open plugins
+folder"), and it shows up on the Plugins page, running.
 
 This documentation is for plugin authors. It describes exactly what the
 current host (plugin API version 1) provides.

@@ -66,7 +66,7 @@ spotifast.log("storage limit:", spotifast.storage.limit_bytes)
 ## Settings
 
 Settings are declared in the [manifest](manifest.md#settings), shown to the
-owner in Settings, Plugins, and read by the plugin. A plugin cannot change its
+owner on the Plugins page, and read by the plugin. A plugin cannot change its
 own settings: they belong to the owner. Use [storage](#storage) for state the
 plugin keeps itself.
 

@@ -144,6 +144,22 @@ impl State {
         true
     }
 
+    /// The layout the Plugins page was left in.
+    pub fn grid_view(&self) -> bool {
+        self.root.get("view").and_then(Value::as_str) != Some("list")
+    }
+
+    /// Returns whether the stored layout changed.
+    pub fn set_grid_view(&mut self, grid: bool) -> bool {
+        let changed = self.grid_view() != grid;
+        if changed {
+            let name = if grid { "grid" } else { "list" };
+            self.root
+                .insert("view".to_owned(), Value::String(name.to_owned()));
+        }
+        changed
+    }
+
     /// Whether the plugin's mini-player window was left open.
     pub fn mini_open(&self, id: &str) -> bool {
         self.root

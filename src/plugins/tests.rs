@@ -1664,6 +1664,7 @@ impl SectionFrame {
     }
 
     fn frame(&mut self, needle: &str, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+        market::set_query(&self.ctx, needle);
         let mut output = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1674,7 +1675,7 @@ impl SectionFrame {
                 ..Default::default()
             },
             |ui| {
-                settings_section(&mut self.app, ui, needle);
+                plugins_page(&mut self.app, ui);
             },
         );
         output.textures_delta.clear();
@@ -1704,6 +1705,29 @@ impl SectionFrame {
             data: None,
         });
         self.frame(needle, vec![request]);
+    }
+
+    /// Opens the detail view of the plugin named `name` from its card.
+    fn open(&mut self, needle: &str, name: &str) {
+        use egui::accesskit::{Action, ActionRequest, Role, TreeId};
+        let tree = self.frame(needle, vec![]);
+        let prefix = format!("{name}, ");
+        let target = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button && node.label().is_some_and(|l| l.starts_with(&prefix))
+            })
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("missing card {name}"));
+        let request = egui::Event::AccessKitActionRequest(ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            action: Action::Click,
+            data: None,
+        });
+        self.frame(needle, vec![request]);
+        self.frame(needle, vec![]);
     }
 
     /// Clicks the control with `label` and `role`, lets the plugins tick,
@@ -1753,6 +1777,20 @@ impl SectionFrame {
     }
 }
 
+fn has_chip(tree: &egui::accesskit::TreeUpdate, label: &str) -> bool {
+    tree.nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+}
+
+fn has_card(tree: &egui::accesskit::TreeUpdate, name: &str) -> bool {
+    let prefix = format!("{name}, ");
+    tree.nodes.iter().any(|(_, node)| {
+        node.role() == egui::accesskit::Role::Button
+            && node.label().is_some_and(|label| label.starts_with(&prefix))
+    })
+}
+
 fn shows(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {
     tree.nodes.iter().any(|(_, node)| {
         node.label().is_some_and(|l| l.contains(text))
@@ -1761,11 +1799,11 @@ fn shows(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {
 }
 
 #[test]
-fn settings_section_toggle_unloads_and_loads_a_plugin_and_remembers_it() {
+fn plugins_page_toggle_unloads_and_loads_a_plugin_and_remembers_it() {
     use egui::accesskit::Role;
     let mut page = SectionFrame::new();
     let tree = page.frame("", vec![]);
-    assert!(shows(&tree, "Running"));
+    assert!(has_chip(&tree, "On"));
     page.click("", Role::CheckBox, "beta");
     assert_eq!(status(&page.app.plugins, "beta"), Status::Disabled);
     assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
@@ -1779,17 +1817,18 @@ fn settings_section_toggle_unloads_and_loads_a_plugin_and_remembers_it() {
 
     let tree = page.click("", Role::CheckBox, "beta");
     assert_eq!(status(&page.app.plugins, "beta"), Status::Running);
-    assert!(shows(&tree, "Running"));
+    assert!(has_chip(&tree, "On"));
     let _ = std::fs::remove_dir_all(&page.root);
 }
 
 #[test]
-fn settings_section_reload_rereads_files_and_shows_a_failure_that_can_be_retried() {
+fn plugins_page_reload_rereads_files_and_shows_a_failure_that_can_be_retried() {
     use egui::accesskit::Role;
     let mut page = SectionFrame::new();
     let dir = plugins_dir(&page.app.dirs);
     write(&dir, "alpha", "main.lua", "error('boom')");
     assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
+    page.open("alpha", "alpha");
     let tree = page.click("alpha", Role::Button, "Reload");
     assert!(failure(&page.app.plugins, "alpha").contains("boom"));
     assert!(shows(&tree, "Failed"), "the error is listed");
@@ -1800,6 +1839,7 @@ fn settings_section_reload_rereads_files_and_shows_a_failure_that_can_be_retried
     assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
 
     write(&dir, "alpha", "main.lua", "error('again')");
+    page.click("", Role::Button, "Back");
     page.click("", Role::Button, "Reload all");
     assert!(failure(&page.app.plugins, "alpha").contains("again"));
     page.click("", Role::CheckBox, "alpha");
@@ -1811,23 +1851,15 @@ fn settings_section_reload_rereads_files_and_shows_a_failure_that_can_be_retried
 }
 
 #[test]
-fn settings_section_filter_shows_matching_plugins_or_hides_the_section() {
+fn plugins_page_search_shows_matching_plugins_or_an_empty_state() {
     let mut page = SectionFrame::new();
     let tree = page.frame("beta", vec![]);
-    assert!(shows(&tree, "Plugins"));
-    assert!(
-        !tree
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("alpha"))
-    );
-    assert!(
-        tree.nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("beta"))
-    );
+    assert!(has_card(&tree, "beta") && !has_card(&tree, "alpha"));
     let tree = page.frame("zzzz-no-such", vec![]);
-    assert!(!shows(&tree, "Plugins"));
+    assert!(!has_card(&tree, "beta") && !has_card(&tree, "alpha"));
+    assert!(shows(&tree, "No plugins match"));
+    let tree = page.frame("", vec![]);
+    assert!(has_card(&tree, "beta") && has_card(&tree, "alpha"));
     let _ = std::fs::remove_dir_all(&page.root);
 }
 
@@ -2244,7 +2276,7 @@ fn plugin_enabled_or_reloaded_live_gets_the_current_track_and_lyrics_once() {
 }
 
 #[test]
-fn settings_section_queues_requests_and_the_tick_applies_them() {
+fn plugins_page_queues_requests_and_the_tick_applies_them() {
     use egui::accesskit::Role;
     let mut page = SectionFrame::new();
     page.press("", Some(Role::CheckBox), "beta");
@@ -2264,11 +2296,12 @@ fn settings_section_queues_requests_and_the_tick_applies_them() {
 }
 
 #[test]
-fn settings_section_edits_a_plugin_setting_through_its_controls() {
+fn plugins_page_edits_a_plugin_setting_through_its_controls() {
     use egui::accesskit::Role;
     use serde_json::json;
     let mut page = SectionFrame::new();
     page.add_configurable();
+    page.open("gamma", "gamma");
     let tree = page.frame("gamma", vec![]);
     for label in [
         "Glow", "Speed", "Nickname", "Quality", "Tint", "low", "high",

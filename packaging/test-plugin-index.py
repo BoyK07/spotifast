@@ -70,6 +70,20 @@ class PluginIndexTest(unittest.TestCase):
                 archive.namelist(), ["assets/a.txt", "main.lua", "plugin.toml"]
             )
 
+    def test_a_plugin_with_an_icon_file_gets_an_icon_url(self):
+        self.plugin("pretty", "1.0.0", {"icon.png": "x"})
+        (self.plugins / "pretty" / "plugin.toml").write_text(
+            manifest("pretty", "1.0.0") + 'icon = "icon.png"' + chr(10)
+        )
+        self.plugin("plain", "1.0.0")
+        self.run_update()
+        by_id = self.entries()
+        self.assertEqual(
+            by_id["pretty"]["icon"],
+            f"https://raw.githubusercontent.com/{REPO}/v1.0.0/plugins/pretty/icon.png",
+        )
+        self.assertNotIn("icon", by_id["plain"])
+
     def test_the_same_files_always_make_the_same_zip(self):
         self.plugin("hello", "0.1.0", {"b.txt": "b", "a.txt": "a"})
         first = plugin_index.pack(self.plugins / "hello")

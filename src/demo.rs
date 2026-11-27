@@ -2972,7 +2972,19 @@ mod tests {
             assert!(app.manual_queue.is_empty());
             assert_eq!(app.queue.get().unwrap().queue, rows[2..]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
-            let recent = accessible_node(&tree, &gettext(locale, "Recent"), Role::Button);
+            let recent_label = gettext(locale, "Recent");
+            let recent = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.label() == Some(&*recent_label) && node.role() == Role::Button
+                })
+                .max_by(|(_, a), (_, b)| {
+                    let left = |node: &egui::accesskit::Node| node.bounds().map_or(0.0, |r| r.x0);
+                    left(a).total_cmp(&left(b))
+                })
+                .map(|(id, _)| *id)
+                .expect("the queue's Recent tab");
             accessible_frame(
                 &ctx,
                 &mut app,
@@ -3722,7 +3734,7 @@ mod tests {
                     .flatten()
             })
             .expect("Liked Songs card");
-        let pos = egui::pos2(liked.x0 as f32 + 24.0, liked.y0 as f32 + 24.0);
+        let pos = egui::pos2(liked.x0 as f32 + 24.0, liked.y0 as f32 + 40.0);
         egui::DragAndDrop::set_payload(
             &ctx,
             DragTrack {

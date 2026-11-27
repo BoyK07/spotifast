@@ -11,15 +11,16 @@ mod draw;
 mod events;
 mod extend;
 mod host;
+mod icons;
 mod install;
 mod local;
 mod location;
 mod manifest;
+mod market;
 mod net;
 mod permissions;
 mod player;
 mod runtime;
-mod section;
 mod state;
 mod storage;
 mod theme;
@@ -27,6 +28,8 @@ mod transport;
 
 #[cfg(test)]
 mod catalog_tests;
+#[cfg(test)]
+mod market_tests;
 #[cfg(test)]
 mod net_tests;
 #[cfg(test)]
@@ -41,12 +44,12 @@ pub use extend::{
     Answer, BUTTON_EDGE, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView, Place,
     button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons, topbar_buttons,
 };
-pub use host::{Notice, PluginHost, PluginInfo, Request, Status};
+pub use host::{Chip, Listed, Notice, Origin, PluginHost, PluginInfo, Request, Status};
 pub use location::{plugins_dir, starter_dir, state_file, storage_dir};
 pub use manifest::{API_VERSION, Manifest, Permissions, Setting, SettingKind};
+pub use market::plugins_page;
 pub use permissions::Approval;
 pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
-pub use section::settings_section;
 
 use crate::api::models::PlayableItem;
 use crate::app::{App, NowPlaying};
@@ -390,6 +393,19 @@ fn drop_dead_pages(app: &mut App) {
     app.history_index = index.min(app.history.len() - 1);
     if !current_survives {
         app.actions.push(Action::Open(app.page().clone()));
+    }
+}
+
+/// Draws the sidebar row of the Plugins page with `row`, which draws one
+/// navigation row for a title and whether that page is shown.
+pub fn sidebar_entry(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    row: impl Fn(&mut egui::Ui, &str, bool) -> egui::Response,
+) {
+    let page = crate::model::Page::Plugins;
+    if row(ui, "Plugins", *app.page() == page).clicked() {
+        app.actions.push(Action::Open(page));
     }
 }
 

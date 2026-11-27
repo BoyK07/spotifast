@@ -1066,6 +1066,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     {
         app.actions.push(Action::FocusSearch);
     }
+    crate::plugins::sidebar_entry(app, ui, |ui, title, active| {
+        nav_row(ui, &palette, Icon::LayoutGrid, title, active)
+    });
     crate::plugins::sidebar_pages(app, ui, |ui, title, active| {
         nav_row(ui, &palette, Icon::Compass, title, active)
     });

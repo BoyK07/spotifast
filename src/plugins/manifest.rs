@@ -227,12 +227,25 @@ pub struct Manifest {
     pub author: String,
     #[serde(default)]
     pub description: String,
+    /// A png or jpeg file inside the plugin folder, used as its icon. Only
+    /// read when the page shows the plugin, so a bad one never stops it.
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub icon: Option<String>,
     pub api_version: u32,
     pub entry: String,
     #[serde(default)]
     pub settings: Vec<Setting>,
     #[serde(default)]
     pub permissions: Permissions,
+}
+
+/// A value of any other type than a string counts as absent, so a wrong
+/// `icon` never fails the manifest.
+fn lenient_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(str::to_owned))
 }
 
 /// What a plugin asks the owner to allow.
