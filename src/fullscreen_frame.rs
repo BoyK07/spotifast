@@ -2,10 +2,10 @@
 //!
 //! winit gives an undecorated window its drop shadow by shifting the client
 //! area down one pixel in `WM_NCCALCSIZE`, which leaves a one-pixel strip the
-//! window never paints. egui drops that shadow when decorations change in
-//! fullscreen but not when only the fullscreen state changes, so the strip
-//! stayed on screen above fullscreen lyrics. Re-sending the unchanged
-//! decorations makes egui-winit redo the shadow decision for the new state.
+//! window never paints. egui-winit decides that shadow again when decorations
+//! change, but not when only the fullscreen state changes, so re-sending the
+//! unchanged decorations refreshes it. The decision ignores transparency,
+//! which is why the see-through mini player is excluded.
 
 use egui::{Context, Id, ViewportCommand};
 
