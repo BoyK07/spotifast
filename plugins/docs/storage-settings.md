@@ -73,7 +73,8 @@ plugin keeps itself.
 ### `spotifast.settings.get(key)`
 
 Returns the current value of a declared setting, or `nil` for a key the
-manifest does not declare. The type follows the declaration: a boolean for
+manifest does not declare. Numbers are always floats (`20.0`): use
+`math.floor` before formatting them with `%d`. The type follows the declaration: a boolean for
 `bool`, a number for `number`, a string for `string`, `choice` and `color`
 (colours are `#rrggbb` or `#rrggbbaa` in lowercase). Without a stored choice
 by the owner, it is the `default`.
@@ -105,6 +106,6 @@ end)
 ```
 
 The owner's choices are kept in `plugins.json` beside `settings.json`, not
-inside the plugin folder, so updating or reinstalling a plugin keeps them. A
+inside the plugin folder, so updating a plugin keeps them (a fresh install starts clean). A
 stored value that no longer fits the schema (for example after you narrow a
 `min`/`max`) falls back to the default.

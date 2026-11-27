@@ -5,6 +5,9 @@ local session = 0
 local playing = false
 
 spotifast.on("track_changed", function(track)
+  if track.uri == history.last_uri() then
+    return
+  end
   session = session + 1
   history.add(track)
   history.count_play()
@@ -35,7 +38,7 @@ spotifast.panel.set("Listening log", function(ui, painter, info)
   ui:label(playing and "Playing" or "Paused", { size = 12, color = "#999999" })
   ui:label("This session", { bold = true, size = 16 })
   progress_bar(ui, painter, info)
-  ui:label(session .. " of " .. settings.goal .. " tracks")
+  ui:label(session .. " of " .. math.floor(settings.goal) .. " tracks")
   ui:space(8)
 
   if settings.layout == "detailed" then

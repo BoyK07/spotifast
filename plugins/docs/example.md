@@ -70,7 +70,12 @@ function history.entries()
   return entries
 end
 
+function history.last_uri()
+  return spotifast.storage.get("last_uri")
+end
+
 function history.add(track)
+  spotifast.storage.set("last_uri", track.uri)
   table.insert(entries, 1, {
     title = track.title,
     artist = table.concat(track.artists, ", "),
@@ -114,6 +119,9 @@ the plugin runs.
 
 ```lua
 spotifast.on("track_changed", function(track)
+  if track.uri == history.last_uri() then
+    return
+  end
   session = session + 1
   history.add(track)
   history.count_play()
@@ -133,7 +141,8 @@ end)
 ```
 
 `track_changed` runs once for the track that is playing when the plugin
-starts, and then for every new track. `settings_changed` keeps the local copy
+starts, and then for every new track; the plugin ignores a track it has
+already logged, so a restart or reload does not count it twice. `settings_changed` keeps the local copy
 of the settings current.
 
 ### The panel
@@ -152,7 +161,7 @@ spotifast.panel.set("Listening log", function(ui, painter, info)
   ui:label(playing and "Playing" or "Paused", { size = 12, color = "#999999" })
   ui:label("This session", { bold = true, size = 16 })
   progress_bar(ui, painter, info)
-  ui:label(session .. " of " .. settings.goal .. " tracks")
+  ui:label(session .. " of " .. math.floor(settings.goal) .. " tracks")
   ui:space(8)
 
   if settings.layout == "detailed" then

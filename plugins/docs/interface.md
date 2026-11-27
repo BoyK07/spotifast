@@ -86,10 +86,8 @@ by `+`, in any case: `"ctrl+shift+j"`, `"alt+1"`, `"shift+f5"`.
   `alt` (`option`) and `shift`. `ctrl` together with `alt` is refused, because
   that pair is how AltGr types text.
 - Keys: a letter, a digit, an F key, or a name such as `space`, `enter`,
-  `esc`, `tab`, `up`, `down`, `left`, `right`, `home`, `end`, `PageUp`,
-  `PageDown`, `delete`, `comma`, `period`, `slash`, `minus`, `equals`
-  (spelling in the keys' canonical case; the first letter is capitalised for
-  you).
+  `esc`, `tab`, `up`, `down`, `left`, `right`, `home`, `end`, `delete`, `comma`, `period`, `slash`, `minus`, `equals`
+  (multi-word names such as PageUp are not accepted).
 - A bad combo raises an error.
 - Returns `true` when registered, `false` when the combo is one of the app's
   own shortcuts (or the app's keys for lists, text fields and navigation) or

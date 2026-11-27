@@ -8,7 +8,12 @@ function history.entries()
   return entries
 end
 
+function history.last_uri()
+  return spotifast.storage.get("last_uri")
+end
+
 function history.add(track)
+  spotifast.storage.set("last_uri", track.uri)
   table.insert(entries, 1, {
     title = track.title,
     artist = table.concat(track.artists, ", "),

@@ -21,7 +21,7 @@ more hosts than were approved is back to waiting for approval, and installing
 or updating a plugin from the catalog clears the decision.
 
 Rules for hosts: at most 16; plain lowercase DNS names or IPv4 addresses with
-at least one dot; no scheme, port, path, user name or
+at least one dot (or `localhost`); no scheme, port, path, user name or
 wildcard. Matching is exact: `api.example.com` does not allow
 `example.com` or `cdn.api.example.com`.
 

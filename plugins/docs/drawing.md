@@ -212,8 +212,8 @@ spotifast.page.set("Layout", function(ui, painter, info)
   local width, height = ui:size()
   local x, y = ui:pointer()
   ui:vertical(function(column)
-    column:label(string.format("%dx%d free", width, height))
-    if x then column:label(string.format("pointer at %d, %d", x, y)) end
+    column:label(string.format("%.0fx%.0f free", width, height))
+    if x then column:label(string.format("pointer at %.0f, %.0f", x, y)) end
   end)
 end)
 ```

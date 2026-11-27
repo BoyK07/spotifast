@@ -28,7 +28,7 @@ default = false
 |---|---|---|
 | `id` | yes | Lowercase letters, digits, `-` and `_`, at most 64 characters, not starting with `-` or `_`. Must equal the folder name. |
 | `name` | yes | Shown in Settings. Not empty. |
-| `version` | yes | Dotted numbers (`1.2.3`). The catalog offers an update when its version is newer. Not empty. |
+| `version` | yes | Not empty. Use dotted numbers (`1.2.3`): the catalog compares them to offer updates. |
 | `author` | no | Shown under the name. |
 | `description` | no | Shown under the name. |
 | `api_version` | yes | Must be `1`. |
@@ -46,7 +46,7 @@ network = ["api.example.com", "data.example.org"]
 
 `network` lists the hosts the plugin may send HTTP requests to. Up to 16
 hosts; each is a plain lowercase DNS name or IPv4 address with at least one
-dot, without scheme, port, path, user name or wildcard.
+dot (or `localhost`, which cannot be reached over https), without scheme, port, path, user name or wildcard.
 Nothing is allowed until the owner approves the list. See
 [Network](network.md).
 
