@@ -1,11 +1,12 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::events::{Event, EventTracker};
 use super::manifest::Manifest;
 use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
+use super::state::State;
 
 /// Plugins see the player at this pace; the app redraws far more often.
 const MIN_TICK_SPACING: Duration = Duration::from_millis(100);
@@ -14,6 +15,8 @@ const MANIFEST_FILE: &str = "plugin.toml";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Running,
+    /// Switched off by the owner.
+    Disabled,
     /// Stopped; the text says why.
     Failed(String),
 }
@@ -41,7 +44,12 @@ struct Plugin {
 /// Owns every loaded plugin. Lives in `App`.
 #[derive(Default)]
 pub struct PluginHost {
+    dir: PathBuf,
+    state: State,
+    state_unsaved: bool,
     plugins: Vec<Plugin>,
+    /// Plugin ids, the one started most recently last.
+    started: Vec<String>,
     tracker: EventTracker,
     notices: Vec<Notice>,
     link: Link,
@@ -51,7 +59,41 @@ pub struct PluginHost {
 impl PluginHost {
     /// Loads every plugin folder in `dir`. A missing folder means no plugins.
     pub fn load_dir(&mut self, dir: &Path) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        dir.clone_into(&mut self.dir);
+        self.reload_all();
+    }
+
+    /// Replaces the stored choices (which plugins are enabled).
+    pub fn set_state(&mut self, state: State) {
+        self.state = state;
+    }
+
+    /// Whether the owner wants `id` running.
+    pub fn is_enabled(&self, id: &str) -> bool {
+        self.state.enabled(id)
+    }
+
+    /// Switches a plugin on or off and applies it at once. Switching a
+    /// failed plugin on retries it.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        self.state_unsaved |= self.state.set_enabled(id, enabled);
+        self.reload(id);
+    }
+
+    /// The text to write to `plugins.json` when a choice changed since the
+    /// last call.
+    pub fn take_unsaved_state(&mut self) -> Option<String> {
+        if !std::mem::take(&mut self.state_unsaved) {
+            return None;
+        }
+        self.state.encode()
+    }
+
+    /// Rescans the plugins folder and starts every enabled plugin afresh.
+    pub fn reload_all(&mut self) {
+        self.plugins.clear();
+        self.started.clear();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
         let mut folders: Vec<_> = entries
@@ -63,9 +105,31 @@ impl PluginHost {
         folders.sort();
         let mut seen = HashSet::new();
         for folder in folders {
-            let plugin = self.load_plugin(&dir.join(&folder), &folder, &mut seen);
+            let enabled = self.state.enabled(&folder);
+            let plugin = self.load_plugin(&self.dir.join(&folder), &folder, enabled, &mut seen);
             self.adopt(plugin);
         }
+    }
+
+    /// Reads one plugin's files from disk again. A plugin whose folder is
+    /// gone drops off the list.
+    pub fn reload(&mut self, id: &str) {
+        let Some(at) = self.plugins.iter().position(|plugin| plugin.info.id == id) else {
+            return;
+        };
+        let dir = self.dir.join(id);
+        if !dir.is_dir() {
+            self.plugins.remove(at);
+            self.started.retain(|started| started != id);
+            return;
+        }
+        let mut seen = HashSet::new();
+        let enabled = self.state.enabled(id);
+        let plugin = self.load_plugin(&dir, id, enabled, &mut seen);
+        self.announce(&plugin);
+        self.started.retain(|started| started != id);
+        self.started.push(id.to_owned());
+        self.plugins[at] = plugin;
     }
 
     pub fn plugins(&self) -> impl Iterator<Item = &PluginInfo> {
@@ -95,12 +159,14 @@ impl PluginHost {
     }
 
     /// Palette colours the running plugins override, one entry per colour.
-    /// When several plugins set the same colour the one loaded last wins.
+    /// When several plugins set the same colour the one started last wins
+    /// (switching a plugin on or reloading it counts as starting it).
     pub fn theme_overrides(&self) -> Vec<(&'static str, [u8; 3])> {
         let mut merged: Vec<(&'static str, [u8; 3])> = Vec::new();
         let layers = self
-            .plugins
+            .started
             .iter()
+            .filter_map(|id| self.plugins.iter().find(|plugin| plugin.info.id == *id))
             .filter_map(|plugin| plugin.runtime.as_ref())
             .flat_map(Runtime::theme_overrides);
         for (name, color) in layers {
@@ -162,6 +228,13 @@ impl PluginHost {
     }
 
     fn adopt(&mut self, plugin: Plugin) {
+        self.announce(&plugin);
+        self.started.push(plugin.info.id.clone());
+        self.plugins.push(plugin);
+    }
+
+    /// Queues what a freshly loaded plugin already asked for or failed with.
+    fn announce(&mut self, plugin: &Plugin) {
         if let Some(runtime) = &plugin.runtime {
             Self::collect_toasts(&plugin.info.id, runtime, &mut self.notices);
         }
@@ -171,10 +244,15 @@ impl PluginHost {
                 error: error.clone(),
             });
         }
-        self.plugins.push(plugin);
     }
 
-    fn load_plugin(&self, dir: &Path, folder: &str, seen: &mut HashSet<String>) -> Plugin {
+    fn load_plugin(
+        &self,
+        dir: &Path,
+        folder: &str,
+        enabled: bool,
+        seen: &mut HashSet<String>,
+    ) -> Plugin {
         let failed = |manifest: Option<Manifest>, error: String| Plugin {
             info: PluginInfo {
                 id: folder.to_owned(),
@@ -193,6 +271,16 @@ impl PluginHost {
         }
         if !seen.insert(manifest.id.clone()) {
             return failed(Some(manifest), "duplicate plugin id".to_owned());
+        }
+        if !enabled {
+            return Plugin {
+                info: PluginInfo {
+                    id: manifest.id.clone(),
+                    manifest: Some(manifest),
+                    status: Status::Disabled,
+                },
+                runtime: None,
+            };
         }
         match Runtime::start(&manifest.id, dir, &manifest.entry, &self.link) {
             Ok(runtime) => Plugin {

@@ -577,7 +577,7 @@ pub struct App {
     /// Local play history. See [`crate::history`].
     pub plays: crate::history::History,
     /// Writes settings, session and history off the UI thread.
-    files: fastframe_file::Writer,
+    pub(crate) files: fastframe_file::Writer,
     pub plugins: crate::plugins::PluginHost,
     /// Current track timing used to decide when a play counts.
     listening: Option<Listening>,
@@ -5639,7 +5639,8 @@ impl App {
         });
         let plugin_themed = !self.plugins.theme_overrides().is_empty();
         let palette = self.plugins.map_palette(palette);
-        if self.applied_dark != Some(dark) || self.palette != palette {
+        let flipped = self.applied_dark != Some(dark);
+        if flipped || self.palette != palette {
             // The first colours need no reveal, and the mini player's window
             // is drawn by its skin.
             if self.reveal_theme_changes
@@ -5657,8 +5658,10 @@ impl App {
             theme::apply(ctx, &self.palette);
             crate::motion::apply(ctx, self.motion.reduced());
             self.applied_dark = Some(dark);
-            self.accents.clear();
-            self.accent_pending.clear();
+            if flipped {
+                self.accents.clear();
+                self.accent_pending.clear();
+            }
         }
     }
 

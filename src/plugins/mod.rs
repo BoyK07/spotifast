@@ -12,16 +12,22 @@ mod location;
 mod manifest;
 mod player;
 mod runtime;
+<<<<<<< HEAD
 mod theme;
+=======
+mod section;
+mod state;
+>>>>>>> refs/heads/plugins
 
 #[cfg(test)]
 mod tests;
 
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
-pub use location::plugins_dir;
+pub use location::{plugins_dir, state_file};
 pub use manifest::{API_VERSION, Manifest};
 pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
+pub use section::settings_section;
 
 use crate::api::models::PlayableItem;
 use crate::app::{App, NowPlaying};
@@ -29,11 +35,15 @@ use crate::model::{Action, Loadable};
 use crate::paths::AppDirs;
 use crate::player::RepeatMode;
 use crate::theme::Palette;
+use fastframe_theme::Palette as _;
 
 impl PluginHost {
     /// Loads every plugin found in the plugins folder of `dirs`.
     pub fn load(dirs: &AppDirs) -> Self {
         let mut host = Self::default();
+        if let Ok(text) = std::fs::read_to_string(state_file(dirs)) {
+            host.set_state(state::State::parse(&text));
+        }
         host.load_dir(&plugins_dir(dirs));
         host
     }
@@ -44,24 +54,7 @@ impl PluginHost {
     /// light/dark flag and every colour a plugin left alone stay the user's.
     pub fn map_palette(&self, mut palette: Palette) -> Palette {
         for (name, [r, g, b]) in self.theme_overrides() {
-            let color = egui::Color32::from_rgb(r, g, b);
-            match name {
-                "window" => palette.window = color,
-                "panel" => palette.panel = color,
-                "surface" => palette.surface = color,
-                "surface_hover" => palette.surface_hover = color,
-                "surface_active" => palette.surface_active = color,
-                "outline" => palette.outline = color,
-                "text" => palette.text = color,
-                "secondary" => palette.secondary = color,
-                "dim" => palette.dim = color,
-                "accent" => palette.accent = color,
-                "accent_hover" => palette.accent_hover = color,
-                "on_accent" => palette.on_accent = color,
-                "danger" => palette.danger = color,
-                "warning" => palette.warning = color,
-                _ => {}
-            }
+            Palette::set(&mut palette, name, egui::Color32::from_rgb(r, g, b));
         }
         palette
     }
@@ -230,5 +223,19 @@ pub fn tick(app: &mut App) {
     }
     for control in app.plugins.take_controls() {
         app.actions.push(control_action(control));
+    }
+}
+
+/// Hands a changed `plugins.json` to the background file writer.
+pub fn save_state(app: &mut App) {
+    if app.offline {
+        return;
+    }
+    if let Some(text) = app.plugins.take_unsaved_state() {
+        app.files.write(
+            &state_file(&app.dirs),
+            text,
+            fastframe_file::Access::Default,
+        );
     }
 }
