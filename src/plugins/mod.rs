@@ -10,18 +10,23 @@ mod events;
 mod host;
 mod location;
 mod manifest;
+mod net;
+mod permissions;
 mod player;
 mod runtime;
 mod section;
 mod state;
 
 #[cfg(test)]
+mod net_tests;
+#[cfg(test)]
 mod tests;
 
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
 pub use location::{plugins_dir, state_file};
-pub use manifest::{API_VERSION, Manifest};
+pub use manifest::{API_VERSION, Manifest, Permissions};
+pub use permissions::Approval;
 pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
 pub use section::settings_section;
 
@@ -190,7 +195,11 @@ fn observe(app: &mut App) -> Observation {
 
 /// Per-tick hook: derives events from what the app shows, runs the plugins
 /// and applies what they asked for.
-pub fn tick(app: &mut App) {
+pub fn tick(app: &mut App, ctx: &egui::Context) {
+    app.plugins.set_proxy(&app.applied_proxy);
+    if app.plugins.net_busy() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
     if !app.plugins.due(std::time::Instant::now()) {
         return;
     }

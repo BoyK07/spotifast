@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use super::net;
+
 /// The plugin API version this build implements.
 pub const API_VERSION: u32 = 1;
 
@@ -18,12 +20,23 @@ pub struct Manifest {
     pub description: String,
     pub api_version: u32,
     pub entry: String,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+/// What a plugin asks the owner to allow.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Permissions {
+    /// Hosts it may send HTTP requests to.
+    #[serde(default)]
+    pub network: Vec<String>,
 }
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let manifest: Self = toml::from_str(text).map_err(|error| error.to_string())?;
+        let mut manifest: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         manifest.validate()?;
+        manifest.permissions.network = net::normalize_hosts(&manifest.permissions.network)?;
         Ok(manifest)
     }
 

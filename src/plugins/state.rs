@@ -40,6 +40,37 @@ impl State {
         changed
     }
 
+    /// The hosts the owner approved for `id`: `None` before any decision,
+    /// empty once denied.
+    pub fn network_grant(&self, id: &str) -> Option<Vec<String>> {
+        self.root
+            .get("plugins")?
+            .get(id)?
+            .get("permissions")?
+            .get("network")?
+            .as_array()
+            .map(|hosts| {
+                hosts
+                    .iter()
+                    .filter_map(|host| host.as_str().map(str::to_owned))
+                    .collect()
+            })
+    }
+
+    /// Returns whether the stored decision changed.
+    pub fn set_network_grant(&mut self, id: &str, hosts: &[String]) -> bool {
+        let changed = self.network_grant(id).as_deref() != Some(hosts);
+        with_object(&mut self.root, "plugins", |plugins| {
+            with_object(plugins, id, |entry| {
+                with_object(entry, "permissions", |permissions| {
+                    let hosts = hosts.iter().cloned().map(Value::String).collect();
+                    permissions.insert("network".to_owned(), Value::Array(hosts));
+                });
+            });
+        });
+        changed
+    }
+
     pub fn encode(&self) -> Option<String> {
         serde_json::to_string_pretty(&self.root).ok()
     }

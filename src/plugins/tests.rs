@@ -608,7 +608,7 @@ fn app_with_a_plugin_loaded_draws_a_frame_and_shows_its_toast() {
             |ui| app.frame_ui(ui),
         );
         output.textures_delta.clear();
-        tick(&mut app);
+        tick(&mut app, &ctx);
     }
     assert!(
         app.plugins

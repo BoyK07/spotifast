@@ -14,6 +14,7 @@ use mlua::{
 
 use super::api::{self, Toasts};
 use super::events::Event;
+use super::net::{self, Calls, Outcome, Request};
 use super::player::Link;
 
 /// Instructions a single call into Lua may run.
@@ -87,6 +88,7 @@ pub struct Runtime {
     handlers: Table,
     guard: Rc<Guard>,
     toasts: Toasts,
+    net: Calls,
 }
 
 impl Runtime {
@@ -102,21 +104,23 @@ impl Runtime {
         let toasts = Toasts::default();
         let guard = Rc::new(Guard::new());
 
-        let setup = || -> mlua::Result<Table> {
+        let setup = || -> mlua::Result<(Table, Calls)> {
             restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
             lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
             let handlers = api::install(&lua, plugin_id, &toasts, link)?;
+            let calls = net::install(&lua)?;
             install_require(&lua, root.clone())?;
-            Ok(handlers)
+            Ok((handlers, calls))
         };
-        let handlers = setup().map_err(|error| error.to_string())?;
+        let (handlers, net) = setup().map_err(|error| error.to_string())?;
         let runtime = Self {
             lua,
             handlers,
             guard,
             toasts,
+            net,
         };
         runtime.run_file(&entry)?;
         Ok(runtime)
@@ -155,6 +159,19 @@ impl Runtime {
             handler.call::<()>(payload)?;
         }
         Ok(())
+    }
+
+    /// HTTP requests the plugin queued since the last call.
+    pub fn take_requests(&self) -> Vec<Request> {
+        self.net.take()
+    }
+
+    /// Hands a finished HTTP request to its callback, under a fresh budget.
+    pub fn deliver_http(&self, id: i64, outcome: &Outcome) -> Result<(), String> {
+        self.guard.arm();
+        self.net
+            .deliver(&self.lua, id, outcome)
+            .map_err(|error| error.to_string())
     }
 
     pub fn take_toasts(&self) -> Vec<String> {
