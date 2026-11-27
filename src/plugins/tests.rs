@@ -76,7 +76,7 @@ fn status(host: &PluginHost, id: &str) -> Status {
 fn failure(host: &PluginHost, id: &str) -> String {
     match status(host, id) {
         Status::Failed(error) => error,
-        Status::Running => panic!("{id} should have failed"),
+        Status::Running | Status::Disabled => panic!("{id} should have failed"),
     }
 }
 
@@ -168,6 +168,17 @@ fn manifest_with_a_bad_id_or_a_mismatching_folder_is_refused() {
     let host = host_for(&root);
     assert!(failure(&host, "Bad Id").contains("invalid id"));
     assert!(failure(&host, "folder").contains("must match"));
+}
+
+#[test]
+fn reload_of_a_plugin_is_not_blocked_by_a_mismatching_folder_claiming_its_id() {
+    let root = temp_root();
+    plugin(&root, "lyrics", "-- ok");
+    write(&root, "lyrics-backup", "plugin.toml", &manifest("lyrics"));
+    write(&root, "lyrics-backup", "main.lua", "");
+    let mut host = host_for(&root);
+    host.reload("lyrics");
+    assert_eq!(status(&host, "lyrics"), Status::Running);
 }
 
 #[test]
@@ -1131,4 +1142,178 @@ fn plugin_host_asks_for_observations_at_a_bounded_pace() {
     assert!(host.due(start + ms(100)));
     let empty = host_for(&temp_root().join("none"));
     assert!(!empty.due(start));
+}
+
+struct SectionFrame {
+    app: crate::app::App,
+    ctx: egui::Context,
+    root: PathBuf,
+}
+
+impl SectionFrame {
+    fn new() -> Self {
+        let root = temp_root();
+        let config = root.join("config");
+        plugin(&config.join("plugins"), "alpha", "-- ok");
+        plugin(&config.join("plugins"), "beta", "-- ok");
+        let app = crate::app::App::new(
+            &crate::backend::Waker::default(),
+            crate::paths::AppDirs {
+                config,
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            crate::settings::Settings::default(),
+            crate::app::AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        );
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        Self { app, ctx, root }
+    }
+
+    fn frame(&mut self, needle: &str, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+        let mut output = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                settings_section(&mut self.app, ui, needle);
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+    }
+
+    /// Clicks the control with `label` and `role`, then draws the result.
+    fn click(
+        &mut self,
+        needle: &str,
+        role: egui::accesskit::Role,
+        label: &str,
+    ) -> egui::accesskit::TreeUpdate {
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+        let tree = self.frame(needle, vec![]);
+        let target = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let request = egui::Event::AccessKitActionRequest(ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            action: Action::Click,
+            data: None,
+        });
+        self.frame(needle, vec![request]);
+        self.frame(needle, vec![])
+    }
+
+    fn state_text(&mut self) -> String {
+        self.app.files.flush(fastframe_file::FLUSH_TIMEOUT);
+        std::fs::read_to_string(state_file(&self.app.dirs)).unwrap_or_default()
+    }
+}
+
+fn shows(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {
+    tree.nodes.iter().any(|(_, node)| {
+        node.label().is_some_and(|l| l.contains(text))
+            || node.value().is_some_and(|v| v.contains(text))
+    })
+}
+
+#[test]
+fn settings_section_toggle_unloads_and_loads_a_plugin_and_remembers_it() {
+    use egui::accesskit::Role;
+    let mut page = SectionFrame::new();
+    let tree = page.frame("", vec![]);
+    assert!(shows(&tree, "Running"));
+    page.click("", Role::CheckBox, "beta");
+    assert_eq!(status(&page.app.plugins, "beta"), Status::Disabled);
+    assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
+    let saved = page.state_text();
+    assert!(saved.contains("beta") && saved.contains("false"), "{saved}");
+
+    let mut restarted = PluginHost::load(&page.app.dirs);
+    assert_eq!(status(&restarted, "beta"), Status::Disabled);
+    restarted.reload_all();
+    assert_eq!(status(&restarted, "beta"), Status::Disabled);
+
+    let tree = page.click("", Role::CheckBox, "beta");
+    assert_eq!(status(&page.app.plugins, "beta"), Status::Running);
+    assert!(shows(&tree, "Running"));
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+#[test]
+fn settings_section_reload_rereads_files_and_shows_a_failure_that_can_be_retried() {
+    use egui::accesskit::Role;
+    let mut page = SectionFrame::new();
+    let dir = plugins_dir(&page.app.dirs);
+    write(&dir, "alpha", "main.lua", "error('boom')");
+    assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
+    let tree = page.click("alpha", Role::Button, "Reload");
+    assert!(failure(&page.app.plugins, "alpha").contains("boom"));
+    assert!(shows(&tree, "Failed"), "the error is listed");
+    assert!(shows(&tree, "boom"));
+
+    write(&dir, "alpha", "main.lua", "-- ok");
+    page.click("alpha", Role::Button, "Reload");
+    assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
+
+    write(&dir, "alpha", "main.lua", "error('again')");
+    page.click("", Role::Button, "Reload all");
+    assert!(failure(&page.app.plugins, "alpha").contains("again"));
+    page.click("", Role::CheckBox, "alpha");
+    assert!(failure(&page.app.plugins, "alpha").contains("again"));
+    write(&dir, "alpha", "main.lua", "-- ok");
+    page.click("", Role::CheckBox, "alpha");
+    assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+#[test]
+fn settings_section_filter_shows_matching_plugins_or_hides_the_section() {
+    let mut page = SectionFrame::new();
+    let tree = page.frame("beta", vec![]);
+    assert!(shows(&tree, "Plugins"));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("alpha"))
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("beta"))
+    );
+    let tree = page.frame("zzzz-no-such", vec![]);
+    assert!(!shows(&tree, "Plugins"));
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+#[test]
+fn state_file_tolerates_missing_and_unknown_keys_and_keeps_them() {
+    let mut state = state::State::parse("{\"future\": 3, \"plugins\": {\"x\": {\"note\": 1}}}");
+    assert!(state.enabled("x") && state.enabled("never-seen"));
+    assert!(state.set_enabled("x", false));
+    let text = state.encode().expect("encodes");
+    assert!(text.contains("future") && text.contains("note"), "{text}");
+    assert!(state::State::parse("[1,2").enabled("x"));
+    assert!(!state::State::parse(&text).enabled("x"));
 }
