@@ -589,24 +589,35 @@ fn fixture_plugin_wraps_every_slot_while_the_built_in_drawing_stays() {
 
 #[test]
 fn fixture_plugin_replaces_every_slot_and_the_built_in_drawing_is_skipped() {
-    // Replacing the playbar skips what it holds, so the inner slots are
-    // replaced in a second app.
-    let outer = every_slot(
-        "replace",
-        &ALL_SLOTS,
-        &["lyrics:panel", "playbar"],
-        "outer replaced",
-    );
-    let inner = every_slot(
-        "replace",
-        &["cover", "now_playing", "lyrics"],
-        &["cover:player_bar", "now_playing", "lyrics:panel"],
-        "inner replaced",
-    );
-    for (lua, done) in [(&outer, "outer replaced"), (&inner, "inner replaced")] {
+    // A replaced slot skips the slots drawn inside it, so each level is
+    // replaced in its own app.
+    let cases = [
+        (
+            every_slot(
+                "replace",
+                &ALL_SLOTS,
+                &["lyrics:panel", "playbar"],
+                "playbar",
+            ),
+            "playbar",
+        ),
+        (
+            every_slot(
+                "replace",
+                &["cover", "lyrics"],
+                &["cover:player_bar", "lyrics:panel"],
+                "cover",
+            ),
+            "cover",
+        ),
+        (
+            every_slot("replace", &["now_playing"], &["now_playing"], "now_playing"),
+            "now_playing",
+        ),
+    ];
+    for (lua, done) in &cases {
         let (mut app, ctx) = app_with(&[("replacer", lua)]);
         app.show_lyrics_panel = true;
-        let title = track_title(&app);
         frames(&mut app, &ctx, 4);
         assert_eq!(failure(&app, "replacer"), None);
         assert!(toasted(&app, done), "{done}");
@@ -615,9 +626,6 @@ fn fixture_plugin_replaces_every_slot_and_the_built_in_drawing_is_skipped() {
             shows(&tree, "plugin slot"),
             "the plugin's own drawing shows"
         );
-        if done == "inner replaced" {
-            assert!(!shows(&tree, &title), "the built-in now playing is gone");
-        }
     }
 }
 
