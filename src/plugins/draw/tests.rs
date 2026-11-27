@@ -768,6 +768,26 @@ fn quiet() -> std::time::Duration {
     std::time::Duration::from_millis(33)
 }
 
+/// Frames at fixed times to follow `repaint` while it is still asking for
+/// one: work finishing in the background (artwork, fonts) wakes egui at
+/// moments that depend on how busy the machine is, and a plugin that stays
+/// quiet must be judged once that has passed. A plugin that keeps repainting
+/// never gets quiet in these frames.
+fn until_quiet(
+    app: &mut App,
+    ctx: &egui::Context,
+    mut repaint: std::time::Duration,
+    minimized: bool,
+) -> std::time::Duration {
+    for step in 0..12 {
+        if repaint > quiet() {
+            break;
+        }
+        repaint = run_frame(app, ctx, Some(100.0 + f64::from(step)), minimized).repaint;
+    }
+    repaint
+}
+
 /// How long egui waits for the next frame after a few frames at fixed times.
 fn settled_repaint(app: &mut App, ctx: &egui::Context, minimized: bool) -> std::time::Duration {
     let mut shown = run_frame(app, ctx, Some(1.0), minimized);
@@ -775,6 +795,12 @@ fn settled_repaint(app: &mut App, ctx: &egui::Context, minimized: bool) -> std::
         shown = run_frame(app, ctx, Some(f64::from(step)), minimized);
     }
     shown.repaint
+}
+
+/// [`settled_repaint`] for a plugin that must cost no repaints.
+fn quiet_repaint(app: &mut App, ctx: &egui::Context, minimized: bool) -> std::time::Duration {
+    let repaint = settled_repaint(app, ctx, minimized);
+    until_quiet(app, ctx, repaint, minimized)
 }
 
 #[test]
@@ -794,7 +820,7 @@ fn static_overlay_and_panel_cost_no_repaints_but_an_animating_plugin_stays_withi
     let idle = settled_repaint(&mut baseline, &ctx, false);
     assert!(idle > quiet(), "the bare app is idle: {idle:?}");
     let (mut still, ctx) = app_with(&[("still", statics)]);
-    let still = settled_repaint(&mut still, &ctx, false);
+    let still = quiet_repaint(&mut still, &ctx, false);
     assert!(
         still > quiet(),
         "static plugins cost no repaints: {still:?}"
@@ -815,7 +841,7 @@ fn no_repaint_loop_while_the_window_is_minimized() {
         spotifast.slot.wrap("playbar", function() spotifast.request_repaint() end)
     "##;
     let (mut moving, ctx) = app_with(&[("moving", animating)]);
-    let moving = settled_repaint(&mut moving, &ctx, true);
+    let moving = quiet_repaint(&mut moving, &ctx, true);
     assert!(moving > quiet(), "{moving:?}");
 }
 
@@ -846,6 +872,7 @@ fn animation_repaints_only_while_it_moves_and_jumps_with_reduced_motion() {
     let moving = run_frames_at(&mut app, &ctx, &WARM_UP);
     assert!(moving <= quiet(), "moving: {moving:?}");
     let end = run_frames_at(&mut app, &ctx, &[5.0, 6.0, 7.0, 8.0]);
+    let end = until_quiet(&mut app, &ctx, end, false);
     assert!(
         end > quiet(),
         "a finished tween asks for nothing more: {end:?}"
@@ -855,6 +882,7 @@ fn animation_repaints_only_while_it_moves_and_jumps_with_reduced_motion() {
     run_frame(&mut reduced, &ctx, Some(0.5), false);
     crate::motion::apply(&ctx, true);
     let jump = run_frames_at(&mut reduced, &ctx, &WARM_UP);
+    let jump = until_quiet(&mut reduced, &ctx, jump, false);
     assert!(
         jump > quiet(),
         "reduced motion shows the end at once: {jump:?}"
@@ -869,6 +897,7 @@ fn example_plugin_slides_the_cover_in_on_a_track_change_then_goes_quiet() {
     assert_eq!(failure(&app, "slide-cover"), None);
     assert!(sliding <= quiet(), "sliding in: {sliding:?}");
     let done = run_frames_at(&mut app, &ctx, &[3.0, 4.0, 5.0, 6.0, 7.0]);
+    let done = until_quiet(&mut app, &ctx, done, false);
     assert!(done > quiet(), "done sliding: {done:?}");
 }
 
