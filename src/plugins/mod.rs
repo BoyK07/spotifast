@@ -14,6 +14,7 @@ mod player;
 mod runtime;
 mod section;
 mod state;
+mod theme;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,8 @@ use crate::app::{App, NowPlaying};
 use crate::model::{Action, Loadable};
 use crate::paths::AppDirs;
 use crate::player::RepeatMode;
+use crate::theme::Palette;
+use fastframe_theme::Palette as _;
 
 impl PluginHost {
     /// Loads every plugin found in the plugins folder of `dirs`.
@@ -40,6 +43,17 @@ impl PluginHost {
         }
         host.load_dir(&plugins_dir(dirs));
         host
+    }
+}
+
+impl PluginHost {
+    /// `palette` with the running plugins' colour overrides applied. The
+    /// light/dark flag and every colour a plugin left alone stay the user's.
+    pub fn map_palette(&self, mut palette: Palette) -> Palette {
+        for (name, [r, g, b]) in self.theme_overrides() {
+            Palette::set(&mut palette, name, egui::Color32::from_rgb(r, g, b));
+        }
+        palette
     }
 }
 
