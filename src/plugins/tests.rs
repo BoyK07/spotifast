@@ -1256,8 +1256,16 @@ fn plugin_theme_last_loaded_wins_and_a_failed_plugin_drops_its_override() {
 #[test]
 fn plugin_theme_last_started_wins_and_disabling_restores_the_user_palette() {
     let root = temp_root();
-    plugin(&root, "aaa", r##"spotifast.theme.set{ accent = "#111111" }"##);
-    plugin(&root, "bbb", r##"spotifast.theme.set{ accent = "#222222" }"##);
+    plugin(
+        &root,
+        "aaa",
+        r##"spotifast.theme.set{ accent = "#111111" }"##,
+    );
+    plugin(
+        &root,
+        "bbb",
+        r##"spotifast.theme.set{ accent = "#222222" }"##,
+    );
     let mut host = host_for(&root);
     let base = crate::theme::Palette::dark();
     assert_eq!(accent_of(&host, base), [0x22, 0x22, 0x22, 255]);
