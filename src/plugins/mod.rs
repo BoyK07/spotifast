@@ -24,8 +24,8 @@ mod tests;
 pub use draw::{overlay, panel};
 pub use events::{Event, Snapshot};
 pub use extend::{
-    Answer, BUTTON_EDGE, ButtonView, DialogKind, DialogView, MenuTarget, MenuView, Place, button,
-    buttons_width, context_menu, dialogs, handle_keys, playbar_buttons, topbar_buttons,
+    Answer, BUTTON_EDGE, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView, Place,
+    button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons, topbar_buttons,
 };
 pub use host::{Notice, PluginHost, PluginInfo, Status};
 pub use location::{plugins_dir, state_file};
@@ -212,6 +212,12 @@ fn observe(app: &mut App) -> Observation {
 /// Per-tick hook: derives events from what the app shows, runs the plugins
 /// and applies what they asked for.
 pub fn tick(app: &mut App) {
+    if app.plugins.has_queued() {
+        app.plugins.run_queued();
+        let notices = app.plugins.take_notices();
+        settle(app, notices);
+        save_state(app);
+    }
     if !app.plugins.due(std::time::Instant::now()) {
         return;
     }

@@ -25,9 +25,9 @@ const fn combo(key: Key, command: bool, alt: bool, shift: bool) -> Combo {
 }
 
 /// The app's own shortcuts and the keys its lists, fields and navigation
-/// use. A plugin never gets these. A combo without Shift also matches with
-/// Shift held (egui ignores an extra Shift), so those entries shadow the
-/// Shift variant.
+/// use. A plugin never gets these. A combo without Shift or Alt also matches
+/// with it held (egui ignores an extra Shift or Alt), so those entries
+/// shadow the variants that add them.
 const BUILTIN: &[Combo] = &[
     // Global shortcuts, including the macOS-only ones.
     combo(Key::A, true, false, true),
@@ -74,6 +74,11 @@ const BUILTIN: &[Combo] = &[
     combo(Key::X, true, false, false),
     combo(Key::Z, true, false, false),
     combo(Key::Y, true, false, false),
+    // egui's own zoom keys.
+    combo(Key::Plus, true, false, false),
+    combo(Key::Equals, true, false, false),
+    combo(Key::Minus, true, false, false),
+    combo(Key::Num0, true, false, false),
     combo(Key::Escape, false, false, false),
     combo(Key::Enter, false, false, false),
     combo(Key::Tab, false, false, false),
@@ -128,8 +133,8 @@ impl Combo {
         BUILTIN.iter().copied().find(|builtin| {
             builtin.key == self.key
                 && builtin.command == self.command
-                && builtin.alt == self.alt
-                && (builtin.shift == self.shift || !builtin.shift)
+                && (!builtin.alt || self.alt)
+                && (!builtin.shift || self.shift)
         })
     }
 }

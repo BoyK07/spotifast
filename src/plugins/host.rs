@@ -57,6 +57,8 @@ pub struct PluginHost {
     notices: Vec<Notice>,
     link: Link,
     last_tick: Option<Instant>,
+    /// Plugin code the person's last frame asked to run.
+    queued: Vec<crate::plugins::Call>,
 }
 
 impl PluginHost {

@@ -65,6 +65,32 @@ pub enum Answer {
     Cancel,
 }
 
+/// Something the person did that runs plugin code. The views only queue
+/// these; the host runs them after the frame is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    Button {
+        plugin: String,
+        index: usize,
+    },
+    Menu {
+        plugin: String,
+        index: usize,
+        uri: String,
+    },
+    Shortcut {
+        plugin: String,
+        index: usize,
+    },
+    Answer {
+        plugin: String,
+        answer: Answer,
+    },
+    TurnOff {
+        plugin: String,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ButtonView {
     pub plugin: String,

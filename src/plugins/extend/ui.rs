@@ -5,9 +5,8 @@ use egui::{
     Align, Align2, Color32, CornerRadius, Event, Frame, Id, Layout, Margin, Sense, Stroke, Vec2,
 };
 
-use super::{Answer, ButtonView, DialogKind, MenuTarget, Place};
+use super::{Answer, ButtonView, Call, DialogKind, MenuTarget, Place};
 use crate::app::App;
-use crate::plugins::{PluginHost, settle};
 use crate::theme;
 use crate::ui::widgets;
 
@@ -71,7 +70,14 @@ pub fn button(ui: &mut egui::Ui, app: &mut App, view: &ButtonView) {
         format!("{}\nPlugin: {}", view.tooltip, view.plugin_name)
     };
     if response.on_hover_text(tip).clicked() {
-        fire(app, |host| host.press_button(&view.plugin, view.index));
+        queue(
+            app,
+            ui.ctx(),
+            Call::Button {
+                plugin: view.plugin.clone(),
+                index: view.index,
+            },
+        );
     }
 }
 
@@ -87,25 +93,31 @@ pub fn context_menu(ui: &mut egui::Ui, app: &mut App, target: MenuTarget, uri: &
     for item in items {
         let label = format!("{}  ·  {}", item.label, item.plugin);
         if widgets::menu_item(ui, &palette, None, &label) {
-            fire(app, |host| {
-                host.pick_menu_item(&item.plugin, item.index, uri)
-            });
+            let ctx = ui.ctx().clone();
+            queue(
+                app,
+                &ctx,
+                Call::Menu {
+                    plugin: item.plugin.clone(),
+                    index: item.index,
+                    uri: uri.to_owned(),
+                },
+            );
         }
     }
 }
 
-/// Runs plugin code against the host, then shows and queues what it asked
-/// for.
-fn fire(app: &mut App, run: impl FnOnce(&mut PluginHost)) {
-    run(&mut app.plugins);
-    let notices = app.plugins.take_notices();
-    settle(app, notices);
+/// Queues plugin code to run once the frame is drawn, and asks for that
+/// frame.
+fn queue(app: &mut App, ctx: &egui::Context, call: Call) {
+    app.plugins.queue(call);
+    ctx.request_repaint();
 }
 
 /// Runs the plugin shortcuts. Called at the end of the app's own key
 /// handling, so a key the app uses is already gone from the input; the
 /// combos the app keeps are also refused when a plugin registers them. Does
-/// nothing while a text field has focus, a menu or a dialog is open.
+/// nothing while a text field has focus, a menu or a dialog is open. The callback runs after the frame.
 pub fn handle_keys(app: &mut App, ctx: &egui::Context) {
     if !app.plugins.has_shortcuts()
         || ctx.text_edit_focused()
@@ -144,7 +156,7 @@ pub fn handle_keys(app: &mut App, ctx: &egui::Context) {
                         && modifiers.shift == shift)
             });
         });
-        fire(app, |host| host.press_shortcut(&plugin, index));
+        queue(app, ctx, Call::Shortcut { plugin, index });
     }
 }
 
@@ -168,6 +180,7 @@ pub fn dialogs(app: &mut App, ctx: &egui::Context) {
         .inner_margin(Margin::same(20));
     let text_id = Id::new(("plugin-dialog-text", &view.plugin));
     let mut answer = None;
+    let mut turned_off = false;
     let modal = egui::Modal::new(Id::new(("plugin-dialog", &view.plugin)))
         .frame(frame)
         .backdrop_color(Color32::from_black_alpha(if palette.dark {
@@ -208,7 +221,7 @@ pub fn dialogs(app: &mut App, ctx: &egui::Context) {
                         .font(theme::regular(14.0))
                         .desired_width(f32::INFINITY),
                 );
-                if !field.has_focus() && !field.lost_focus() {
+                if ctx.memory(|memory| memory.focused().is_none()) {
                     field.request_focus();
                 }
                 if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
@@ -251,6 +264,16 @@ pub fn dialogs(app: &mut App, ctx: &egui::Context) {
                     }
                 },
             );
+            ui.add_space(8.0);
+            let turn_off = egui::Button::new(
+                egui::RichText::new("Turn off this plugin")
+                    .font(theme::regular(12.0))
+                    .color(palette.secondary),
+            )
+            .frame(false);
+            if ui.add(turn_off).clicked() {
+                turned_off = true;
+            }
         });
     if answer.is_none() && modal.should_close() {
         answer = Some(match view.kind {
@@ -259,8 +282,18 @@ pub fn dialogs(app: &mut App, ctx: &egui::Context) {
             DialogKind::Input => Answer::Cancel,
         });
     }
-    if let Some(answer) = answer {
+    if turned_off {
         ctx.data_mut(|data| data.remove::<String>(text_id));
-        fire(app, |host| host.answer_dialog(&view.plugin, answer));
+        queue(
+            app,
+            ctx,
+            Call::TurnOff {
+                plugin: view.plugin,
+            },
+        );
+    } else if let Some(answer) = answer {
+        ctx.data_mut(|data| data.remove::<String>(text_id));
+        let plugin = view.plugin;
+        queue(app, ctx, Call::Answer { plugin, answer });
     }
 }

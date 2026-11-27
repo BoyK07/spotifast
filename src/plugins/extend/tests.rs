@@ -84,6 +84,10 @@ fn built_in_shortcuts_are_never_available_to_plugins() {
         "shift+s",
         "space",
         "ctrl+a",
+        "ctrl+minus",
+        "ctrl+plus",
+        "alt+m",
+        "alt+delete",
         "ctrl+left",
         "esc",
         "delete",
@@ -453,6 +457,7 @@ fn menu_frame(app: &mut App, ctx: &egui::Context, track: bool, events: Vec<Event
         },
     );
     output.textures_delta.clear();
+    tick(app);
     output.platform_output.accesskit_update.expect("tree")
 }
 
@@ -553,4 +558,39 @@ fn a_plugin_dialog_waits_while_an_app_dialog_is_open_and_blocks_plugin_shortcuts
     assert!(find(&tree, "Later").is_some());
     frame(&mut app, &ctx, vec![key(Key::J, Modifiers::ALT)]);
     assert!(!toasted(&app, "alt+j"), "shortcuts rest behind a dialog");
+}
+
+#[test]
+fn turning_a_plugin_off_from_its_dialog_stops_the_dialogs_for_good() {
+    let lua = r#"
+        spotifast.dialog.message("one", function() spotifast.dialog.message("again") end)
+    "#;
+    let (mut app, ctx) = app_with(&[("pest", lua)]);
+    frame(&mut app, &ctx, vec![]);
+    let tree = frame(&mut app, &ctx, vec![]).expect("tree");
+    let off = find(&tree, "Turn off this plugin").expect("always offered");
+    frame(&mut app, &ctx, vec![click(off)]);
+    assert!(!app.plugins.dialog_open());
+    assert!(!app.plugins.is_enabled("pest"));
+    assert_eq!(
+        app.plugins
+            .plugins()
+            .find(|info| info.id == "pest")
+            .map(|info| info.status.clone()),
+        Some(Status::Disabled)
+    );
+}
+
+#[test]
+fn a_plugin_name_with_control_characters_is_cleaned_for_the_person() {
+    let root = temp_root();
+    write_plugin(
+        &root,
+        "odd",
+        "Nice\\nName\\u0007",
+        "spotifast.dialog.message('x')",
+    );
+    let mut host = PluginHost::default();
+    host.load_dir(&root);
+    assert_eq!(host.dialog().expect("dialog").plugin_name, "NiceName (odd)");
 }

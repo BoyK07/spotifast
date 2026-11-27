@@ -5,10 +5,19 @@ use egui::Key;
 
 use super::{Notice, Plugin, PluginHost, Runtime};
 use crate::plugins::extend::{
-    Answer, ButtonView, DialogKind, DialogView, MenuTarget, MenuView, Place,
+    Answer, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView, Place,
 };
 
 const MAX_NAME_CHARS: usize = 40;
+
+fn clean_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
 
 impl PluginHost {
     fn running(&self) -> impl Iterator<Item = (&Plugin, &Runtime)> {
@@ -24,7 +33,7 @@ impl PluginHost {
             .info
             .manifest
             .as_ref()
-            .map(|manifest| manifest.name.chars().take(MAX_NAME_CHARS).collect())
+            .map(|manifest| clean_name(&manifest.name))
             .unwrap_or_default();
         format!("{name} ({})", plugin.info.id)
     }
@@ -98,6 +107,28 @@ impl PluginHost {
 
     pub fn dialog_open(&self) -> bool {
         self.dialog().is_some()
+    }
+
+    /// Queues a call to run after the frame.
+    pub fn queue(&mut self, call: Call) {
+        self.queued.push(call);
+    }
+
+    pub fn has_queued(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
+    /// Runs what the person asked for during the last frame.
+    pub fn run_queued(&mut self) {
+        for call in std::mem::take(&mut self.queued) {
+            match call {
+                Call::Button { plugin, index } => self.press_button(&plugin, index),
+                Call::Menu { plugin, index, uri } => self.pick_menu_item(&plugin, index, &uri),
+                Call::Shortcut { plugin, index } => self.press_shortcut(&plugin, index),
+                Call::Answer { plugin, answer } => self.answer_dialog(&plugin, answer),
+                Call::TurnOff { plugin } => self.set_enabled(&plugin, false),
+            }
+        }
     }
 
     pub fn press_button(&mut self, plugin: &str, index: usize) {
