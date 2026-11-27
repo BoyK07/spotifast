@@ -2324,11 +2324,11 @@ fn error_raised_by_a_host_function_is_caught_by_pcall_and_does_not_end_the_plugi
 }
 
 #[test]
-fn oversized_json_in_a_http_callback_is_an_error_value_not_a_crash() {
+fn oversized_json_is_an_error_value_not_a_crash() {
     let probe = runtime("");
     let rejected: bool = probe
         .eval(&format!(
-            "local ok = pcall(spotifast.json.decode, string.rep('1', {})) return not ok",
+            "local ok = pcall(spotifast.json.decode, '[' .. string.rep('1,', {}) .. '1]') return not ok",
             300 * 1024
         ))
         .expect("eval");

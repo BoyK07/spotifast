@@ -5,6 +5,9 @@
 //! types, so it runs headless in tests. Upstream code reaches it through the
 //! hooks at the bottom of this file only.
 
+#[cfg(not(panic = "unwind"))]
+compile_error!("plugins need panic = \"unwind\": Lua errors unwind through host functions");
+
 mod api;
 mod catalog;
 mod draw;

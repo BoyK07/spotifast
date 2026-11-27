@@ -130,7 +130,7 @@ impl Runtime {
         let entry = resolve_inside(&root, Path::new(entry))?;
         let lua = Lua::new_with(
             StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH,
-            LuaOptions::default(),
+            LuaOptions::new().catch_rust_panics(false),
         )
         .map_err(|error| error.to_string())?;
         let toasts = Toasts::default();
