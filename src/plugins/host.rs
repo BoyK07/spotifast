@@ -119,14 +119,7 @@ impl PluginHost {
             self.plugins.remove(at);
             return;
         }
-        let mut seen: HashSet<String> = self
-            .plugins
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| *index != at)
-            .filter_map(|(_, plugin)| plugin.info.manifest.as_ref())
-            .map(|manifest| manifest.id.clone())
-            .collect();
+        let mut seen = HashSet::new();
         let enabled = self.state.enabled(id);
         let plugin = self.load_plugin(&dir, id, enabled, &mut seen);
         self.announce(&plugin);

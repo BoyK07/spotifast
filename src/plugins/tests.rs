@@ -171,6 +171,17 @@ fn manifest_with_a_bad_id_or_a_mismatching_folder_is_refused() {
 }
 
 #[test]
+fn reload_of_a_plugin_is_not_blocked_by_a_mismatching_folder_claiming_its_id() {
+    let root = temp_root();
+    plugin(&root, "lyrics", "-- ok");
+    write(&root, "lyrics-backup", "plugin.toml", &manifest("lyrics"));
+    write(&root, "lyrics-backup", "main.lua", "");
+    let mut host = host_for(&root);
+    host.reload("lyrics");
+    assert_eq!(status(&host, "lyrics"), Status::Running);
+}
+
+#[test]
 fn manifest_entry_outside_the_plugin_folder_is_refused() {
     let root = temp_root();
     write(
