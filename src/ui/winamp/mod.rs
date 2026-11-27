@@ -355,7 +355,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     }
     let unit = unit(app, &ctx);
-    fit_window(&ctx, window_size(&app.settings, unit));
+    let plugin_height = crate::plugins::mini_height(app) as f32 * unit;
+    fit_window(&ctx, window_size(&app.settings, unit) + vec2(0.0, plugin_height));
     let origin = ui.max_rect().min;
     let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
     super::keys::handle(app, &ctx);
@@ -446,8 +447,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             crate::theme::visualiser_frame(&ctx, Some(app.milkdrop_pane_fps()));
         }
     }
-    #[cfg(not(feature = "milkdrop"))]
-    let _ = below_y;
+    below_y += docked_milkdrop(&app.settings).unwrap_or(0);
+    crate::plugins::mini_windows(
+        app,
+        view.ui,
+        origin + vec2(0.0, below_y as f32 * unit),
+        layout::WINDOW_WIDTH as f32 * unit,
+        unit,
+    );
 
     if vis_moving {
         crate::theme::visualiser_frame(&ctx, app.visualiser_fps());

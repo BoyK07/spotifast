@@ -50,25 +50,96 @@ impl PluginHost {
         self.link.panel().width()
     }
 
-    pub fn set_panel_width(&self, width: f32) {
+    /// Remembers the width the person gave the panel, also across restarts.
+    pub fn set_panel_width(&mut self, width: f32) {
         self.link.panel().set_width(width);
+        self.state_unsaved |= self.state.set_panel_width(width);
     }
 
     /// Settles who holds the right-hand slot, given whether Queue, Lyrics or
-    /// Activity is open. Returns true when those must close: the plugin
-    /// opened its panel after them. Otherwise an open one of them closes the
-    /// plugin panel.
-    pub fn claim_right_slot(&self, others_open: bool) -> bool {
+    /// Activity is open. Returns true while the plugin panel must wait: it
+    /// was opened after them, and the app closes them on its next tick (see
+    /// [`PluginHost::take_close_others`]). Otherwise an open one of them
+    /// closes the plugin panel.
+    pub fn claim_right_slot(&mut self, others_open: bool) -> bool {
         if !self.panel_open() {
+            self.close_others = false;
             return false;
         }
+        if self.close_others {
+            return true;
+        }
         if self.link.panel().take_opened() {
+            self.close_others = others_open;
             return others_open;
         }
         if others_open {
             self.link.panel().close();
         }
         false
+    }
+
+    /// Whether the app must close Queue, Lyrics and Activity for the plugin
+    /// panel; asking clears it.
+    pub fn take_close_others(&mut self) -> bool {
+        std::mem::take(&mut self.close_others)
+    }
+
+    /// Running plugins that registered a page: id and title, in load order.
+    pub fn page_entries(&self) -> Vec<(String, String)> {
+        self.plugins
+            .iter()
+            .filter_map(|plugin| {
+                let title = plugin.runtime.as_ref()?.page_title()?;
+                Some((plugin.info.id.clone(), title))
+            })
+            .collect()
+    }
+
+    pub fn has_page(&self, id: &str) -> bool {
+        self.plugins.iter().any(|plugin| {
+            plugin.info.id == id
+                && plugin
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.has(Surface::Page))
+        })
+    }
+
+    /// The plugins that asked to have their page shown since the last call.
+    pub fn take_page_requests(&self) -> Vec<String> {
+        self.link.nav().take_page_requests()
+    }
+
+    /// The open mini-player windows: plugin id and height in skin pixels,
+    /// in load order, for plugins that run and registered one.
+    pub fn mini_windows(&self) -> Vec<(String, u32)> {
+        self.plugins
+            .iter()
+            .filter(|plugin| self.link.nav().mini_is_open(&plugin.info.id))
+            .filter_map(|plugin| {
+                let height = plugin.runtime.as_ref()?.mini_height()?;
+                Some((plugin.info.id.clone(), height))
+            })
+            .collect()
+    }
+
+    /// Calls `draw` for one plugin's page or mini-player window.
+    pub(in crate::plugins) fn draw_surface(
+        &mut self,
+        id: &str,
+        draw: impl FnOnce(&Runtime, Option<&str>) -> Result<(), String>,
+    ) {
+        let now_art = self.current_art();
+        let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.info.id == id) else {
+            return;
+        };
+        let Some(runtime) = &plugin.runtime else {
+            return;
+        };
+        if let Err(error) = draw(runtime, now_art.as_deref()) {
+            Self::disable(plugin, error, &mut self.notices);
+        }
     }
 
     /// Calls `draw` for every running plugin with an overlay. A plugin whose

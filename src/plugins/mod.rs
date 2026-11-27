@@ -20,7 +20,7 @@ mod theme;
 #[cfg(test)]
 mod tests;
 
-pub use draw::{overlay, panel};
+pub use draw::{mini_windows, overlay, page, panel};
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
 pub use location::{plugins_dir, state_file};
@@ -140,6 +140,20 @@ pub fn control_action(control: Control) -> Action {
     }
 }
 
+/// Whether a restored page can still be shown: a plugin page needs its
+/// plugin to run and to register that page.
+pub fn page_exists(host: &PluginHost, page: &crate::model::Page) -> bool {
+    match page {
+        crate::model::Page::Plugin(id) => host.has_page(id),
+        _ => true,
+    }
+}
+
+/// How tall the open plugin windows make the mini player, in skin pixels.
+pub fn mini_height(app: &App) -> u32 {
+    app.plugins.mini_windows().iter().map(|(_, height)| height).sum()
+}
+
 fn observe(app: &mut App) -> Observation {
     let playing = app.now_playing().filter(|now| !now.resuming);
     let cover_url = playing
@@ -207,6 +221,14 @@ fn observe(app: &mut App) -> Observation {
 /// Per-tick hook: derives events from what the app shows, runs the plugins
 /// and applies what they asked for.
 pub fn tick(app: &mut App) {
+    if app.plugins.take_close_others() {
+        app.show_queue_panel = false;
+        app.show_lyrics_panel = false;
+        app.show_friends_panel = false;
+    }
+    for plugin in app.plugins.take_page_requests() {
+        app.actions.push(Action::Open(crate::model::Page::Plugin(plugin)));
+    }
     if !app.plugins.due(std::time::Instant::now()) {
         return;
     }

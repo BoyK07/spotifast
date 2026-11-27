@@ -1,5 +1,6 @@
 //! The drawing API: an immediate-mode `ui` and `painter` handed to a plugin's
-//! draw callbacks, for the full-window overlay and the plugin panel.
+//! draw callbacks, for the full-window overlay, the plugin panel, plugin pages
+//! and the mini-player window.
 //!
 //! Both objects are Lua userdata created inside an mlua scope, so they only
 //! exist for the duration of the callback; a plugin that keeps one gets an
@@ -9,6 +10,7 @@
 mod canvas;
 mod surfaces;
 mod value;
+mod windows;
 
 #[cfg(test)]
 mod tests;
@@ -20,7 +22,8 @@ use mlua::{Function, Lua, Table};
 
 use super::player::Link;
 
-pub use surfaces::{overlay, panel};
+pub use surfaces::{mini_windows, overlay, page, panel};
+pub use windows::{MINI_MAX_HEIGHT, NavState};
 
 pub(super) use canvas::{Target, call};
 
@@ -30,10 +33,17 @@ const MAX_TITLE_CHARS: usize = 60;
 pub enum Surface {
     Overlay,
     Panel,
+    Page,
+    Mini,
 }
 
 struct PanelSlot {
     title: String,
+    draw: Function,
+}
+
+struct MiniSlot {
+    height: u32,
     draw: Function,
 }
 
@@ -42,6 +52,8 @@ struct PanelSlot {
 pub struct Registry {
     overlay: RefCell<Option<Function>>,
     panel: RefCell<Option<PanelSlot>>,
+    page: RefCell<Option<PanelSlot>>,
+    mini: RefCell<Option<MiniSlot>>,
 }
 
 impl Registry {
@@ -49,6 +61,8 @@ impl Registry {
         match surface {
             Surface::Overlay => self.overlay.borrow().is_some(),
             Surface::Panel => self.panel.borrow().is_some(),
+            Surface::Page => self.page.borrow().is_some(),
+            Surface::Mini => self.mini.borrow().is_some(),
         }
     }
 
@@ -56,11 +70,21 @@ impl Registry {
         match surface {
             Surface::Overlay => self.overlay.borrow().clone(),
             Surface::Panel => self.panel.borrow().as_ref().map(|slot| slot.draw.clone()),
+            Surface::Page => self.page.borrow().as_ref().map(|slot| slot.draw.clone()),
+            Surface::Mini => self.mini.borrow().as_ref().map(|slot| slot.draw.clone()),
         }
     }
 
     pub fn panel_title(&self) -> Option<String> {
         self.panel.borrow().as_ref().map(|slot| slot.title.clone())
+    }
+
+    pub fn page_title(&self) -> Option<String> {
+        self.page.borrow().as_ref().map(|slot| slot.title.clone())
+    }
+
+    pub fn mini_height(&self) -> Option<u32> {
+        self.mini.borrow().as_ref().map(|slot| slot.height)
     }
 }
 
@@ -176,6 +200,7 @@ pub fn install(lua: &Lua, plugin_id: &str, link: &Link) -> mlua::Result<Rc<Regis
         lua.create_function(move |_, ()| Ok(state.is_open_for(&id)))?,
     )?;
     api.set("panel", panel)?;
+    windows::install(lua, &api, plugin_id, link, &registry)?;
     Ok(registry)
 }
 

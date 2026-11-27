@@ -55,6 +55,9 @@ pub struct PluginHost {
     tracker: EventTracker,
     notices: Vec<Notice>,
     link: Link,
+    /// The plugin panel took the right-hand slot while Queue, Lyrics or
+    /// Activity was open: the app closes those before the panel shows.
+    close_others: bool,
     last_tick: Option<Instant>,
 }
 
@@ -67,6 +70,7 @@ impl PluginHost {
 
     /// Replaces the stored choices (which plugins are enabled).
     pub fn set_state(&mut self, state: State) {
+        self.link.panel().set_width(state.panel_width());
         self.state = state;
     }
 
@@ -85,6 +89,7 @@ impl PluginHost {
     /// The text to write to `plugins.json` when a choice changed since the
     /// last call.
     pub fn take_unsaved_state(&mut self) -> Option<String> {
+        self.sync_mini_state();
         if !std::mem::take(&mut self.state_unsaved) {
             return None;
         }
@@ -93,6 +98,7 @@ impl PluginHost {
 
     /// Rescans the plugins folder and starts every enabled plugin afresh.
     pub fn reload_all(&mut self) {
+        self.sync_mini_state();
         self.plugins.clear();
         self.started.clear();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -116,6 +122,7 @@ impl PluginHost {
     /// Reads one plugin's files from disk again. A plugin whose folder is
     /// gone drops off the list.
     pub fn reload(&mut self, id: &str) {
+        self.sync_mini_state();
         let Some(at) = self.plugins.iter().position(|plugin| plugin.info.id == id) else {
             return;
         };
@@ -132,6 +139,17 @@ impl PluginHost {
         self.started.retain(|started| started != id);
         self.started.push(id.to_owned());
         self.plugins[at] = plugin;
+    }
+
+    /// Moves a mini-player window choice a plugin made into the stored state.
+    fn sync_mini_state(&mut self) {
+        let Some(open) = self.link.nav().take_mini_change() else {
+            return;
+        };
+        for plugin in &self.plugins {
+            let id = &plugin.info.id;
+            self.state_unsaved |= self.state.set_mini_open(id, open.contains(id));
+        }
     }
 
     pub fn plugins(&self) -> impl Iterator<Item = &PluginInfo> {
@@ -288,6 +306,9 @@ impl PluginHost {
                 runtime: None,
             };
         }
+        self.link
+            .nav()
+            .seed_mini(&manifest.id, self.state.mini_open(&manifest.id));
         match Runtime::start(&manifest.id, dir, &manifest.entry, &self.link) {
             Ok(runtime) => Plugin {
                 info: PluginInfo {
