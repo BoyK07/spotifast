@@ -103,7 +103,8 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
             widgets::setting_note(ui, &palette, "", NONE_INSTALLED);
         }
         for (info, enabled) in shown {
-            let mut on = *enabled;
+            // A failed plugin shows as off so switching it on retries it.
+            let mut on = *enabled && !matches!(info.status, Status::Failed(_));
             widgets::setting_row(ui, &palette, name_of(info), &details(info), |ui| {
                 if widgets::switch(ui, &palette, name_of(info), &mut on).changed() {
                     requests.toggle = Some((info.id.clone(), on));

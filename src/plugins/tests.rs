@@ -1268,10 +1268,8 @@ fn settings_section_reload_rereads_files_and_shows_a_failure_that_can_be_retried
     page.click("", Role::Button, "Reload all");
     assert!(failure(&page.app.plugins, "alpha").contains("again"));
     page.click("", Role::CheckBox, "alpha");
-    page.click("", Role::CheckBox, "alpha");
     assert!(failure(&page.app.plugins, "alpha").contains("again"));
     write(&dir, "alpha", "main.lua", "-- ok");
-    page.click("", Role::CheckBox, "alpha");
     page.click("", Role::CheckBox, "alpha");
     assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
     let _ = std::fs::remove_dir_all(&page.root);
