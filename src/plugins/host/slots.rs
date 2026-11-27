@@ -2,7 +2,7 @@
 //! and what happens to a plugin whose draw callback fails.
 
 use super::{Plugin, PluginHost, Runtime};
-use crate::plugins::draw::Surface;
+use crate::plugins::draw::{Mode, Placement, Slot, Surface};
 
 impl PluginHost {
     /// Whether any running plugin registered an overlay.
@@ -185,6 +185,98 @@ impl PluginHost {
         };
         if let Err(error) = draw(runtime, now_art.as_deref()) {
             Self::disable(plugin, error, &mut self.notices);
+        }
+    }
+
+    /// Whether any running plugin wraps or replaces `slot`.
+    pub fn slot_active(&self, slot: Slot) -> bool {
+        self.plugins.iter().any(|plugin| {
+            plugin.runtime.as_ref().is_some_and(|runtime| {
+                runtime.has_slot(slot, Mode::Wrap) || runtime.has_slot(slot, Mode::Replace)
+            })
+        })
+    }
+
+    /// Records whether the last drawing of `slot` was replaced by a plugin.
+    pub(in crate::plugins) fn note_slot_replaced(&self, slot: Slot, replaced: bool) {
+        let bit = slot.bit();
+        let now = self.replaced_slots.get();
+        self.replaced_slots
+            .set(if replaced { now | bit } else { now & !bit });
+    }
+
+    pub(in crate::plugins) fn slot_was_replaced(&self, slot: Slot) -> bool {
+        self.replaced_slots.get() & slot.bit() != 0
+    }
+
+    /// Whether a plugin is animating or asked for a frame since the last
+    /// call. The caller then schedules the repaint.
+    pub fn take_repaint(&self) -> bool {
+        self.plugins
+            .iter()
+            .filter_map(|plugin| plugin.runtime.as_ref())
+            .fold(false, |wanted, runtime| runtime.take_repaint() | wanted)
+    }
+
+    /// What the plugins wrapping `slot` ask for, combined. A plugin whose
+    /// wrapper fails is disabled and leaves the slot alone.
+    pub(in crate::plugins) fn place_slot(
+        &mut self,
+        slot: Slot,
+        part: &str,
+        ctx: &egui::Context,
+        region: egui::Rect,
+    ) -> Placement {
+        let mut combined = Placement::IDENTITY;
+        for plugin in &mut self.plugins {
+            let Some(runtime) = &plugin.runtime else {
+                continue;
+            };
+            if !runtime.has_slot(slot, Mode::Wrap) {
+                continue;
+            }
+            match runtime.place(slot, part, ctx, region) {
+                Ok(placement) => combined = combined.then(placement),
+                Err(error) => Self::disable(plugin, error, &mut self.notices),
+            }
+        }
+        combined
+    }
+
+    /// Lets the plugin that replaces `slot` (the one started last) draw it.
+    /// Answers whether it did: a replacement returning `false` leaves that
+    /// part to the app. A failing plugin is disabled and the caller
+    /// draws the built-in slot.
+    pub(in crate::plugins) fn replace_slot(
+        &mut self,
+        slot: Slot,
+        draw: impl FnOnce(&Runtime, Option<&str>) -> Result<bool, String>,
+    ) -> bool {
+        let owner = self.started.iter().rev().find_map(|id| {
+            self.plugins.iter().position(|plugin| {
+                plugin.info.id == *id
+                    && plugin
+                        .runtime
+                        .as_ref()
+                        .is_some_and(|runtime| runtime.has_slot(slot, Mode::Replace))
+            })
+        });
+        let Some(at) = owner else {
+            return false;
+        };
+        let now_art = self.current_art();
+        let Some(plugin) = self.plugins.get_mut(at) else {
+            return false;
+        };
+        let Some(runtime) = &plugin.runtime else {
+            return false;
+        };
+        match draw(runtime, now_art.as_deref()) {
+            Ok(drawn) => drawn,
+            Err(error) => {
+                Self::disable(plugin, error, &mut self.notices);
+                false
+            }
         }
     }
 

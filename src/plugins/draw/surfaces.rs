@@ -8,6 +8,7 @@ use egui::{Frame, Id, Margin, Order, Pos2, Rect, UiBuilder, vec2};
 
 use super::Target;
 use crate::app::App;
+use crate::plugins::PluginHost;
 use crate::theme::{self, Icon};
 
 use super::Surface;
@@ -15,12 +16,25 @@ use super::Surface;
 const PANEL_ID: &str = "plugin-panel";
 const PANEL_MAX_WIDTH: f32 = 560.0;
 const PANEL_DEFAULT_WIDTH: f32 = 360.0;
-/// Plugins animate, so a surface with something to draw repaints at about
-/// this pace.
+/// A plugin that animates repaints at about this pace, never faster.
 const REPAINT_EVERY: Duration = Duration::from_millis(33);
 /// A page follows the song at this pace while it plays; animations ask for
 /// their own repaints.
 const PLAYING_REPAINT: Duration = Duration::from_millis(250);
+
+/// Asks for the next frame when a plugin is animating or requested one. A
+/// plugin that draws something static costs no repaints, and a minimized
+/// window gets none.
+pub(super) fn schedule_repaint(ctx: &egui::Context, plugins: &PluginHost) {
+    let wanted = plugins.take_repaint();
+    if wanted && !minimized(ctx) {
+        ctx.request_repaint_after(REPAINT_EVERY);
+    }
+}
+
+fn minimized(ctx: &egui::Context) -> bool {
+    ctx.input(|input| input.viewport().minimized == Some(true))
+}
 
 /// Draws every plugin's overlay above the app's content and below dialogs,
 /// the update window and toasts. It only paints: it takes no input, so the
@@ -54,7 +68,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context) {
             })
             .inner
     });
-    ctx.request_repaint_after(REPAINT_EVERY);
+    schedule_repaint(ctx, &app.plugins);
 }
 
 /// Draws the plugin panel as the right-hand panel, in the slot Queue, Lyrics
@@ -132,7 +146,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     if (width - chosen).abs() > 1.0 && crate::ui::panel_width_chosen(&ctx, PANEL_ID, &fit) {
         app.plugins.set_panel_width(width);
     }
-    ctx.request_repaint_after(REPAINT_EVERY);
+    schedule_repaint(&ctx, &app.plugins);
 }
 
 /// Draws a plugin's page into the central panel.
@@ -155,8 +169,10 @@ pub fn page(app: &mut App, ui: &mut egui::Ui, plugin: &str) {
             },
         )
     });
-    if app.now_playing().is_some_and(|now| now.playing) {
-        ui.ctx().request_repaint_after(PLAYING_REPAINT);
+    let ctx = ui.ctx().clone();
+    schedule_repaint(&ctx, &app.plugins);
+    if app.now_playing().is_some_and(|now| now.playing) && !minimized(&ctx) {
+        ctx.request_repaint_after(PLAYING_REPAINT);
     }
 }
 
@@ -188,4 +204,6 @@ pub fn mini_windows(app: &mut App, ui: &mut egui::Ui, origin: Pos2, width: f32, 
             .inner
         });
     }
+    let ctx = ui.ctx().clone();
+    schedule_repaint(&ctx, &app.plugins);
 }

@@ -13,7 +13,7 @@ use mlua::{
 };
 
 use super::api::{self, Toasts};
-use super::draw::{self, Surface, Target};
+use super::draw::{self, Mode, Placement, Slot, Surface, Target};
 use super::events::Event;
 use super::extend;
 use super::local::Local;
@@ -23,6 +23,10 @@ use super::theme::Overrides;
 
 /// Instructions a single call into Lua may run.
 pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
+/// What a draw or slot callback may run per call: far less than an event
+/// handler, because it runs on every frame the window repaints.
+pub const DRAW_BUDGET: u32 = 250_000;
+const DRAW_DEADLINE: Duration = Duration::from_millis(50);
 /// Hook granularity: the budget is checked every this many instructions.
 const HOOK_STEP: u32 = 1_000;
 /// Wall-clock limit for a single call into Lua, independent of the
@@ -63,8 +67,16 @@ impl Guard {
     }
 
     fn arm(&self) {
-        self.left.set(INSTRUCTION_BUDGET);
-        self.deadline.set(Instant::now() + CALL_DEADLINE);
+        self.arm_for(INSTRUCTION_BUDGET, CALL_DEADLINE);
+    }
+
+    fn arm_draw(&self) {
+        self.arm_for(DRAW_BUDGET, DRAW_DEADLINE);
+    }
+
+    fn arm_for(&self, budget: u32, deadline: Duration) {
+        self.left.set(budget);
+        self.deadline.set(Instant::now() + deadline);
         self.exhausted.set(false);
     }
 
@@ -145,9 +157,16 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Arms the budget for code that runs between frames, where animations
+    /// must not read the last frame's clock.
+    fn arm_event(&self) {
+        self.draw.leave_frame();
+        self.guard.arm();
+    }
+
     fn run_file(&self, path: &Path) -> Result<(), String> {
         let source = read_source(path)?;
-        self.guard.arm();
+        self.arm_event();
         self.lua
             .load(source)
             .set_name(format!(
@@ -174,7 +193,7 @@ impl Runtime {
             .collect::<mlua::Result<Vec<_>>>()?;
         for handler in handlers {
             let payload = api::payload(&self.lua, event)?;
-            self.guard.arm();
+            self.arm_event();
             handler.call::<()>(payload)?;
         }
         Ok(())
@@ -210,8 +229,72 @@ impl Runtime {
         let Some(function) = self.draw.function(surface) else {
             return Ok(());
         };
-        self.guard.arm();
-        draw::call(&self.lua, &function, target).map_err(|error| error.to_string())
+        self.draw_with(&function, target, None).map(|_| ())
+    }
+
+    pub fn has_slot(&self, slot: Slot, mode: Mode) -> bool {
+        self.draw.has_slot(slot, mode)
+    }
+
+    /// Runs the plugin's replacement of `slot`; `part` tells which part of
+    /// the slot is drawn. Answers false when the plugin returned `false` to
+    /// leave that part to the app.
+    pub fn draw_slot(&self, slot: Slot, part: &str, target: Target<'_>) -> Result<bool, String> {
+        let Some(function) = self.draw.slot_function(slot, Mode::Replace) else {
+            return Ok(false);
+        };
+        self.draw_with(&function, target, Some(part))
+    }
+
+    fn draw_with(
+        &self,
+        function: &Function,
+        target: Target<'_>,
+        part: Option<&str>,
+    ) -> Result<bool, String> {
+        self.draw.begin_frame(target.ui.ctx());
+        self.guard.arm_draw();
+        draw::call(&self.lua, function, target, &self.draw, part).map_err(|error| error.to_string())
+    }
+
+    /// Runs the plugin's wrapper of `slot` and reads what it asks for.
+    pub fn place(
+        &self,
+        slot: Slot,
+        part: &str,
+        ctx: &egui::Context,
+        region: egui::Rect,
+    ) -> Result<Placement, String> {
+        let Some(function) = self.draw.slot_function(slot, Mode::Wrap) else {
+            return Ok(Placement::IDENTITY);
+        };
+        self.draw.begin_frame(ctx);
+        self.guard.arm_draw();
+        self.place_with(&function, part, ctx, region)
+            .map_err(|error| error.to_string())
+    }
+
+    fn place_with(
+        &self,
+        function: &Function,
+        part: &str,
+        ctx: &egui::Context,
+        region: egui::Rect,
+    ) -> mlua::Result<Placement> {
+        let info = self.lua.create_table()?;
+        info.set("part", part)?;
+        info.set("width", region.width())?;
+        info.set("height", region.height())?;
+        let (time, dt) = ctx.input(|input| (input.time, input.stable_dt));
+        info.set("time", time)?;
+        info.set("dt", dt)?;
+        Placement::from_lua(function.call::<Option<Table>>(info)?)
+    }
+
+    /// Whether the plugin is animating or asked for a frame since the last
+    /// call.
+    pub fn take_repaint(&self) -> bool {
+        self.draw.take_repaint()
     }
 
     pub fn extensions(&self) -> &extend::Registry {
@@ -224,7 +307,7 @@ impl Runtime {
         function: &Function,
         args: A,
     ) -> Result<(), String> {
-        self.guard.arm();
+        self.arm_event();
         function.call::<()>(args).map_err(|error| error.to_string())
     }
 
@@ -235,7 +318,7 @@ impl Runtime {
 
     /// Hands a finished HTTP request to its callback, under a fresh budget.
     pub fn deliver_http(&self, id: i64, outcome: &Outcome) -> Result<(), String> {
-        self.guard.arm();
+        self.arm_event();
         self.net
             .deliver(&self.lua, id, outcome)
             .map_err(|error| error.to_string())
@@ -248,7 +331,7 @@ impl Runtime {
     /// Runs a chunk of Lua source in the sandbox. Test support.
     #[cfg(test)]
     pub fn eval<T: mlua::FromLuaMulti>(&self, source: &str) -> Result<T, String> {
-        self.guard.arm();
+        self.arm_event();
         self.lua
             .load(source)
             .eval()
