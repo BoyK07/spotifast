@@ -1144,7 +1144,6 @@ fn plugin_host_asks_for_observations_at_a_bounded_pace() {
     assert!(!empty.due(start));
 }
 
-<<<<<<< HEAD
 fn accent_of(host: &PluginHost, base: crate::theme::Palette) -> [u8; 4] {
     host.map_palette(base).accent.to_array()
 }
@@ -1338,7 +1337,8 @@ fn app_applies_the_plugin_palette_on_track_change_and_restores_it_when_the_plugi
     frame(&mut app);
     assert_ne!(app.palette.accent.to_array(), [0x11, 0x22, 0x33, 255]);
     assert_ne!(app.palette.panel.to_array(), [0x0a, 0x0b, 0x0c, 255]);
-=======
+}
+
 struct SectionFrame {
     app: crate::app::App,
     ctx: egui::Context,
@@ -1511,5 +1511,4 @@ fn state_file_tolerates_missing_and_unknown_keys_and_keeps_them() {
     assert!(text.contains("future") && text.contains("note"), "{text}");
     assert!(state::State::parse("[1,2").enabled("x"));
     assert!(!state::State::parse(&text).enabled("x"));
->>>>>>> refs/heads/plugins
 }

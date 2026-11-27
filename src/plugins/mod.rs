@@ -12,12 +12,9 @@ mod location;
 mod manifest;
 mod player;
 mod runtime;
-<<<<<<< HEAD
-mod theme;
-=======
 mod section;
 mod state;
->>>>>>> refs/heads/plugins
+mod theme;
 
 #[cfg(test)]
 mod tests;
