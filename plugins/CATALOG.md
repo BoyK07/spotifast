@@ -65,5 +65,5 @@ timestamps, so the same files always hash the same) and updates the index.
 
 The release zip carries this `plugins/` folder next to `spotifast.exe`. On the
 first run, each plugin folder in it that the plugins folder does not have yet
-is copied over. Afterwards the starter set is not consulted again, so a plugin
+is copied over, switched off: the owner enables it in Settings, Plugins. Afterwards the starter set is not consulted again, so a plugin
 you removed stays removed; updates come through the catalog.

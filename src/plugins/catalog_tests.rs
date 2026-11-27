@@ -752,6 +752,17 @@ fn starter_set_is_copied_once_and_never_over_what_exists() {
     assert!(leftovers(&plugins).is_empty());
     assert!(
         host.plugins()
+            .any(|info| info.id == "alpha" && info.status == Status::Disabled),
+        "a starter plugin waits for the owner to switch it on"
+    );
+    assert!(
+        host.plugins()
+            .any(|info| info.id == "beta" && info.status == Status::Running),
+        "a plugin the owner put there keeps running"
+    );
+    host.set_enabled("alpha", true);
+    assert!(
+        host.plugins()
             .any(|info| info.id == "alpha" && info.status == Status::Running)
     );
 

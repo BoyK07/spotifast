@@ -87,7 +87,7 @@ by `+`, in any case: `"ctrl+shift+j"`, `"alt+1"`, `"shift+f5"`.
   that pair is how AltGr types text.
 - Keys: a letter, a digit, an F key, or a name such as `space`, `enter`,
   `esc`, `tab`, `up`, `down`, `left`, `right`, `home`, `end`, `delete`, `comma`, `period`, `slash`, `minus`, `equals`
-  (multi-word names such as PageUp are not accepted).
+  (`PageUp` and `PageDown` work too).
 - A bad combo raises an error.
 - Returns `true` when registered, `false` when the combo is one of the app's
   own shortcuts (or the app's keys for lists, text fields and navigation) or

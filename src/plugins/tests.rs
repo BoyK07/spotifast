@@ -132,6 +132,18 @@ fn plugin_host_loads_every_plugin_found_with_its_manifest() {
 }
 
 #[test]
+fn plugin_host_skips_folders_with_neither_manifest_nor_lua_but_reports_a_lua_folder() {
+    let root = temp_root();
+    write(&root, "docs", "guide.md", "text");
+    write(&root, "lonely", "main.lua", "");
+    plugin(&root, "fine", "");
+    let host = host_for(&root);
+    let ids: Vec<_> = host.plugins().map(|info| info.id.as_str()).collect();
+    assert_eq!(ids, ["fine", "lonely"]);
+    assert!(failure(&host, "lonely").contains("plugin.toml"));
+}
+
+#[test]
 fn plugin_host_with_no_plugins_folder_loads_nothing() {
     let mut host = PluginHost::default();
     host.load_dir(&temp_root().join("missing"));

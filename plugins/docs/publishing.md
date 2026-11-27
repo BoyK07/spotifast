@@ -30,7 +30,7 @@ not edit the index yourself.
 
 Plugins in this folder also ship in the release zip as the starter set: the
 first time Spotifast runs, each plugin folder that the plugins folder does not
-have yet is copied over, once. Updates after that come through the catalog.
+have yet is copied over, once, switched off until the owner enables it. Updates after that come through the catalog.
 Bump `version` whenever the files change, or the catalog will not offer the
 new files.
 

@@ -13,7 +13,8 @@ New plugin folders are picked up when you press "Reload all" in the Plugins
 section (or "Reload" on a single plugin, which also re-reads its files).
 
 A plugin that is not mentioned in `plugins.json` (Spotifast's own record of
-which plugins are on) starts enabled. The owner can switch any plugin off in
+which plugins are on) starts enabled, except the plugins copied from the starter set on the first run,
+which wait for the owner to switch them on. The owner can switch any plugin off in
 Settings, Plugins; a disabled plugin is not run at all.
 
 ## The smallest plugin
