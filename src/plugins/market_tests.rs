@@ -354,6 +354,10 @@ struct Page {
     app: crate::app::App,
     ctx: egui::Context,
     root: std::path::PathBuf,
+    /// The width of the panel the page is drawn in.
+    width: f32,
+    /// What the frames' clock says.
+    time: f64,
 }
 
 impl Page {
@@ -381,7 +385,13 @@ impl Page {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
-        Self { app, ctx, root }
+        Self {
+            app,
+            ctx,
+            root,
+            width: 900.0,
+            time: 0.0,
+        }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> TreeUpdate {
@@ -389,8 +399,9 @@ impl Page {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(900.0, 900.0),
+                    egui::vec2(self.width, 900.0),
                 )),
+                time: Some(self.time),
                 events,
                 ..Default::default()
             },
@@ -563,5 +574,140 @@ fn page_shows_a_plugin_icon_from_its_folder_without_blocking_the_frame() {
     }
     page.frame(vec![]);
     page.button("List view");
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+fn right_edges(tree: &TreeUpdate) -> Vec<(String, f64)> {
+    tree.nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let bounds = node.bounds()?;
+            Some((node.label().unwrap_or("?").to_owned(), bounds.x1))
+        })
+        .collect()
+}
+
+#[test]
+fn page_never_draws_wider_than_its_panel_in_either_view_or_the_detail() {
+    for width in [300.0, 420.0, 560.0, 700.0] {
+        let mut page = Page::new(&["alpha", "beta"]);
+        page.width = width;
+        for list in [false, true] {
+            let tree = if list {
+                page.button("List view")
+            } else {
+                page.frame(vec![])
+            };
+            for (label, edge) in right_edges(&tree) {
+                assert!(
+                    edge <= f64::from(width) + 1.0,
+                    "{label} ends at {edge} in a {width} wide panel (list: {list})"
+                );
+            }
+        }
+        let tree = page.card("Plugin alpha");
+        for (label, edge) in right_edges(&tree) {
+            assert!(
+                edge <= f64::from(width) + 1.0,
+                "{label} ends at {edge} in the {width} wide detail"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&page.root);
+    }
+}
+
+#[test]
+fn cards_take_as_many_columns_as_fit_and_never_fewer_than_one() {
+    assert_eq!(market::fit(100.0).0, 1);
+    assert_eq!(market::fit(100.0).1, 100.0);
+    let (columns, card) = market::fit(900.0);
+    assert!(columns >= 2);
+    assert!(card >= 270.0 - 0.01);
+    assert!(market::fit(1100.0).0 >= market::fit(600.0).0);
+}
+
+fn toast_texts(page: &Page) -> Vec<String> {
+    page.app
+        .toasts
+        .iter()
+        .map(|toast| toast.message.clone())
+        .collect()
+}
+
+#[test]
+fn reload_all_runs_visibly_and_then_says_how_many_plugins_it_reloaded() {
+    let mut page = Page::new(&["alpha", "beta"]);
+    page.button("Reload all");
+    assert!(
+        toast_texts(&page)
+            .iter()
+            .all(|text| !text.starts_with("Reloaded")),
+        "nothing is announced while it runs"
+    );
+    page.time = 0.3;
+    page.frame(vec![]);
+    assert!(
+        toast_texts(&page)
+            .iter()
+            .all(|text| !text.starts_with("Reloaded"))
+    );
+    page.time = 1.0;
+    page.frame(vec![]);
+    assert!(
+        toast_texts(&page).contains(&"Reloaded 2 plugins".to_owned()),
+        "{:?}",
+        toast_texts(&page)
+    );
+    page.time = 2.0;
+    page.frame(vec![]);
+    let reloaded = toast_texts(&page)
+        .iter()
+        .filter(|text| text.starts_with("Reloaded"))
+        .count();
+    assert_eq!(reloaded, 1, "it is announced once");
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+#[test]
+fn a_plugin_reload_in_the_detail_view_reports_the_plugin_by_name() {
+    let mut page = Page::new(&["alpha"]);
+    page.card("Plugin alpha");
+    page.button("Reload");
+    page.time = 1.0;
+    page.frame(vec![]);
+    assert!(
+        toast_texts(&page).contains(&"Reloaded Plugin alpha".to_owned()),
+        "{:?}",
+        toast_texts(&page)
+    );
+    let _ = std::fs::remove_dir_all(&page.root);
+}
+
+#[test]
+fn detail_of_a_plugin_with_a_mini_window_offers_to_open_the_mini_player() {
+    let mut page = Page::new(&["plain"]);
+    let plugins = plugins_dir(&page.app.dirs);
+    install(&plugins, "strip", "");
+    std::fs::write(
+        plugins.join("strip").join("main.lua"),
+        "spotifast.mini.set(30, function(ui, painter, info) end)",
+    )
+    .expect("entry");
+    page.app.plugins.reload_all();
+
+    let tree = page.card("Plugin plain");
+    assert!(!has_button(&tree, "Open mini player"));
+    page.button("Back");
+    let tree = page.card("Plugin strip");
+    assert!(has_button(&tree, "Open mini player"));
+    page.button("Open mini player");
+    assert!(
+        page.app
+            .actions
+            .iter()
+            .any(|action| matches!(action, crate::model::Action::ToggleWinampWindow)),
+        "{:?}",
+        page.app.actions
+    );
     let _ = std::fs::remove_dir_all(&page.root);
 }

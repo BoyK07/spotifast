@@ -113,6 +113,18 @@ impl PluginHost {
         self.link.nav().take_page_requests()
     }
 
+    /// Whether plugin `id` runs and registered a mini-player window, open
+    /// or not.
+    pub fn has_mini_window(&self, id: &str) -> bool {
+        self.plugins.iter().any(|plugin| {
+            plugin.info.id == id
+                && plugin
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.mini_height().is_some())
+        })
+    }
+
     /// The open mini-player windows: plugin id and height in skin pixels,
     /// in load order, for plugins that run and registered one.
     pub fn mini_windows(&self) -> Vec<(String, u32)> {

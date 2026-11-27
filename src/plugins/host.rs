@@ -272,6 +272,11 @@ impl PluginHost {
             .cloned()
     }
 
+    #[cfg(feature = "demo")]
+    pub fn demo_catalog(&mut self, offline: bool) {
+        self.market.demo(offline);
+    }
+
     /// Whether the page should ask for the catalog.
     pub fn catalog_stale(&self) -> bool {
         self.market.stale(Instant::now())
