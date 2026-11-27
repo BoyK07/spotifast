@@ -15,6 +15,7 @@ use super::runtime::{Runtime, resolve_inside};
 use super::state::State;
 use super::storage::{Storage, StorageData, WRITE_DELAY};
 
+mod extend;
 mod slots;
 
 /// Plugins see the player at this pace; the app redraws far more often.
@@ -91,6 +92,8 @@ pub struct PluginHost {
     /// When the stored state last changed in a way that can repeat quickly.
     state_touched: Option<Instant>,
     last_tick: Option<Instant>,
+    /// Plugin code the person's last frame asked to run.
+    queued: Vec<crate::plugins::Call>,
     requests: Vec<Request>,
     /// Where plugin storage files live; `None` keeps storage in memory.
     storage_dir: Option<PathBuf>,

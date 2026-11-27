@@ -220,6 +220,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             app.actions.push(Action::SetLyricsFullscreen(false));
         }
     }
+    crate::plugins::handle_keys(app, ctx);
 }
 
 /// Scroll the main page by a viewport, or to either end. Call after laying

@@ -1145,6 +1145,12 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     {
         app.actions.push(Action::ToggleFriendsPanel);
     }
+    for view in crate::plugins::playbar_buttons(app) {
+        let left = ui.min_rect().left() - ui.spacing().item_spacing.x - crate::plugins::BUTTON_EDGE;
+        if left - transport_right >= TRANSPORT_GAP {
+            crate::plugins::button(ui, app, &view);
+        }
+    }
 }
 
 #[cfg(test)]
