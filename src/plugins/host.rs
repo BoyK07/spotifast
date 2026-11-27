@@ -103,6 +103,8 @@ pub struct PluginHost {
     /// Activity was open: the app closes those before the panel shows.
     close_others: bool,
     last_tick: Option<Instant>,
+    /// Which slots a plugin drew in place of the app's, as [`Slot::bit`]s.
+    replaced_slots: std::cell::Cell<u8>,
     /// Plugin code the person's last frame asked to run.
     queued: Vec<crate::plugins::Call>,
     requests: Vec<Request>,

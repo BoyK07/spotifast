@@ -890,49 +890,51 @@ fn draw_callbacks_get_a_smaller_budget_than_event_handlers() {
 }
 
 #[test]
-fn a_plugin_cannot_draw_unbounded_different_images() {
+fn a_plugin_starts_only_a_few_new_images_per_frame_and_the_rest_wait_for_later_frames() {
     let mut images = Images::default();
-    for index in 0..32 {
-        let url = format!("https://i.scdn.co/{index}");
-        assert_eq!(images.admit(1, &url), Ok(()));
+    let admitted = |images: &mut Images, frame: u64| -> Vec<usize> {
+        (0..40)
+            .filter(|index| images.admit(frame, &format!("https://i.scdn.co/{index}")))
+            .collect()
+    };
+    assert_eq!(admitted(&mut images, 1), vec![0, 1, 2, 3]);
+    assert_eq!(admitted(&mut images, 2), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    for frame in 3..12 {
+        admitted(&mut images, frame);
     }
+    let all = admitted(&mut images, 12);
     assert_eq!(
-        images.admit(1, "https://i.scdn.co/3"),
-        Ok(()),
-        "again is free"
-    );
-    assert!(images.admit(1, "https://i.scdn.co/new").is_err());
-    assert!(
-        images.admit(2, "https://i.scdn.co/new").is_ok(),
-        "a new frame"
-    );
-    let mut total = 33;
-    for frame in 3..40 {
-        for index in 0..32 {
-            let url = format!("https://i.scdn.co/f{frame}-{index}");
-            if images.admit(frame, &url).is_ok() {
-                total += 1;
-            }
-        }
-    }
-    assert!(total <= 256, "the plugin drew {total} different images");
-    assert!(images.admit(100, "https://i.scdn.co/another").is_err());
-    assert!(
-        images.admit(100, "https://i.scdn.co/3").is_ok(),
-        "known stays"
+        all.len(),
+        32,
+        "never more than 32 different images per frame"
     );
 }
 
 #[test]
-fn drawing_more_than_32_different_images_in_a_frame_fails_the_plugin() {
+fn images_a_plugin_draws_over_time_are_remembered_in_a_rolling_window_never_refused() {
+    let mut images = Images::default();
+    for track in 0..1000_u64 {
+        let url = format!("https://i.scdn.co/track-{track}");
+        assert!(
+            images.admit(track + 1, &url),
+            "a new cover per frame is fine"
+        );
+    }
+    let (old, recent) = ("https://i.scdn.co/track-0", "https://i.scdn.co/track-999");
+    assert!(images.admit(2000, old), "an old image is just new again");
+    assert!(images.admit(2001, recent));
+}
+
+#[test]
+fn drawing_more_than_32_different_images_in_a_frame_skips_the_rest_without_failing_the_plugin() {
     let lua = r##"spotifast.overlay(function(ui, painter)
         for i = 1, 40 do painter:image("https://i.scdn.co/image/" .. i, 0, 0, 4, 4) end
+        spotifast.toast("drew")
     end)"##;
     let (mut app, ctx) = app_with(&[("gallery", lua)]);
-    frames(&mut app, &ctx, 2);
-    assert!(
-        failure(&app, "gallery").is_some_and(|error| error.contains("too many different images"))
-    );
+    frames(&mut app, &ctx, 3);
+    assert_eq!(failure(&app, "gallery"), None);
+    assert!(toasted(&app, "drew"));
 }
 
 fn shows(tree: &egui::accesskit::TreeUpdate, text: &str) -> bool {

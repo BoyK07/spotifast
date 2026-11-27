@@ -113,7 +113,11 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
             });
         });
         ui.add_space(8.0);
+        let region = ui.available_rect_before_wrap();
+        let slot =
+            crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Lyrics, region, "panel");
         contents(app, ui);
+        crate::plugins::slot_end(ui, slot);
     });
     let current_width = response.response.rect.width();
     if (app.settings.lyrics_width - current_width).abs() > 1.0
@@ -125,6 +129,9 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn contents(app: &mut App, ui: &mut egui::Ui) {
+    if crate::plugins::slot_replaced(app, crate::plugins::Slot::Lyrics) {
+        return;
+    }
     let palette = app.palette;
     let Some(now) = app.now_playing() else {
         widgets::empty_state(
@@ -319,7 +326,10 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
         .frame(Frame::new().fill(theme::Palette::dark().window))
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            let slot =
+                crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Lyrics, rect, "backdrop");
             background(app, ui, rect);
+            crate::plugins::slot_end(ui, slot);
             // The empty space is the backdrop's switch, as the player bar's
             // is its visualizer's. Everything drawn after this takes its own
             // clicks, and a drag is no click.
@@ -345,7 +355,16 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             content.add_space(20.0);
             track_heading(app, &mut content);
             content.add_space(16.0);
+            let region = content.max_rect();
+            let slot = crate::plugins::slot_begin(
+                app,
+                &mut content,
+                crate::plugins::Slot::Lyrics,
+                region,
+                "fullscreen",
+            );
             fullscreen_contents(app, &mut content);
+            crate::plugins::slot_end(&mut content, slot);
         });
 }
 
@@ -417,7 +436,16 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
                 pos2(lyrics_x + lyrics_width, below.bottom()),
             );
             let mut content = ui.new_child(UiBuilder::new().max_rect(lyrics));
+            let region = content.max_rect();
+            let slot = crate::plugins::slot_begin(
+                app,
+                &mut content,
+                crate::plugins::Slot::Lyrics,
+                region,
+                "fullscreen",
+            );
             fullscreen_contents(app, &mut content);
+            crate::plugins::slot_end(&mut content, slot);
         } else {
             // The cover and the lyrics are one group, centred in the window.
             let side = (below.width() * 0.38)
@@ -435,7 +463,16 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
                 pos2(column.right() + gap + lyrics_width, below.bottom()),
             );
             let mut content = ui.new_child(UiBuilder::new().max_rect(lyrics));
+            let region = content.max_rect();
+            let slot = crate::plugins::slot_begin(
+                app,
+                &mut content,
+                crate::plugins::Slot::Lyrics,
+                region,
+                "fullscreen",
+            );
             fullscreen_contents(app, &mut content);
+            crate::plugins::slot_end(&mut content, slot);
         }
     } else {
         let span = Rect::from_min_max(
@@ -517,6 +554,8 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
     let side = column.width();
     let cover = Rect::from_min_size(column.min, vec2(side, side));
     let radius = 10.0;
+    let slot =
+        crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Cover, cover, "fullscreen");
     ui.painter().add(
         egui::epaint::Shadow {
             offset: [0, 18],
@@ -535,6 +574,7 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
         cover,
         radius,
     );
+    crate::plugins::slot_end(ui, slot);
     let art = now.art_url.is_some() || now.art_small.is_some();
     cover_opens_immersive(app, ui, cover, art);
     let words = Rect::from_min_max(pos2(column.left(), cover.bottom() + 18.0), column.max);
@@ -765,6 +805,8 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let size = 52.0;
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            let slot =
+                crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Cover, rect, "heading");
             widgets::playing_cover(
                 ui,
                 &theme::Palette::dark(),
@@ -774,6 +816,7 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
                 rect,
                 4.0,
             );
+            crate::plugins::slot_end(ui, slot);
             let art = now.art_url.is_some() || now.art_small.is_some();
             cover_opens_immersive(app, ui, rect, art);
             ui.vertical(|ui| {
@@ -799,6 +842,9 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
+    if crate::plugins::slot_replaced(app, crate::plugins::Slot::Lyrics) {
+        return;
+    }
     let palette = theme::Palette::dark();
     let Some(now) = app.now_playing() else {
         widgets::empty_state(

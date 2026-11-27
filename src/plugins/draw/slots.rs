@@ -31,6 +31,15 @@ impl Slot {
         }
     }
 
+    pub fn bit(self) -> u8 {
+        match self {
+            Self::Cover => 1,
+            Self::NowPlaying => 2,
+            Self::Lyrics => 4,
+            Self::Playbar => 8,
+        }
+    }
+
     fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|slot| slot.name() == name)
     }

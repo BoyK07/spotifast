@@ -663,6 +663,7 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let album_id = now.album_id.clone();
     let show_id = now.show_id.clone();
     let palette = app.palette;
+    let slot = crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Cover, rect, "sidebar");
     ui.painter().add(
         egui::epaint::Shadow {
             offset: [0, 0],
@@ -681,6 +682,7 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
         rect,
         8.0,
     );
+    crate::plugins::slot_end(ui, slot);
     let art = ui.interact(rect, egui::Id::new("sidebar-art"), Sense::click());
     let chevron_rect = Rect::from_center_size(
         pos2(rect.right() - 16.0, rect.top() + 16.0),

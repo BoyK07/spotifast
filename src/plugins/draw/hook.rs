@@ -1,10 +1,12 @@
 //! Where plugins wrap or replace the built-in slots. The interface calls
-//! [`slot`] (or [`slot_begin`] and [`slot_end`] around code that cannot move
-//! into a closure) at each slot's anchor; nothing else of the slot API
-//! touches egui.
+//! [`slot_begin`] before the code that draws a slot and [`slot_end`] after
+//! it; the code between them stays as upstream wrote it. A slot drawn by a
+//! function with its own interactions also asks [`slot_replaced`] first
+//! thing, so a replaced slot's built-in widgets do not linger invisibly.
 
 use egui::emath::TSTransform;
-use egui::{LayerId, Rect, Shape, Ui, UiBuilder, epaint::ClippedShape, layers::ShapeIdx};
+use egui::epaint::{ClippedShape, shape_transform};
+use egui::{LayerId, Rect, Shape, Ui, UiBuilder, layers::ShapeIdx};
 
 use super::surfaces::schedule_repaint;
 use super::{Placement, Slot, Target};
@@ -13,86 +15,99 @@ use crate::app::App;
 /// What [`slot_begin`] did, to be handed to [`slot_end`].
 pub struct SlotOpen {
     replaced: bool,
-    wrapped: Option<Wrapped>,
-}
-
-struct Wrapped {
-    layer: LayerId,
-    start: ShapeIdx,
+    /// Where the built-in drawing starts, when there is something to do
+    /// to it afterwards.
+    start: Option<(LayerId, ShapeIdx)>,
     region: Rect,
     placement: Placement,
-    opacity_before: f32,
 }
 
 impl SlotOpen {
-    const UNTOUCHED: Self = Self {
-        replaced: false,
-        wrapped: None,
-    };
+    fn untouched(region: Rect) -> Self {
+        Self {
+            replaced: false,
+            start: None,
+            region,
+            placement: Placement::IDENTITY,
+        }
+    }
 
-    /// Whether a plugin drew the slot, so the built-in drawing must be
-    /// skipped.
+    /// Whether a plugin drew the slot. Code that draws the slot and has
+    /// nothing after it can stop here.
     pub fn replaced(&self) -> bool {
         self.replaced
     }
 }
 
-/// Draws `builtin` as the slot `slot` occupying `region`, unless a plugin
-/// replaces it; plugins wrapping the slot move, scale and fade what
-/// `builtin` draws. `part` names which part of the slot this is.
-pub fn slot(
-    app: &mut App,
-    ui: &mut Ui,
-    slot: Slot,
-    region: Rect,
-    part: &str,
-    builtin: impl FnOnce(&mut App, &mut Ui),
-) {
-    let open = slot_begin(app, ui, slot, region, part);
-    if !open.replaced() {
-        builtin(app, ui);
-    }
-    slot_end(ui, open);
+/// Whether the plugin replacing `slot` drew it in the last [`slot_begin`]
+/// for it.
+pub fn slot_replaced(app: &App, slot: Slot) -> bool {
+    app.plugins.slot_was_replaced(slot)
 }
 
-/// Runs the plugins of `slot`: the plugin replacing it draws now, the ones
-/// wrapping it are asked how to place what the built-in code draws next.
+/// Runs the plugins of `slot` for the region `region`: the plugin replacing
+/// it draws now, the ones wrapping it are asked how to place what the
+/// built-in code draws next. `part` names which part of the slot this is.
 pub fn slot_begin(app: &mut App, ui: &mut Ui, slot: Slot, region: Rect, part: &str) -> SlotOpen {
     if !app.plugins.slot_active(slot) {
-        return SlotOpen::UNTOUCHED;
+        app.plugins.note_slot_replaced(slot, false);
+        return SlotOpen::untouched(region);
     }
     let ctx = ui.ctx().clone();
-    let open = if replace(app, ui, slot, region, part) {
-        SlotOpen {
-            replaced: true,
-            wrapped: None,
-        }
+    let layer = ui.layer_id();
+    let mut open = SlotOpen::untouched(region);
+    if replace(app, ui, slot, region, part) {
+        open.replaced = true;
+        open.start = Some((layer, next_idx(&ctx, layer)));
     } else {
         let placement = app.plugins.place_slot(slot, part, &ctx, region);
-        SlotOpen {
-            replaced: false,
-            wrapped: wrap(ui, region, placement),
+        if !placement.is_identity() {
+            open.placement = placement;
+            open.start = Some((layer, next_idx(&ctx, layer)));
         }
-    };
+    }
+    app.plugins.note_slot_replaced(slot, open.replaced);
     schedule_repaint(&ctx, &app.plugins);
     open
 }
 
-/// Applies the placement the wrapping plugins asked for to everything drawn
-/// since [`slot_begin`]. Only the pixels move: click areas stay where the
-/// app put them.
+/// Finishes a slot: what the built-in code drew since [`slot_begin`] is
+/// blanked when a plugin replaced the slot, and otherwise moved, scaled and
+/// faded as the wrapping plugins asked. Only the pixels move: click areas
+/// stay where the app put them.
 pub fn slot_end(ui: &mut Ui, open: SlotOpen) {
-    let Some(wrapped) = open.wrapped else {
+    let Some((layer, start)) = open.start else {
         return;
     };
-    ui.set_opacity(wrapped.opacity_before);
-    let Placement { offset, scale, .. } = wrapped.placement;
-    let centre = wrapped.region.center().to_vec2();
-    let transform = TSTransform::new(centre - centre * scale + offset, scale);
+    let placement = open.placement;
+    let centre = open.region.center().to_vec2();
+    let transform = TSTransform::new(
+        centre - centre * placement.scale + placement.offset,
+        placement.scale,
+    );
+    let replaced = open.replaced;
+    let opacity = placement.opacity;
     ui.ctx().graphics_mut(|graphics| {
-        let list = graphics.entry(wrapped.layer);
+        let list = graphics.entry(layer);
         let end = list.next_idx();
-        list.transform_range(wrapped.start, end, transform);
+        if replaced {
+            for index in start.0..end.0 {
+                list.mutate_shape(ShapeIdx(index), |ClippedShape { shape, .. }| {
+                    *shape = Shape::Noop;
+                });
+            }
+            return;
+        }
+        for index in start.0..end.0 {
+            list.mutate_shape(ShapeIdx(index), |ClippedShape { shape, .. }| {
+                shape_transform::adjust_colors(shape, move |color| {
+                    if *color != egui::Color32::PLACEHOLDER {
+                        *color = color.gamma_multiply(opacity);
+                    }
+                });
+            });
+        }
+        list.transform_range(start, end, transform);
     });
 }
 
@@ -122,22 +137,6 @@ fn replace(app: &mut App, ui: &mut Ui, slot: Slot, region: Rect, part: &str) -> 
     drawn
 }
 
-fn wrap(ui: &mut Ui, region: Rect, placement: Placement) -> Option<Wrapped> {
-    if placement.is_identity() {
-        return None;
-    }
-    let layer = ui.layer_id();
-    let wrapped = Wrapped {
-        layer,
-        start: next_idx(ui.ctx(), layer),
-        region,
-        placement,
-        opacity_before: ui.opacity(),
-    };
-    ui.multiply_opacity(placement.opacity);
-    Some(wrapped)
-}
-
 fn next_idx(ctx: &egui::Context, layer: LayerId) -> ShapeIdx {
     ctx.graphics_mut(|graphics| graphics.entry(layer).next_idx())
 }
@@ -158,8 +157,11 @@ fn discard_from(ctx: &egui::Context, layer: LayerId, start: ShapeIdx) {
 /// Begins a wrap without an app, for tests of the placement itself.
 #[cfg(test)]
 pub(super) fn wrapped_for_test(ui: &mut Ui, region: Rect, placement: Placement) -> SlotOpen {
+    let layer = ui.layer_id();
     SlotOpen {
         replaced: false,
-        wrapped: wrap(ui, region, placement),
+        start: Some((layer, next_idx(ui.ctx(), layer))),
+        region,
+        placement,
     }
 }

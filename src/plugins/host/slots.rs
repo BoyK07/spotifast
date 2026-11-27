@@ -197,6 +197,18 @@ impl PluginHost {
         })
     }
 
+    /// Records whether the last drawing of `slot` was replaced by a plugin.
+    pub(in crate::plugins) fn note_slot_replaced(&self, slot: Slot, replaced: bool) {
+        let bit = slot.bit();
+        let now = self.replaced_slots.get();
+        self.replaced_slots
+            .set(if replaced { now | bit } else { now & !bit });
+    }
+
+    pub(in crate::plugins) fn slot_was_replaced(&self, slot: Slot) -> bool {
+        self.replaced_slots.get() & slot.bit() != 0
+    }
+
     /// Whether a plugin is animating or asked for a frame since the last
     /// call. The caller then schedules the repaint.
     pub fn take_repaint(&self) -> bool {

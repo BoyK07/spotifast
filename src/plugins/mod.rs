@@ -33,7 +33,9 @@ mod net_tests;
 mod tests;
 
 pub use catalog::{CatalogEntry, Status as CatalogStatus};
-pub use draw::{Slot, SlotOpen, mini_windows, overlay, page, panel, slot, slot_begin, slot_end};
+pub use draw::{
+    Slot, SlotOpen, mini_windows, overlay, page, panel, slot_begin, slot_end, slot_replaced,
+};
 pub use events::{Event, Snapshot};
 pub use extend::{
     Answer, BUTTON_EDGE, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView, Place,

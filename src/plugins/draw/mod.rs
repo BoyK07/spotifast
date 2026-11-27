@@ -26,7 +26,7 @@ use mlua::{Function, Lua, Table};
 
 use super::player::Link;
 
-pub use hook::{SlotOpen, slot, slot_begin, slot_end};
+pub use hook::{SlotOpen, slot_begin, slot_end, slot_replaced};
 pub use slots::Slot;
 pub use surfaces::{mini_windows, overlay, page, panel};
 pub use windows::NavState;
