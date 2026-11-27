@@ -144,8 +144,9 @@ impl State {
         true
     }
 
-    /// Whether the plugin's mini-player window was left open.
-    pub fn mini_open(&self, id: &str) -> bool {
+    /// Whether the plugin's mini-player window was left open; `None` while
+    /// the owner or the plugin never chose.
+    pub fn mini_open(&self, id: &str) -> Option<bool> {
         self.root
             .get("plugins")
             .and_then(Value::as_object)
@@ -153,12 +154,11 @@ impl State {
             .and_then(Value::as_object)
             .and_then(|entry| entry.get("mini_open"))
             .and_then(Value::as_bool)
-            .unwrap_or(false)
     }
 
     /// Returns whether the stored choice changed.
     pub fn set_mini_open(&mut self, id: &str, open: bool) -> bool {
-        let changed = self.mini_open(id) != open;
+        let changed = self.mini_open(id) != Some(open);
         if changed {
             with_object(&mut self.root, "plugins", |plugins| {
                 with_object(plugins, id, |entry| {

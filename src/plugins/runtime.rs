@@ -99,6 +99,13 @@ fn budget_error() -> mlua::Error {
     mlua::Error::runtime("instruction budget exceeded")
 }
 
+/// Turns a panic inside a plugin call into an error, so one plugin's bug
+/// disables that plugin instead of the app. Needs `panic = "unwind"`.
+pub(super) fn contain_panics<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .unwrap_or_else(|_| Err("internal error while running the plugin".to_owned()))
+}
+
 pub struct Runtime {
     lua: Lua,
     handlers: Table,
@@ -153,7 +160,7 @@ impl Runtime {
             ext,
             net,
         };
-        runtime.run_file(&entry)?;
+        contain_panics(|| runtime.run_file(&entry))?;
         Ok(runtime)
     }
 
@@ -181,7 +188,7 @@ impl Runtime {
     /// Calls every handler registered for the event, each under a fresh
     /// budget. The first failure stops the delivery and is returned.
     pub fn emit(&self, event: &Event) -> Result<(), String> {
-        self.emit_inner(event).map_err(|error| error.to_string())
+        contain_panics(|| self.emit_inner(event).map_err(|error| error.to_string()))
     }
 
     fn emit_inner(&self, event: &Event) -> mlua::Result<()> {
@@ -229,7 +236,7 @@ impl Runtime {
         let Some(function) = self.draw.function(surface) else {
             return Ok(());
         };
-        self.draw_with(&function, target, None).map(|_| ())
+        contain_panics(|| self.draw_with(&function, target, None)).map(|_| ())
     }
 
     pub fn has_slot(&self, slot: Slot, mode: Mode) -> bool {
@@ -243,7 +250,7 @@ impl Runtime {
         let Some(function) = self.draw.slot_function(slot, Mode::Replace) else {
             return Ok(false);
         };
-        self.draw_with(&function, target, Some(part))
+        contain_panics(|| self.draw_with(&function, target, Some(part)))
     }
 
     fn draw_with(
@@ -270,8 +277,10 @@ impl Runtime {
         };
         self.draw.begin_frame(ctx);
         self.guard.arm_draw();
-        self.place_with(&function, part, ctx, region)
-            .map_err(|error| error.to_string())
+        contain_panics(|| {
+            self.place_with(&function, part, ctx, region)
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn place_with(
@@ -308,7 +317,7 @@ impl Runtime {
         args: A,
     ) -> Result<(), String> {
         self.arm_event();
-        function.call::<()>(args).map_err(|error| error.to_string())
+        contain_panics(|| function.call::<()>(args).map_err(|error| error.to_string()))
     }
 
     /// HTTP requests the plugin queued since the last call.
@@ -319,9 +328,11 @@ impl Runtime {
     /// Hands a finished HTTP request to its callback, under a fresh budget.
     pub fn deliver_http(&self, id: i64, outcome: &Outcome) -> Result<(), String> {
         self.arm_event();
-        self.net
-            .deliver(&self.lua, id, outcome)
-            .map_err(|error| error.to_string())
+        contain_panics(|| {
+            self.net
+                .deliver(&self.lua, id, outcome)
+                .map_err(|error| error.to_string())
+        })
     }
 
     pub fn take_toasts(&self) -> Vec<String> {

@@ -142,7 +142,10 @@ player. It is as wide as the player (275 skin pixels) and `height` skin
 pixels tall (clamped to 24 to 480). The area is filled with the panel colour
 before your callback draws.
 
-- It is drawn for Winamp-style skins only, not for WMP skins.
+- It is drawn only while the player is in its Winamp-style mini player mode (Ctrl+M,
+  or **Switch to it** in Settings) with a classic Winamp skin, not in the main
+  window and not with WMP skins.
+- Until the plugin or its code chooses otherwise, a registered window is open.
 - There is no sidebar or menu entry for it: a plugin toggles its mini window
   only from its own code (a page, panel, shortcut or button).
 - Open or closed is remembered across restarts.

@@ -872,9 +872,10 @@ impl PluginHost {
         if !seen.insert(manifest.id.clone()) {
             return broken(Some(manifest), "duplicate plugin id".to_owned(), local);
         }
-        self.link
-            .nav()
-            .seed_mini(&manifest.id, self.state.mini_open(&manifest.id));
+        self.link.nav().seed_mini(
+            &manifest.id,
+            self.state.mini_open(&manifest.id).unwrap_or(true),
+        );
         local.values = Rc::new(std::cell::RefCell::new(self.current_values(&manifest)));
         if !enabled {
             return plugin(Some(manifest), Status::Disabled, local);

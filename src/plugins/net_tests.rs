@@ -781,3 +781,51 @@ fn disabling_the_last_plugin_mid_request_still_drains_the_request() {
     host.tick(Observation::default());
     assert!(!host.net_busy());
 }
+
+/// A runtime owned by another thread, as the backend's is; the calling
+/// thread has no tokio context.
+fn backend_like_runtime() -> (tokio::runtime::Handle, std::sync::mpsc::Sender<()>) {
+    let (handle_tx, handle_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        handle_tx.send(runtime.handle().clone()).expect("handle");
+        let _ = stop_rx.recv();
+    });
+    (handle_rx.recv().expect("handle"), stop_tx)
+}
+
+#[test]
+fn requests_work_from_a_thread_without_a_tokio_context_on_a_backend_owned_runtime() {
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    let (handle, _stop) = backend_like_runtime();
+    let server = Fixture::start(|_| ok("hello"));
+    let root = temp_root();
+    let mut host = host_granted(
+        &root,
+        "plain-thread",
+        &["127.0.0.1"],
+        &get_and_toast(&server.url("/")),
+    );
+    host.set_runtime(&handle);
+    assert_eq!(next_toast(&mut host), "true|200|nil|hello");
+}
+
+#[test]
+fn unapproved_request_on_a_backend_owned_runtime_gets_an_error_result_not_a_panic() {
+    let (handle, _stop) = backend_like_runtime();
+    let root = temp_root();
+    let mut host = host_with(
+        &root,
+        "unapproved",
+        &["127.0.0.1"],
+        &get_and_toast("https://127.0.0.1/"),
+    );
+    host.set_runtime(&handle);
+    let result = next_toast(&mut host);
+    assert!(result.starts_with("false|nil|"), "{result}");
+}
