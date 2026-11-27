@@ -1,0 +1,368 @@
+//! Extension points a plugin can add to the app: playbar and top-bar
+//! buttons, context-menu items, keyboard shortcuts and simple modal dialogs.
+//!
+//! A plugin only registers Lua callbacks here. The app's own UI code draws
+//! the buttons and menu items, matches the keys and shows the dialogs, and
+//! calls the callbacks back; what a callback does to the player still goes
+//! through [`super::Control`] and so the app's own actions.
+
+mod keys;
+mod ui;
+
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use mlua::{Function, Lua, Table};
+
+pub use keys::Combo;
+pub use ui::{
+    BUTTON_EDGE, button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons,
+    topbar_buttons,
+};
+
+const MAX_BUTTONS_PER_PLACE: usize = 3;
+const MAX_MENU_ITEMS_PER_TARGET: usize = 4;
+const MAX_SHORTCUTS: usize = 16;
+const MAX_PENDING_DIALOGS: usize = 4;
+const MAX_LABEL_CHARS: usize = 40;
+const MAX_TOOLTIP_CHARS: usize = 80;
+const MAX_DIALOG_CHARS: usize = 400;
+const MAX_INPUT_CHARS: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Playbar,
+    Topbar,
+}
+
+/// Which context menus an item appears in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuTarget {
+    /// Tracks and episodes.
+    Track,
+    /// Albums, artists, playlists and shows.
+    Context,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogKind {
+    Message,
+    Confirm,
+    Input,
+}
+
+/// How the person closed a dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Ok,
+    Yes,
+    No,
+    Text(String),
+    Cancel,
+}
+
+/// Something the person did that runs plugin code. The views only queue
+/// these; the host runs them after the frame is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    Button {
+        plugin: String,
+        index: usize,
+    },
+    Menu {
+        plugin: String,
+        index: usize,
+        uri: String,
+    },
+    Shortcut {
+        plugin: String,
+        index: usize,
+    },
+    Answer {
+        plugin: String,
+        answer: Answer,
+    },
+    TurnOff {
+        plugin: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ButtonView {
+    pub plugin: String,
+    pub plugin_name: String,
+    pub index: usize,
+    pub label: String,
+    pub tooltip: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuView {
+    pub plugin: String,
+    pub plugin_name: String,
+    pub index: usize,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogView {
+    pub plugin: String,
+    pub plugin_name: String,
+    pub kind: DialogKind,
+    pub text: String,
+    pub default: String,
+}
+
+struct Button {
+    place: Place,
+    label: String,
+    tooltip: String,
+    on_click: Function,
+}
+
+struct MenuItem {
+    target: MenuTarget,
+    label: String,
+    on_click: Function,
+}
+
+struct Shortcut {
+    combo: Combo,
+    on_press: Function,
+}
+
+struct Pending {
+    kind: DialogKind,
+    text: String,
+    default: String,
+    done: Option<Function>,
+}
+
+/// The extension points one plugin registered.
+#[derive(Default)]
+pub struct Registry {
+    buttons: RefCell<Vec<Button>>,
+    menu: RefCell<Vec<MenuItem>>,
+    shortcuts: RefCell<Vec<Shortcut>>,
+    dialogs: RefCell<VecDeque<Pending>>,
+}
+
+impl Registry {
+    /// `(index, label, tooltip)` of the buttons for `place`.
+    pub fn buttons(&self, place: Place) -> Vec<(usize, String, String)> {
+        self.buttons
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, button)| button.place == place)
+            .map(|(index, button)| (index, button.label.clone(), button.tooltip.clone()))
+            .collect()
+    }
+
+    pub fn button_callback(&self, index: usize) -> Option<Function> {
+        Some(self.buttons.borrow().get(index)?.on_click.clone())
+    }
+
+    /// `(index, label)` of the menu items for `target`.
+    pub fn menu_items(&self, target: MenuTarget) -> Vec<(usize, String)> {
+        self.menu
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.target == target)
+            .map(|(index, item)| (index, item.label.clone()))
+            .collect()
+    }
+
+    pub fn menu_callback(&self, index: usize) -> Option<Function> {
+        Some(self.menu.borrow().get(index)?.on_click.clone())
+    }
+
+    pub fn has_shortcuts(&self) -> bool {
+        !self.shortcuts.borrow().is_empty()
+    }
+
+    pub fn shortcut(&self, key: egui::Key, command: bool, alt: bool, shift: bool) -> Option<usize> {
+        self.shortcuts
+            .borrow()
+            .iter()
+            .position(|shortcut| shortcut.combo.matches(key, command, alt, shift))
+    }
+
+    pub fn shortcut_callback(&self, index: usize) -> Option<Function> {
+        Some(self.shortcuts.borrow().get(index)?.on_press.clone())
+    }
+
+    pub fn front_dialog(&self) -> Option<(DialogKind, String, String)> {
+        self.dialogs
+            .borrow()
+            .front()
+            .map(|dialog| (dialog.kind, dialog.text.clone(), dialog.default.clone()))
+    }
+
+    /// Removes the dialog at the front of the queue and returns its kind and
+    /// callback.
+    pub fn close_front_dialog(&self) -> Option<(DialogKind, Option<Function>)> {
+        let dialog = self.dialogs.borrow_mut().pop_front()?;
+        Some((dialog.kind, dialog.done))
+    }
+}
+
+/// Removes control characters and cuts `text` to `max` characters. Newlines
+/// become spaces unless `multiline`.
+fn clean(text: &str, max: usize, multiline: bool) -> String {
+    text.chars()
+        .map(|c| if c == '\n' && !multiline { ' ' } else { c })
+        .filter(|c| !c.is_control() || (multiline && *c == '\n'))
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn too_many(what: &str, max: usize) -> mlua::Error {
+    mlua::Error::runtime(format!("too many {what} (at most {max})"))
+}
+
+fn non_empty(text: String, what: &str) -> mlua::Result<String> {
+    if text.is_empty() {
+        return Err(mlua::Error::runtime(format!("{what} must not be empty")));
+    }
+    Ok(text)
+}
+
+/// Adds `spotifast.button`, `spotifast.menu`, `spotifast.shortcut` and
+/// `spotifast.dialog` and returns the registry they fill.
+pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
+    let registry = Rc::new(Registry::default());
+    let api: Table = lua.globals().get("spotifast")?;
+
+    let button = lua.create_table()?;
+    for (name, place) in [("playbar", Place::Playbar), ("topbar", Place::Topbar)] {
+        let store = Rc::clone(&registry);
+        button.set(
+            name,
+            lua.create_function(
+                move |_, (label, tooltip, on_click): (String, Option<String>, Function)| {
+                    let mut buttons = store.buttons.borrow_mut();
+                    if buttons.iter().filter(|b| b.place == place).count() >= MAX_BUTTONS_PER_PLACE
+                    {
+                        return Err(too_many("buttons", MAX_BUTTONS_PER_PLACE));
+                    }
+                    let label = non_empty(clean(&label, MAX_LABEL_CHARS, false), "button label")?;
+                    let tooltip = clean(&tooltip.unwrap_or_default(), MAX_TOOLTIP_CHARS, false);
+                    buttons.push(Button {
+                        place,
+                        label,
+                        tooltip,
+                        on_click,
+                    });
+                    Ok(())
+                },
+            )?,
+        )?;
+    }
+    api.set("button", button)?;
+
+    let menu = lua.create_table()?;
+    for (name, target) in [
+        ("track", MenuTarget::Track),
+        ("context", MenuTarget::Context),
+    ] {
+        let store = Rc::clone(&registry);
+        menu.set(
+            name,
+            lua.create_function(move |_, (label, on_click): (String, Function)| {
+                let mut items = store.menu.borrow_mut();
+                if items.iter().filter(|i| i.target == target).count() >= MAX_MENU_ITEMS_PER_TARGET
+                {
+                    return Err(too_many("menu items", MAX_MENU_ITEMS_PER_TARGET));
+                }
+                let label = non_empty(clean(&label, MAX_LABEL_CHARS, false), "menu label")?;
+                items.push(MenuItem {
+                    target,
+                    label,
+                    on_click,
+                });
+                Ok(())
+            })?,
+        )?;
+    }
+    api.set("menu", menu)?;
+
+    let store = Rc::clone(&registry);
+    let id = plugin_id.to_owned();
+    api.set(
+        "shortcut",
+        lua.create_function(move |_, (combo, on_press): (String, Function)| {
+            let combo = Combo::parse(&combo).map_err(mlua::Error::runtime)?;
+            if let Some(builtin) = combo.builtin_conflict() {
+                log::warn!(
+                    "[plugin {id}] shortcut {combo} ignored: {builtin} is the app's own shortcut"
+                );
+                return Ok(false);
+            }
+            let mut shortcuts = store.shortcuts.borrow_mut();
+            if shortcuts.iter().any(|shortcut| shortcut.combo == combo) {
+                return Ok(false);
+            }
+            if shortcuts.len() >= MAX_SHORTCUTS {
+                return Err(too_many("shortcuts", MAX_SHORTCUTS));
+            }
+            shortcuts.push(Shortcut { combo, on_press });
+            Ok(true)
+        })?,
+    )?;
+
+    let dialog = lua.create_table()?;
+    let store = Rc::clone(&registry);
+    dialog.set(
+        "message",
+        lua.create_function(move |_, (text, done): (String, Option<Function>)| {
+            queue_dialog(&store, DialogKind::Message, &text, "", done)
+        })?,
+    )?;
+    let store = Rc::clone(&registry);
+    dialog.set(
+        "confirm",
+        lua.create_function(move |_, (text, done): (String, Option<Function>)| {
+            queue_dialog(&store, DialogKind::Confirm, &text, "", done)
+        })?,
+    )?;
+    let store = Rc::clone(&registry);
+    dialog.set(
+        "input",
+        lua.create_function(
+            move |_, (text, done, default): (String, Option<Function>, Option<String>)| {
+                let default = default.unwrap_or_default();
+                queue_dialog(&store, DialogKind::Input, &text, &default, done)
+            },
+        )?,
+    )?;
+    api.set("dialog", dialog)?;
+    Ok(registry)
+}
+
+fn queue_dialog(
+    registry: &Registry,
+    kind: DialogKind,
+    text: &str,
+    default: &str,
+    done: Option<Function>,
+) -> mlua::Result<()> {
+    let mut dialogs = registry.dialogs.borrow_mut();
+    if dialogs.len() >= MAX_PENDING_DIALOGS {
+        return Err(too_many("open dialogs", MAX_PENDING_DIALOGS));
+    }
+    dialogs.push_back(Pending {
+        kind,
+        text: clean(text, MAX_DIALOG_CHARS, true),
+        default: clean(default, MAX_INPUT_CHARS, false),
+        done,
+    });
+    Ok(())
+}

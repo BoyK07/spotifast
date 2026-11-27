@@ -1458,8 +1458,9 @@ fn item_menu_at(
         Some(Icon::ExternalLink),
         &gettext(locale, "Open in Spotify"),
     ) {
-        app.actions.push(Action::OpenInSpotify(uri));
+        app.actions.push(Action::OpenInSpotify(uri.clone()));
     }
+    crate::plugins::context_menu(ui, app, crate::plugins::MenuTarget::Track, &uri);
 }
 
 /// Menu for a context (playlist, album, artist, show).
@@ -1572,6 +1573,7 @@ pub fn context_menu_items(
     ) {
         app.actions.push(Action::OpenInSpotify(uri.to_string()));
     }
+    crate::plugins::context_menu(ui, app, crate::plugins::MenuTarget::Context, uri);
 }
 
 /// Whether a row can start playback through Spotify. Unknown availability

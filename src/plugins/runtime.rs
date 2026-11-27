@@ -15,6 +15,7 @@ use mlua::{
 use super::api::{self, Toasts};
 use super::draw::{self, Surface, Target};
 use super::events::Event;
+use super::extend;
 use super::local::Local;
 use super::net::{self, Calls, Outcome, Request};
 use super::player::Link;
@@ -93,6 +94,7 @@ pub struct Runtime {
     toasts: Toasts,
     overrides: Overrides,
     draw: Rc<draw::Registry>,
+    ext: Rc<extend::Registry>,
     net: Calls,
 }
 
@@ -116,18 +118,19 @@ impl Runtime {
         let guard = Rc::new(Guard::new());
         let overrides = Overrides::default();
 
-        let setup = || -> mlua::Result<(Table, Rc<draw::Registry>, Calls)> {
+        let setup = || -> mlua::Result<(Table, Rc<draw::Registry>, Rc<extend::Registry>, Calls)> {
             restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
             lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
             let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides, own)?;
             let draw = draw::install(&lua, plugin_id, link)?;
+            let ext = extend::install(&lua, plugin_id)?;
             let calls = net::install(&lua)?;
             install_require(&lua, root.clone())?;
-            Ok((handlers, draw, calls))
+            Ok((handlers, draw, ext, calls))
         };
-        let (handlers, draw, net) = setup().map_err(|error| error.to_string())?;
+        let (handlers, draw, ext, net) = setup().map_err(|error| error.to_string())?;
         let runtime = Self {
             lua,
             handlers,
@@ -135,6 +138,7 @@ impl Runtime {
             toasts,
             overrides,
             draw,
+            ext,
             net,
         };
         runtime.run_file(&entry)?;
@@ -208,6 +212,20 @@ impl Runtime {
         };
         self.guard.arm();
         draw::call(&self.lua, &function, target).map_err(|error| error.to_string())
+    }
+
+    pub fn extensions(&self) -> &extend::Registry {
+        &self.ext
+    }
+
+    /// Calls a callback the plugin registered, under a fresh budget.
+    pub fn invoke<A: mlua::IntoLuaMulti>(
+        &self,
+        function: &Function,
+        args: A,
+    ) -> Result<(), String> {
+        self.guard.arm();
+        function.call::<()>(args).map_err(|error| error.to_string())
     }
 
     /// HTTP requests the plugin queued since the last call.
