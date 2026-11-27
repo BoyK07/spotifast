@@ -62,8 +62,50 @@ impl From<reqwest::Client> for Http {
     }
 }
 
+const SPOTIFY_CDN_DOMAINS: [&str; 2] = ["scdn.co", "spotifycdn.com"];
+
+/// Whether `url` is plain https on a Spotify artwork host: no userinfo, no
+/// port, and a host that is one of those domains or a subdomain of one.
+pub(crate) fn is_spotify_cdn(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    SPOTIFY_CDN_DOMAINS
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// Whether following a redirect to `next` would take a request that started
+/// on a Spotify artwork host somewhere else.
+pub(crate) fn leaves_spotify_cdn(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
+    previous.first().is_some_and(is_spotify_cdn) && !is_spotify_cdn(next)
+}
+
+/// Requests that start on a Spotify artwork host never follow a redirect off
+/// those hosts; everything else keeps reqwest's default limit.
+fn redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else if leaves_spotify_cdn(attempt.previous(), attempt.url()) {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 pub fn build_client(proxy: &ProxyConfig) -> Result<reqwest::Client, String> {
     client_builder(proxy)?
+        .redirect(redirects())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|error| error.without_url().to_string())

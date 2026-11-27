@@ -13,6 +13,7 @@ use mlua::{
 };
 
 use super::api::{self, Toasts};
+use super::draw::{self, Surface, Target};
 use super::events::Event;
 use super::player::Link;
 use super::theme::Overrides;
@@ -89,6 +90,7 @@ pub struct Runtime {
     guard: Rc<Guard>,
     toasts: Toasts,
     overrides: Overrides,
+    draw: Rc<draw::Registry>,
 }
 
 impl Runtime {
@@ -105,22 +107,24 @@ impl Runtime {
         let guard = Rc::new(Guard::new());
         let overrides = Overrides::default();
 
-        let setup = || -> mlua::Result<Table> {
+        let setup = || -> mlua::Result<(Table, Rc<draw::Registry>)> {
             restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
             lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
             let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides)?;
+            let draw = draw::install(&lua, plugin_id, link)?;
             install_require(&lua, root.clone())?;
-            Ok(handlers)
+            Ok((handlers, draw))
         };
-        let handlers = setup().map_err(|error| error.to_string())?;
+        let (handlers, draw) = setup().map_err(|error| error.to_string())?;
         let runtime = Self {
             lua,
             handlers,
             guard,
             toasts,
             overrides,
+            draw,
         };
         runtime.run_file(&entry)?;
         Ok(runtime)
@@ -168,6 +172,23 @@ impl Runtime {
             .iter()
             .map(|(name, color)| (*name, *color))
             .collect()
+    }
+
+    pub fn has(&self, surface: Surface) -> bool {
+        self.draw.has(surface)
+    }
+
+    pub fn panel_title(&self) -> Option<String> {
+        self.draw.panel_title()
+    }
+
+    /// Runs the plugin's draw callback for `surface` under a fresh budget.
+    pub fn draw(&self, surface: Surface, target: Target<'_>) -> Result<(), String> {
+        let Some(function) = self.draw.function(surface) else {
+            return Ok(());
+        };
+        self.guard.arm();
+        draw::call(&self.lua, &function, target).map_err(|error| error.to_string())
     }
 
     pub fn take_toasts(&self) -> Vec<String> {

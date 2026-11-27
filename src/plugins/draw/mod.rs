@@ -1,0 +1,198 @@
+//! The drawing API: an immediate-mode `ui` and `painter` handed to a plugin's
+//! draw callbacks, for the full-window overlay and the plugin panel.
+//!
+//! Both objects are Lua userdata created inside an mlua scope, so they only
+//! exist for the duration of the callback; a plugin that keeps one gets an
+//! error when it uses it later. Images go through the app's own art loader
+//! and cache.
+
+mod canvas;
+mod surfaces;
+mod value;
+
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use mlua::{Function, Lua, Table};
+
+use super::player::Link;
+
+pub use surfaces::{overlay, panel};
+
+pub(super) use canvas::{Target, call};
+
+const MAX_TITLE_CHARS: usize = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Overlay,
+    Panel,
+}
+
+struct PanelSlot {
+    title: String,
+    draw: Function,
+}
+
+/// The draw callbacks one plugin registered.
+#[derive(Default)]
+pub struct Registry {
+    overlay: RefCell<Option<Function>>,
+    panel: RefCell<Option<PanelSlot>>,
+}
+
+impl Registry {
+    pub fn has(&self, surface: Surface) -> bool {
+        match surface {
+            Surface::Overlay => self.overlay.borrow().is_some(),
+            Surface::Panel => self.panel.borrow().is_some(),
+        }
+    }
+
+    pub fn function(&self, surface: Surface) -> Option<Function> {
+        match surface {
+            Surface::Overlay => self.overlay.borrow().clone(),
+            Surface::Panel => self.panel.borrow().as_ref().map(|slot| slot.draw.clone()),
+        }
+    }
+
+    pub fn panel_title(&self) -> Option<String> {
+        self.panel.borrow().as_ref().map(|slot| slot.title.clone())
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    owner: Option<String>,
+    opened: bool,
+    width: f32,
+}
+
+/// The right-hand plugin panel, shared by every plugin: at most one plugin
+/// shows its panel at a time.
+#[derive(Clone, Default)]
+pub struct PanelState(Rc<RefCell<Slot>>);
+
+impl PanelState {
+    pub fn owner(&self) -> Option<String> {
+        self.0.borrow().owner.clone()
+    }
+
+    fn open(&self, plugin: &str) {
+        let mut slot = self.0.borrow_mut();
+        slot.owner = Some(plugin.to_owned());
+        slot.opened = true;
+    }
+
+    pub fn close(&self) {
+        let mut slot = self.0.borrow_mut();
+        slot.owner = None;
+        slot.opened = false;
+    }
+
+    fn is_open_for(&self, plugin: &str) -> bool {
+        self.0.borrow().owner.as_deref() == Some(plugin)
+    }
+
+    /// Whether a plugin opened the panel since the last call.
+    pub fn take_opened(&self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().opened)
+    }
+
+    /// The width the person gave the panel; 0 until they drag it.
+    pub fn width(&self) -> f32 {
+        self.0.borrow().width
+    }
+
+    pub fn set_width(&self, width: f32) {
+        self.0.borrow_mut().width = width;
+    }
+}
+
+/// Adds `spotifast.overlay` and `spotifast.panel` to the `spotifast` table
+/// and returns the registry they fill.
+pub fn install(lua: &Lua, plugin_id: &str, link: &Link) -> mlua::Result<Rc<Registry>> {
+    let registry = Rc::new(Registry::default());
+    let api: Table = lua.globals().get("spotifast")?;
+
+    let store = Rc::clone(&registry);
+    api.set(
+        "overlay",
+        lua.create_function(move |_, draw: Function| {
+            *store.overlay.borrow_mut() = Some(draw);
+            Ok(())
+        })?,
+    )?;
+
+    let panel = lua.create_table()?;
+    let store = Rc::clone(&registry);
+    panel.set(
+        "set",
+        lua.create_function(move |_, (title, draw): (String, Function)| {
+            let title = title.chars().take(MAX_TITLE_CHARS).collect();
+            *store.panel.borrow_mut() = Some(PanelSlot { title, draw });
+            Ok(())
+        })?,
+    )?;
+
+    let opener = Opener {
+        registry: Rc::clone(&registry),
+        state: link.panel().clone(),
+        id: plugin_id.to_owned(),
+    };
+    let open = Rc::new(opener);
+    let call = Rc::clone(&open);
+    panel.set("open", lua.create_function(move |_, ()| call.open())?)?;
+
+    let (state, id) = (link.panel().clone(), plugin_id.to_owned());
+    panel.set(
+        "close",
+        lua.create_function(move |_, ()| {
+            if state.is_open_for(&id) {
+                state.close();
+            }
+            Ok(())
+        })?,
+    )?;
+
+    panel.set(
+        "toggle",
+        lua.create_function(move |_, ()| {
+            if open.state.is_open_for(&open.id) {
+                open.state.close();
+                Ok(())
+            } else {
+                open.open()
+            }
+        })?,
+    )?;
+
+    let (state, id) = (link.panel().clone(), plugin_id.to_owned());
+    panel.set(
+        "is_open",
+        lua.create_function(move |_, ()| Ok(state.is_open_for(&id)))?,
+    )?;
+    api.set("panel", panel)?;
+    Ok(registry)
+}
+
+struct Opener {
+    registry: Rc<Registry>,
+    state: PanelState,
+    id: String,
+}
+
+impl Opener {
+    fn open(&self) -> mlua::Result<()> {
+        if !self.registry.has(Surface::Panel) {
+            return Err(mlua::Error::runtime(
+                "panel: register one first with spotifast.panel.set(title, draw)",
+            ));
+        }
+        self.state.open(&self.id);
+        Ok(())
+    }
+}

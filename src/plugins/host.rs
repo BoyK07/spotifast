@@ -8,6 +8,8 @@ use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
 use super::state::State;
 
+mod slots;
+
 /// Plugins see the player at this pace; the app redraws far more often.
 const MIN_TICK_SPACING: Duration = Duration::from_millis(100);
 const MANIFEST_FILE: &str = "plugin.toml";
@@ -206,13 +208,17 @@ impl PluginHost {
         let failure = events.iter().find_map(|event| runtime.emit(event).err());
         Self::collect_toasts(&plugin.info.id, runtime, notices);
         if let Some(error) = failure {
-            plugin.runtime = None;
-            plugin.info.status = Status::Failed(error.clone());
-            notices.push(Notice::Disabled {
-                plugin: plugin.info.id.clone(),
-                error,
-            });
+            Self::disable(plugin, error, notices);
         }
+    }
+
+    fn disable(plugin: &mut Plugin, error: String, notices: &mut Vec<Notice>) {
+        plugin.runtime = None;
+        plugin.info.status = Status::Failed(error.clone());
+        notices.push(Notice::Disabled {
+            plugin: plugin.info.id.clone(),
+            error,
+        });
     }
 
     fn collect_toasts(id: &str, runtime: &Runtime, notices: &mut Vec<Notice>) {

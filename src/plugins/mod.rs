@@ -6,6 +6,7 @@
 //! hooks at the bottom of this file only.
 
 mod api;
+mod draw;
 mod events;
 mod host;
 mod location;
@@ -19,6 +20,7 @@ mod theme;
 #[cfg(test)]
 mod tests;
 
+pub use draw::{overlay, panel};
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
 pub use location::{plugins_dir, state_file};

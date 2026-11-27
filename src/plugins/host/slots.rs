@@ -1,0 +1,127 @@
+//! The host's side of drawing: which plugins draw, who owns the plugin panel,
+//! and what happens to a plugin whose draw callback fails.
+
+use super::{Plugin, PluginHost, Runtime};
+use crate::plugins::draw::Surface;
+
+impl PluginHost {
+    /// Whether any running plugin registered an overlay.
+    pub fn draws_overlay(&self) -> bool {
+        self.plugins.iter().any(|plugin| {
+            plugin
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.has(Surface::Overlay))
+        })
+    }
+
+    /// The plugin owning the open panel. An owner that no longer runs or no
+    /// longer registers a panel loses it, so a reload never reopens it.
+    fn panel_plugin(&self) -> Option<&Plugin> {
+        let owner = self.link.panel().owner()?;
+        let found = self.plugins.iter().find(|plugin| {
+            plugin.info.id == owner
+                && plugin
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.has(Surface::Panel))
+        });
+        if found.is_none() {
+            self.link.panel().close();
+        }
+        found
+    }
+
+    /// Whether a plugin's panel is open and its plugin still runs.
+    pub fn panel_open(&self) -> bool {
+        self.panel_plugin().is_some()
+    }
+
+    pub fn panel_title(&self) -> Option<String> {
+        self.panel_plugin()?.runtime.as_ref()?.panel_title()
+    }
+
+    pub fn close_panel(&self) {
+        self.link.panel().close();
+    }
+
+    /// The width the person gave the panel, or 0 while they have not.
+    pub fn panel_width(&self) -> f32 {
+        self.link.panel().width()
+    }
+
+    pub fn set_panel_width(&self, width: f32) {
+        self.link.panel().set_width(width);
+    }
+
+    /// Settles who holds the right-hand slot, given whether Queue, Lyrics or
+    /// Activity is open. Returns true when those must close: the plugin
+    /// opened its panel after them. Otherwise an open one of them closes the
+    /// plugin panel.
+    pub fn claim_right_slot(&self, others_open: bool) -> bool {
+        if !self.panel_open() {
+            return false;
+        }
+        if self.link.panel().take_opened() {
+            return others_open;
+        }
+        if others_open {
+            self.link.panel().close();
+        }
+        false
+    }
+
+    /// Calls `draw` for every running plugin with an overlay. A plugin whose
+    /// callback fails is disabled.
+    pub(in crate::plugins) fn draw_overlay(
+        &mut self,
+        mut draw: impl FnMut(&str, &Runtime, Option<&str>) -> Result<(), String>,
+    ) {
+        let now_art = self.current_art();
+        for plugin in &mut self.plugins {
+            let Some(runtime) = &plugin.runtime else {
+                continue;
+            };
+            if !runtime.has(Surface::Overlay) {
+                continue;
+            }
+            if let Err(error) = draw(&plugin.info.id, runtime, now_art.as_deref()) {
+                Self::disable(plugin, error, &mut self.notices);
+            }
+        }
+    }
+
+    /// Calls `draw` for the plugin that owns the open panel.
+    pub(in crate::plugins) fn draw_panel(
+        &mut self,
+        draw: impl FnOnce(&Runtime, Option<&str>) -> Result<(), String>,
+    ) {
+        let Some(owner) = self.link.panel().owner() else {
+            return;
+        };
+        let now_art = self.current_art();
+        let Some(plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|plugin| plugin.info.id == owner)
+        else {
+            return;
+        };
+        let Some(runtime) = &plugin.runtime else {
+            return;
+        };
+        if let Err(error) = draw(runtime, now_art.as_deref()) {
+            Self::disable(plugin, error, &mut self.notices);
+        }
+    }
+
+    /// The cover of what plays now, copied so plugins calling back into the
+    /// player while drawing never meet a held borrow.
+    fn current_art(&self) -> Option<String> {
+        self.link
+            .observed()
+            .now
+            .as_ref()
+            .and_then(|now| now.art_url.clone())
+    }
+}
