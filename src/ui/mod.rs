@@ -385,6 +385,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             Page::Radio(seed) => radio::radio(app, ui, &seed),
                             Page::Queue => queue::page(app, ui),
                             Page::Settings => settings::show(app, ui),
+                            Page::Plugin(id) => crate::plugins::page(app, ui, &id),
                         }
                     });
                 if app.dialog.is_none() && !app.show_devices {

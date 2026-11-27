@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, Table};
 
-use super::draw::PanelState;
+use super::draw::{NavState, PanelState};
 use super::events::Snapshot;
 
 const MAX_PENDING_CONTROLS: usize = 32;
@@ -122,6 +122,7 @@ pub struct Link {
     observed: Rc<RefCell<Observation>>,
     controls: Rc<RefCell<Vec<Control>>>,
     panel: PanelState,
+    nav: NavState,
 }
 
 impl Link {
@@ -135,6 +136,10 @@ impl Link {
 
     pub fn panel(&self) -> &PanelState {
         &self.panel
+    }
+
+    pub fn nav(&self) -> &NavState {
+        &self.nav
     }
 
     pub fn take_controls(&self) -> Vec<Control> {
