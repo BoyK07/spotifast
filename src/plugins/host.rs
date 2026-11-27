@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::events::{Event, EventTracker, replay};
 use super::local::Local;
 use super::manifest::{Manifest, Setting};
+use super::net::{Dispatcher, Done};
+use super::permissions::{self, Approval};
 use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
 use super::state::State;
@@ -50,6 +52,8 @@ pub enum Request {
     Enable(String, bool),
     Reload(String),
     ReloadAll,
+    /// Allow (true) or deny (false) the network access a plugin asks for.
+    Network(String, bool),
     Setting {
         id: String,
         key: String,
@@ -84,6 +88,7 @@ pub struct PluginHost {
     /// Where plugin storage files live; `None` keeps storage in memory.
     storage_dir: Option<PathBuf>,
     storages: HashMap<String, Storage>,
+    pub(super) net: Dispatcher,
 }
 
 impl PluginHost {
@@ -107,6 +112,49 @@ impl PluginHost {
     /// Whether the owner wants `id` running.
     pub fn is_enabled(&self, id: &str) -> bool {
         self.state.enabled(id)
+    }
+
+    /// What the owner decided about the network access `id` asks for.
+    pub fn network_approval(&self, id: &str) -> Approval {
+        permissions::approval(
+            &self.declared_hosts(id),
+            self.state.network_grant(id).as_deref(),
+        )
+    }
+
+    /// The hosts `id` asks to reach.
+    pub fn declared_hosts(&self, id: &str) -> Vec<String> {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.info.id == id)
+            .and_then(|plugin| plugin.info.manifest.as_ref())
+            .map(|manifest| manifest.permissions.network.clone())
+            .unwrap_or_default()
+    }
+
+    /// Records the owner's decision. Revoking restarts the plugin, which
+    /// drops its pending requests.
+    pub fn set_network_approval(&mut self, id: &str, granted: bool) {
+        let hosts = if granted {
+            self.declared_hosts(id)
+        } else {
+            Vec::new()
+        };
+        let changed = self.state.set_network_grant(id, &hosts);
+        self.state_unsaved |= changed;
+        if changed && !granted {
+            self.reload(id);
+        }
+    }
+
+    /// Plugin requests follow the app's proxy settings.
+    pub fn set_proxy(&mut self, proxy: &crate::settings::ProxyConfig) {
+        self.net.set_proxy(proxy);
+    }
+
+    /// Whether plugin requests are still running.
+    pub fn net_busy(&self) -> bool {
+        self.net.busy()
     }
 
     /// Switches a plugin on or off and applies it at once. Switching a
@@ -146,6 +194,7 @@ impl PluginHost {
             Request::Enable(id, enabled) => self.set_enabled(&id, enabled),
             Request::Reload(id) => self.reload(&id),
             Request::ReloadAll => self.reload_all(),
+            Request::Network(id, granted) => self.set_network_approval(&id, granted),
             Request::Setting { id, key, value } => self.set_setting(&id, &key, &value),
             Request::OpenFolder => {}
         }
@@ -298,7 +347,9 @@ impl PluginHost {
     /// loading that still wait for delivery. Lets the app skip building
     /// observations nobody reads.
     pub fn needs_tick(&self) -> bool {
-        !self.notices.is_empty() || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
+        !self.notices.is_empty()
+            || self.net.busy()
+            || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
     }
 
     /// Whether the app should build an observation now: pending notices or events for a plugin are
@@ -350,13 +401,79 @@ impl PluginHost {
 
     pub(super) fn tick_at(&mut self, observation: Observation, at: Instant) -> Vec<Notice> {
         self.last_tick = Some(at);
+        self.deliver_net_results();
         let events = self.tracker.update(&observation, at);
         self.link.observe(observation);
         for plugin in &mut self.plugins {
             let inbox = std::mem::take(&mut plugin.inbox);
             Self::deliver(plugin, events.iter().chain(&inbox), &mut self.notices);
         }
+        self.start_net_requests();
         std::mem::take(&mut self.notices)
+    }
+
+    /// Hands the results of finished requests to their plugins.
+    fn deliver_net_results(&mut self) {
+        for Done {
+            plugin,
+            id,
+            outcome,
+        } in self.net.finished()
+        {
+            let Some(target) = self.plugins.iter_mut().find(|p| p.info.id == plugin) else {
+                continue;
+            };
+            Self::run_on(target, &mut self.notices, |runtime| {
+                runtime.deliver_http(id, &outcome)
+            });
+        }
+    }
+
+    /// Starts the requests plugins queued, or answers them with an error
+    /// when their URL or number is not allowed.
+    fn start_net_requests(&mut self) {
+        for index in 0..self.plugins.len() {
+            let id = self.plugins[index].info.id.clone();
+            let allowed = permissions::allowed_hosts(
+                &self.declared_hosts(&id),
+                self.state.network_grant(&id).as_deref(),
+            );
+            let Some(runtime) = &self.plugins[index].runtime else {
+                continue;
+            };
+            let refused: Vec<_> = runtime
+                .take_requests()
+                .into_iter()
+                .filter_map(|request| {
+                    let request_id = request.id;
+                    self.net
+                        .start(&id, request, &allowed)
+                        .err()
+                        .map(|error| (request_id, Err(error)))
+                })
+                .collect();
+            for (request_id, outcome) in refused {
+                Self::run_on(&mut self.plugins[index], &mut self.notices, |runtime| {
+                    runtime.deliver_http(request_id, &outcome)
+                });
+            }
+        }
+    }
+
+    /// Runs `call` on the plugin's runtime; an error stops the plugin.
+    fn run_on(
+        plugin: &mut Plugin,
+        notices: &mut Vec<Notice>,
+        call: impl FnOnce(&Runtime) -> Result<(), String>,
+    ) {
+        let Some(runtime) = &plugin.runtime else {
+            return;
+        };
+        let failure = call(runtime).err();
+        Self::collect_toasts(&plugin.info.id, runtime, notices);
+        if let Some(error) = failure {
+            Self::disable(plugin, error, notices);
+        }
     }
 
     fn deliver<'a>(

@@ -12,6 +12,8 @@ mod host;
 mod local;
 mod location;
 mod manifest;
+mod net;
+mod permissions;
 mod player;
 mod runtime;
 mod section;
@@ -20,13 +22,16 @@ mod storage;
 mod theme;
 
 #[cfg(test)]
+mod net_tests;
+#[cfg(test)]
 mod tests;
 
 pub use draw::{overlay, panel};
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Request, Status};
 pub use location::{plugins_dir, state_file, storage_dir};
-pub use manifest::{API_VERSION, Manifest, Setting, SettingKind};
+pub use manifest::{API_VERSION, Manifest, Permissions, Setting, SettingKind};
+pub use permissions::Approval;
 pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
 pub use section::settings_section;
 
@@ -210,6 +215,7 @@ fn observe(app: &mut App) -> Observation {
 /// Per-tick hook: derives events from what the app shows, runs the plugins
 /// and applies what they asked for.
 pub fn tick(app: &mut App) {
+    app.plugins.set_proxy(&app.applied_proxy);
     apply_requests(app);
     write_storage(app, false);
     if !app.plugins.due(std::time::Instant::now()) {
@@ -250,6 +256,14 @@ fn open_plugins_folder(app: &mut App) {
     let opened = std::fs::create_dir_all(&folder).and_then(|()| crate::opener::open(&folder));
     if let Err(error) = opened {
         app.toast_error(format!("Couldn't open {}: {error}", folder.display()));
+    }
+}
+
+/// Keeps frames coming while a plugin's request runs, so its result is
+/// delivered without waiting for input.
+pub fn wake_for_requests(app: &App, ctx: &egui::Context) {
+    if app.plugins.net_busy() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 

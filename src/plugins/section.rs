@@ -9,13 +9,16 @@ use crate::theme::{self, Icon, Palette};
 use crate::ui::settings::{row_matches, section, setting_slider};
 use crate::ui::widgets;
 
-use super::{PluginInfo, Request, Setting, SettingKind, Status};
+use super::{Approval, PluginInfo, Request, Setting, SettingKind, Status};
 
 const TITLE: &str = "Plugins";
 const KEYWORDS: &str = "plugin plugins extensions enable disable reload open folder";
 const OPEN_FOLDER: &str = "Open plugins folder";
 const RELOAD_ALL: &str = "Reload all";
 const RELOAD: &str = "Reload";
+const ALLOW: &str = "Allow";
+const DENY: &str = "Deny";
+const REVOKE: &str = "Revoke";
 const NONE_INSTALLED: &str = "No plugins installed. Add a plugin folder to the plugins folder.";
 
 struct Entry {
@@ -143,6 +146,13 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
                 .wrap(),
             );
             ui.add_space(10.0);
+            network_row(
+                ui,
+                &palette,
+                entry,
+                app.plugins.network_approval(&info.id),
+                &mut requests,
+            );
             for (setting, value) in &entry.settings {
                 let mut changed = None;
                 widgets::setting_row(ui, &palette, &setting.label, &setting.description, |ui| {
@@ -165,6 +175,43 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
         app.plugins.request(request);
     }
     true
+}
+
+/// The network permission a plugin asks for: a prompt while undecided, then
+/// the decision with a way to change it.
+fn network_row(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    entry: &Entry,
+    approval: Approval,
+    requests: &mut Vec<Request>,
+) {
+    let info = &entry.info;
+    let hosts = info
+        .manifest
+        .as_ref()
+        .map(|manifest| manifest.permissions.network.join(", "))
+        .unwrap_or_default();
+    let (title, buttons): (String, &[(&str, bool)]) = match approval {
+        Approval::NotNeeded => return,
+        Approval::Pending if !entry.enabled => return,
+        Approval::Pending => (
+            format!("Network access requested: {hosts}"),
+            &[(ALLOW, true), (DENY, false)],
+        ),
+        Approval::Granted => (
+            format!("Network access allowed: {hosts}"),
+            &[(REVOKE, false)],
+        ),
+        Approval::Denied => (format!("Network access denied: {hosts}"), &[(ALLOW, true)]),
+    };
+    widgets::setting_row(ui, palette, &title, "", |ui| {
+        for (label, grant) in buttons {
+            if theme::soft_button(ui, palette, None, label, false).clicked() {
+                requests.push(Request::Network(info.id.clone(), *grant));
+            }
+        }
+    });
 }
 
 /// The control for one setting; returns the value the owner just chose.
