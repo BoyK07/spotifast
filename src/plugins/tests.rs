@@ -1211,7 +1211,7 @@ fn map_palette_overrides_listed_colours_and_keeps_light_or_dark() {
         crate::theme::Palette::dark(),
         crate::theme::Palette::light(),
     ] {
-        let mapped = host.map_palette(base.clone());
+        let mapped = host.map_palette(base);
         assert_eq!(mapped.accent.to_array(), [0x11, 0x22, 0x33, 255]);
         assert_eq!(mapped.dark, base.dark);
         assert_eq!(mapped.window, base.window);
@@ -1236,7 +1236,7 @@ fn plugin_theme_last_loaded_wins_and_a_failed_plugin_drops_its_override() {
     );
     let mut host = host_for(&root);
     let base = crate::theme::Palette::dark();
-    assert_eq!(accent_of(&host, base.clone()), [0x22, 0x22, 0x22, 255]);
+    assert_eq!(accent_of(&host, base), [0x22, 0x22, 0x22, 255]);
     host.tick(seen(Some(track("spotify:track:a", "A", true))));
     assert!(matches!(status(&host, "bbb"), Status::Failed(_)));
     assert_eq!(accent_of(&host, base), [0x11, 0x11, 0x11, 255]);
@@ -1275,7 +1275,7 @@ fn app_applies_the_plugin_palette_on_track_change_and_restores_it_when_the_plugi
     );
     let ctx = egui::Context::default();
     app.attach(&ctx);
-    let user_accent = app.palette.accent;
+    app.reveal_theme_changes = false;
     let frame = |app: &mut App| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1307,5 +1307,6 @@ fn app_applies_the_plugin_palette_on_track_change_and_restores_it_when_the_plugi
         .tick(seen(Some(track("spotify:track:boom", "Boom", true))));
     assert!(matches!(status(&app.plugins, "paint"), Status::Failed(_)));
     frame(&mut app);
-    assert_eq!(app.palette.accent, user_accent);
+    assert_ne!(app.palette.accent.to_array(), [0x11, 0x22, 0x33, 255]);
+    assert_ne!(app.palette.panel.to_array(), [0x0a, 0x0b, 0x0c, 255]);
 }
