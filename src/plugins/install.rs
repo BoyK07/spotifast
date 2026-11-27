@@ -200,10 +200,13 @@ fn check_folder(dir: &Path, expected: &Expected) -> Result<Manifest, String> {
 
 /// Renames the staged folder to `dir/id`, keeping the old folder aside until
 /// the new one is in place; on failure the old one is put back.
-fn swap_in(staging: &mut Staging, dir: &Path, id: &str) -> Result<(), String> {
+fn swap_in(staging: &mut Staging, dir: &Path, id: &str, replace: bool) -> Result<(), String> {
     let target = dir.join(id);
     let backup = unique(dir, BACKUP, id);
     let had_old = target.exists();
+    if had_old && !replace {
+        return Err(format!("a folder named {id} already exists"));
+    }
     if had_old {
         std::fs::rename(&target, &backup)
             .map_err(|error| format!("could not replace the installed plugin: {error}"))?;
@@ -221,11 +224,46 @@ fn swap_in(staging: &mut Staging, dir: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Installs or updates the plugin in `bytes` as `dir/<id>`: the download must
-/// hash to `expected.sha256` and hold exactly the plugin the catalog named.
-pub fn install_zip(dir: &Path, expected: &Expected, bytes: &[u8]) -> Result<Manifest, String> {
+/// Whether `dir` holds a folder whose name is `id` up to letter case (Windows
+/// treats those as one folder), and whether one of them is spelled exactly
+/// `id`.
+fn existing(dir: &Path, id: &str) -> (bool, bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (false, false);
+    };
+    let mut any = false;
+    let mut exact = false;
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.eq_ignore_ascii_case(id) {
+            any = true;
+            exact |= name == id;
+        }
+    }
+    (any, exact)
+}
+
+/// Installs the plugin in `bytes` as `dir/<id>`: the download must hash to
+/// `expected.sha256` and hold exactly the plugin the catalog named. An
+/// existing folder of that name (in any letter case) is replaced only when
+/// `replace` is set, which is for updating the plugin installed from the
+/// catalog; otherwise it is the owner's and is left alone.
+pub fn install_zip(
+    dir: &Path,
+    expected: &Expected,
+    bytes: &[u8],
+    replace: bool,
+) -> Result<Manifest, String> {
     if !valid_id(expected.id) {
         return Err(format!("invalid plugin id {:?}", expected.id));
+    }
+    let (any, exact) = existing(dir, expected.id);
+    if any && !(replace && exact) {
+        return Err(format!(
+            "a folder named {} already exists in the plugins folder",
+            expected.id
+        ));
     }
     if bytes.len() > MAX_ZIP_BYTES {
         return Err("the download is too large".to_owned());
@@ -236,7 +274,7 @@ pub fn install_zip(dir: &Path, expected: &Expected, bytes: &[u8]) -> Result<Mani
     let mut staging = Staging::new(dir, expected.id)?;
     unpack(bytes, &staging.path)?;
     let manifest = check_folder(&staging.path, expected)?;
-    swap_in(&mut staging, dir, expected.id)?;
+    swap_in(&mut staging, dir, expected.id, replace)?;
     Ok(manifest)
 }
 
@@ -290,7 +328,7 @@ pub fn seed_starter(starter: &Path, plugins: &Path) -> (Vec<String>, bool) {
         };
         let mut total = 0;
         let copied_over = copy_tree(&starter.join(&id), &staging.path, 0, &mut total)
-            .and_then(|()| swap_in(&mut staging, plugins, &id));
+            .and_then(|()| swap_in(&mut staging, plugins, &id, false));
         match copied_over {
             Ok(()) => copied.push(id),
             Err(_) => complete = false,
