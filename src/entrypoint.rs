@@ -1607,6 +1607,11 @@ impl eframe::App for Shell {
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         spotifast::frame_pacing::wait_for_compositor();
+        spotifast::fullscreen_frame::sync(
+            ctx,
+            fastframe_titlebar::enabled(),
+            self.app.settings.winamp_window,
+        );
         // Taken out for the pass, so the logic can borrow the whole shell.
         let mut stalls = std::mem::take(&mut self.stalls);
         stalls.logic(|| self.run_logic(ctx, frame));
