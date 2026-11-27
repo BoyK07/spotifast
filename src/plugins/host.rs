@@ -148,9 +148,13 @@ impl PluginHost {
         if self.state.starter_seeded() || !starter.is_dir() {
             return;
         }
-        let mut changed = self.state.set_starter_seeded();
-        for id in install::seed_starter(starter, plugins) {
+        let (copied, complete) = install::seed_starter(starter, plugins);
+        let mut changed = false;
+        for id in copied {
             changed |= self.state.set_origin(&id, STARTER_ORIGIN);
+        }
+        if complete {
+            changed |= self.state.set_starter_seeded();
         }
         self.state_changed(changed);
     }
@@ -236,11 +240,14 @@ impl PluginHost {
             .find(|plugin| plugin.info.id == id)?
             .info
             .manifest
-            .as_ref()?;
+            .as_ref()
+            .map(|manifest| manifest.version.as_str());
         self.market
             .entries()
             .iter()
-            .find(|entry| entry.id == id && is_newer(&entry.version, &installed.version))
+            .find(|entry| {
+                entry.id == id && installed.is_none_or(|version| is_newer(&entry.version, version))
+            })
             .cloned()
     }
 
@@ -540,6 +547,8 @@ impl PluginHost {
                 self.plugins.remove(at);
                 self.started.retain(|started| started != id);
             }
+            let changed = self.state.clear_origin(id);
+            self.state_changed(changed);
             return;
         }
         if at.is_none() && !valid_folder_name(id) {

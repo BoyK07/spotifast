@@ -1231,3 +1231,34 @@ fn starter_plugins_follow_the_catalog_only_when_they_match_its_entry() {
     assert!(again.update_for("beta").is_none());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_removed_catalog_plugin_forgets_its_origin_and_a_broken_one_can_be_repaired() {
+    let root = temp_root();
+    let plugins = root.join("plugins");
+    installed(&plugins, "hello", "1.0.0", &[]);
+    installed(&plugins, "broken", "1.0.0", &[]);
+    std::fs::write(plugins.join("broken/plugin.toml"), "id = ").expect("break it");
+    let server = serve(vec![
+        Offer::plugin("hello", "2.0.0"),
+        Offer::plugin("broken", "2.0.0"),
+    ]);
+    let mut host = host_for(&root, &server);
+    host.trust_catalog_origin("hello");
+    host.trust_catalog_origin("broken");
+    refresh(&mut host);
+    assert!(
+        host.update_for("broken").is_some(),
+        "an unreadable plugin can be repaired"
+    );
+
+    std::fs::remove_dir_all(plugins.join("hello")).expect("the owner deletes it");
+    host.reload("hello");
+    installed(&plugins, "hello", "1.0.0", &[("mine.txt", "mine")]);
+    host.reload("hello");
+    assert!(
+        host.update_for("hello").is_none(),
+        "a new plugin with that id is local"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -50,6 +50,16 @@ impl State {
         changed
     }
 
+    /// Forgets where the plugin came from (its folder is gone). Returns
+    /// whether there was an origin.
+    pub fn clear_origin(&mut self, id: &str) -> bool {
+        self.root
+            .get_mut("plugins")
+            .and_then(|plugins| plugins.get_mut(id))
+            .and_then(Value::as_object_mut)
+            .is_some_and(|entry| entry.remove("origin").is_some())
+    }
+
     /// Forgets the network decision, so the plugin asks again. Returns
     /// whether there was one.
     pub fn clear_network_grant(&mut self, id: &str) -> bool {

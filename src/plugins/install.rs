@@ -265,11 +265,11 @@ fn copy_tree(from: &Path, to: &Path, depth: usize, total: &mut u64) -> Result<()
 }
 
 /// Copies every plugin folder of `starter` that `plugins` does not have yet
-/// and returns their ids. Links and anything but plain files and folders are
+/// and returns their ids, and whether every one that needed copying was. Links and anything but plain files and folders are
 /// skipped; a folder that fails to copy is not left behind.
-pub fn seed_starter(starter: &Path, plugins: &Path) -> Vec<String> {
+pub fn seed_starter(starter: &Path, plugins: &Path) -> (Vec<String>, bool) {
     let Ok(entries) = std::fs::read_dir(starter) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let mut ids: Vec<String> = entries
         .filter_map(Result::ok)
@@ -279,22 +279,24 @@ pub fn seed_starter(starter: &Path, plugins: &Path) -> Vec<String> {
         .collect();
     ids.sort();
     let mut copied = Vec::new();
+    let mut complete = true;
     for id in ids {
         if plugins.join(&id).exists() || !starter.join(&id).join(MANIFEST_FILE).is_file() {
             continue;
         }
         let Ok(mut staging) = Staging::new(plugins, &id) else {
+            complete = false;
             continue;
         };
         let mut total = 0;
-        if copy_tree(&starter.join(&id), &staging.path, 0, &mut total).is_err() {
-            continue;
-        }
-        if swap_in(&mut staging, plugins, &id).is_ok() {
-            copied.push(id);
+        let copied_over = copy_tree(&starter.join(&id), &staging.path, 0, &mut total)
+            .and_then(|()| swap_in(&mut staging, plugins, &id));
+        match copied_over {
+            Ok(()) => copied.push(id),
+            Err(_) => complete = false,
         }
     }
-    copied
+    (copied, complete)
 }
 
 /// Tidies up after an install that was cut short: staging folders go, and a
