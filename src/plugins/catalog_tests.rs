@@ -567,7 +567,7 @@ fn refused(bytes: &[u8]) -> String {
     let root = temp_root();
     installed(&root, "hello", "1.0.0", &[]);
     let sha = sha256_hex(bytes);
-    let error = install::install_zip(&root, &expected("hello", "2.0.0", &sha), bytes)
+    let error = install::install_zip(&root, &expected("hello", "2.0.0", &sha), bytes, true)
         .expect_err("the archive is refused");
     assert_eq!(
         std::fs::read_to_string(root.join("hello/plugin.toml")).expect("manifest"),
@@ -677,14 +677,20 @@ fn plugin_archives_must_hold_the_plugin_the_catalog_named() {
     let good = plugin_zip("hello", "2.0.0", &[]);
     let root = temp_root();
     let wrong_hash = "1".repeat(64);
-    let error = install::install_zip(&root, &expected("hello", "2.0.0", &wrong_hash), &good)
-        .expect_err("hash mismatch");
+    let error = install::install_zip(
+        &root,
+        &expected("hello", "2.0.0", &wrong_hash),
+        &good,
+        false,
+    )
+    .expect_err("hash mismatch");
     assert!(error.contains("checksum"), "{error}");
     assert!(!root.join("hello").exists());
     let error = install::install_zip(
         &root,
         &expected("../hello", "2.0.0", &sha256_hex(&good)),
         &good,
+        false,
     )
     .expect_err("bad id");
     assert!(error.contains("invalid plugin id"), "{error}");
@@ -692,6 +698,7 @@ fn plugin_archives_must_hold_the_plugin_the_catalog_named() {
         &root,
         &expected("hello", "2.0.0", &sha256_hex(&good).to_ascii_uppercase()),
         &good,
+        false,
     )
     .expect("an upper-case hash is the same hash");
     let _ = std::fs::remove_dir_all(&root);
@@ -1259,6 +1266,144 @@ fn a_removed_catalog_plugin_forgets_its_origin_and_a_broken_one_can_be_repaired(
     assert!(
         host.update_for("hello").is_none(),
         "a new plugin with that id is local"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_install_never_replaces_a_folder_that_is_not_the_catalogs_to_replace() {
+    let good = plugin_zip("foo", "1.0.0", &[]);
+    let sha = sha256_hex(&good);
+    let root = temp_root();
+    installed(&root, "foo", "0.0.1", &[("mine.txt", "mine")]);
+    let error = install::install_zip(&root, &expected("foo", "1.0.0", &sha), &good, false)
+        .expect_err("not an update");
+    assert!(error.contains("already exists"), "{error}");
+    assert!(root.join("foo/mine.txt").is_file());
+    assert!(leftovers(&root).is_empty());
+
+    // A folder that differs only in letter case is the same folder on Windows.
+    let other = temp_root();
+    installed(&other, "Foo", "0.0.1", &[("mine.txt", "mine")]);
+    for replace in [false, true] {
+        let error = install::install_zip(&other, &expected("foo", "1.0.0", &sha), &good, replace)
+            .expect_err("a case variant is not ours");
+        assert!(error.contains("already exists"), "{error}");
+    }
+    assert!(other.join("Foo/mine.txt").is_file());
+
+    install::install_zip(&root, &expected("foo", "1.0.0", &sha), &good, true).expect("an update");
+    assert!(!root.join("foo/mine.txt").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
+#[test]
+fn a_folder_dropped_in_while_the_app_runs_is_not_overwritten_by_an_install() {
+    let root = temp_root();
+    let server = serve(vec![Offer::plugin("extra", "1.0.0")]);
+    let mut host = host_for(&root, &server);
+    refresh(&mut host);
+    installed(
+        &root.join("plugins"),
+        "extra",
+        "0.0.1",
+        &[("mine.txt", "mine")],
+    );
+    let toasts = install_and_wait(&mut host, "extra");
+    assert!(
+        toasts
+            .iter()
+            .any(|toast| toast.starts_with("Couldn't install extra")),
+        "{toasts:?}"
+    );
+    assert!(root.join("plugins/extra/mine.txt").is_file());
+    assert!(leftovers(&root.join("plugins")).is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn origins_of_folders_that_vanished_are_forgotten_on_load_and_reload_all() {
+    let root = temp_root();
+    let plugins = root.join("plugins");
+    installed(&plugins, "kept", "1.0.0", &[]);
+    let state = r#"{"plugins":{"gone":{"origin":"X"},"kept":{"origin":"X"}}}"#;
+    let mut host = PluginHost::default();
+    host.set_state(state::State::parse(state));
+    host.load_dir(&plugins);
+    let saved = host
+        .take_unsaved_state()
+        .expect("the stale origin is dropped");
+    assert_eq!(
+        saved.matches("origin").count(),
+        1,
+        "only kept's origin stays: {saved}"
+    );
+
+    let state = r#"{"plugins":{"kept":{"origin":"X"}}}"#;
+    let mut host = PluginHost::default();
+    host.set_state(state::State::parse(state));
+    host.load_dir(&plugins);
+    std::fs::remove_dir_all(plugins.join("kept")).expect("removed while the app is closed");
+    host.reload_all();
+    installed(&plugins, "kept", "1.0.0", &[("mine.txt", "mine")]);
+    host.reload_all();
+    let saved = host.take_unsaved_state().expect("the origin was dropped");
+    assert!(
+        !saved.contains("origin"),
+        "the owner's own plugin is local: {saved}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn catalog_entries_need_a_plain_version_and_show_no_hidden_characters() {
+    let sha = "a".repeat(64);
+    let entry = |id: &str, name: &str, version: &str| {
+        json!({"id": id, "name": name, "version": version, "author": "A\u{202e}B\u{200b}",
+               "description": "x\u{2066}y\u{7}z", "url": "https://example.com/x.zip", "sha256": sha})
+    };
+    let index = json!({"format": 1, "plugins": [
+        entry("a", "Nice\u{202e}Name\u{200d}", "1.0.0"),
+        entry("b", "B", "../../escaped"),
+        entry("c", "C", "1.0/0"),
+        entry("d", "D", ""),
+        entry("e", "\u{200b}\u{202e}", "1.0.0"),
+    ]});
+    let entries = parse_index(index.to_string().as_bytes()).expect("parses");
+    let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+    assert_eq!(entries[0].name, "NiceName");
+    assert_eq!(entries[0].author, "AB");
+    assert_eq!(entries[0].description, "xyz");
+}
+
+#[test]
+fn a_fresh_install_starts_without_the_storage_and_settings_of_an_earlier_plugin() {
+    let root = temp_root();
+    let server = serve(vec![Offer::plugin("extra", "1.0.0")]);
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    std::fs::write(state_dir.join("extra.json"), r#"{"old":1}"#).expect("old storage");
+    let mut host = PluginHost::default();
+    host.set_proxy(&ProxyConfig::Off);
+    host.set_storage_dir(state_dir.clone());
+    host.set_state(state::State::parse(
+        r#"{"plugins":{"extra":{"enabled":false,"settings":{"k":"old"},"permissions":{"network":["a.example.com"]}}}}"#,
+    ));
+    host.market.set_index_url(&server.url("/index.json"));
+    host.load_dir(&root.join("plugins"));
+    refresh(&mut host);
+    install_and_wait(&mut host, "extra");
+    assert!(!state_dir.join("extra.json").exists());
+    let saved = host.take_unsaved_state().expect("state");
+    assert!(
+        !saved.contains("old") && !saved.contains("a.example.com"),
+        "{saved}"
+    );
+    assert!(
+        host.plugins()
+            .any(|info| info.id == "extra" && info.status == Status::Running)
     );
     let _ = std::fs::remove_dir_all(&root);
 }

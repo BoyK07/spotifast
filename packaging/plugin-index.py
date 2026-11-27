@@ -27,6 +27,7 @@ sys.dont_write_bytecode = True
 
 FORMAT = 1
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+VERSION = re.compile(r"[0-9A-Za-z.+-]{1,40}")
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 
 
@@ -35,6 +36,8 @@ def read_manifest(folder):
     for key in ("id", "name", "version"):
         if not isinstance(manifest.get(key), str) or not manifest[key].strip():
             raise ValueError(f"{folder.name}: plugin.toml needs a {key}")
+    if not VERSION.fullmatch(manifest["version"]):
+        raise ValueError(f"{folder.name}: invalid version {manifest['version']!r}")
     if not ID.fullmatch(manifest["id"]):
         raise ValueError(f"{folder.name}: invalid id {manifest['id']!r}")
     if manifest["id"] != folder.name:

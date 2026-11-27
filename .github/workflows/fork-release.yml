@@ -267,9 +267,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.build.outputs.version }}
         run: |
-          zips=$(find catalog -name '*.zip')
-          if [ -n "$zips" ]; then
-            gh release upload "$TAG" $zips --repo "$GITHUB_REPOSITORY"
+          mapfile -t zips < <(find catalog -name '*.zip')
+          if [ "${#zips[@]}" -gt 0 ]; then
+            gh release upload "$TAG" "${zips[@]}" --repo "$GITHUB_REPOSITORY"
           fi
       # Public only once every asset is uploaded, so the updater never sees a
       # release without its signed checksums.
@@ -305,6 +305,12 @@ jobs:
           GIT_COMMITTER_NAME: BoyK07
           GIT_COMMITTER_EMAIL: boy.krijnen@kpnmail.nl
         run: |
+          # The index was built from the released commit; it must not undo a
+          # change made to the plugins on main since.
+          if ! git diff --quiet "${{ needs.sync.outputs.head }}" HEAD -- plugins/; then
+            echo "::warning::plugins/ changed on main during the release; the catalog is left for the next release"
+            exit 0
+          fi
           cp "$(find catalog -name index.json | head -n 1)" plugins/index.json
           if git diff --quiet -- plugins/index.json; then
             echo "The catalog is current."

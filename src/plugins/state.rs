@@ -50,6 +50,30 @@ impl State {
         changed
     }
 
+    /// Ids that have a recorded origin.
+    pub fn origin_ids(&self) -> Vec<String> {
+        self.root
+            .get("plugins")
+            .and_then(Value::as_object)
+            .map(|plugins| {
+                plugins
+                    .iter()
+                    .filter(|(_, entry)| entry.get("origin").is_some())
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Forgets everything stored for the plugin: enabled flag, grants,
+    /// settings, origin. Returns whether there was anything.
+    pub fn forget(&mut self, id: &str) -> bool {
+        self.root
+            .get_mut("plugins")
+            .and_then(Value::as_object_mut)
+            .is_some_and(|plugins| plugins.remove(id).is_some())
+    }
+
     /// Forgets where the plugin came from (its folder is gone). Returns
     /// whether there was an origin.
     pub fn clear_origin(&mut self, id: &str) -> bool {
