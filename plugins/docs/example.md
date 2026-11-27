@@ -55,8 +55,8 @@ label = "Progress bar colour"
 default = "#1db954"
 ```
 
-Four settings of four different types, which the owner changes in Settings,
-Plugins. There is no `[permissions]` table: the plugin needs no network.
+Four settings of four different types, which the owner changes in its detail view
+on the Plugins page. There is no `[permissions]` table: the plugin needs no network.
 
 ## `lib/history.lua`: storage and `require`
 

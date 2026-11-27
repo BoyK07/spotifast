@@ -2,20 +2,20 @@
 
 ## Where plugins live
 
-Every plugin is a folder in the plugins folder. Open it from Settings,
-Plugins, "Open plugins folder". It is the `plugins` folder inside Spotifast's
+Every plugin is a folder in the plugins folder. Open it from the Plugins
+page (sidebar), "Open plugins folder". It is the `plugins` folder inside Spotifast's
 config folder (a portable install keeps it inside `spotifast-data`).
 
 The folder name must equal the plugin's `id`. Folders whose name starts with
 a dot are ignored.
 
-New plugin folders are picked up when you press "Reload all" in the Plugins
-section (or "Reload" on a single plugin, which also re-reads its files).
+New plugin folders are picked up when you press "Reload all" on the Plugins
+page (or "Reload" on a single plugin, which also re-reads its files).
 
 A plugin that is not mentioned in `plugins.json` (Spotifast's own record of
 which plugins are on) starts enabled, except the plugins copied from the starter set on the first run,
-which wait for the owner to switch them on. The owner can switch any plugin off in
-Settings, Plugins; a disabled plugin is not run at all.
+which wait for the owner to switch them on. The owner can switch any plugin off on
+the Plugins page; a disabled plugin is not run at all.
 
 ## The smallest plugin
 
@@ -44,16 +44,16 @@ plugin does happens inside those calls.
 ## The loop
 
 1. Edit your Lua file.
-2. Settings, Plugins, press "Reload" on your plugin. It restarts from a clean
+2. Plugins page, open your plugin, press "Reload". It restarts from a clean
    Lua state; a plugin that started catches up on the current track (see
    [Events](events.md#catching-up-on-start)).
-3. Look at the status line under the plugin name: `Running`, `Disabled`, or
-   `Failed: <reason>`.
+3. Look at the chip on the plugin's card: `On`, `Off` or `Error` (the reason
+   is in its detail view).
 
 ## Errors
 
 - A syntax error, a missing file or an error in the entry file marks the
-  plugin `Failed` and shows the message in the Plugins section.
+  plugin `Failed` and shows the message on the Plugins page.
 - An error raised inside an event handler, a button, shortcut, menu or dialog
   callback, an HTTP callback, or a draw callback stops the plugin: a toast
   says "Plugin <id> disabled: <message>", and the status becomes `Failed`.

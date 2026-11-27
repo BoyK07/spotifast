@@ -3745,6 +3745,7 @@ impl App {
                 }
             }
             Page::Settings | Page::Plugin(_) => {}
+            Page::Plugins => {}
         }
     }
 
@@ -6563,6 +6564,7 @@ impl App {
             }
             Page::Settings => self.refresh_autostart(),
             Page::Plugin(_) => {}
+            Page::Plugins => {}
         }
     }
 

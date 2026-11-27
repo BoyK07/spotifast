@@ -2577,8 +2577,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
-    any_visible |= crate::plugins::settings_section(app, ui, &needle);
-
     if !needle.is_empty() && !any_visible {
         widgets::empty_state(
             ui,
