@@ -663,32 +663,23 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let album_id = now.album_id.clone();
     let show_id = now.show_id.clone();
     let palette = app.palette;
-    crate::plugins::slot(
-        app,
+    ui.painter().add(
+        egui::epaint::Shadow {
+            offset: [0, 0],
+            blur: 28,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(if palette.dark { 120 } else { 40 }),
+        }
+        .as_shape(rect, egui::CornerRadius::same(8)),
+    );
+    super::widgets::playing_cover(
         ui,
-        crate::plugins::Slot::Cover,
+        &palette,
+        app.backend.art(),
+        "sidebar-art",
+        Some(&url),
         rect,
-        "sidebar",
-        |app, ui| {
-            ui.painter().add(
-                egui::epaint::Shadow {
-                    offset: [0, 0],
-                    blur: 28,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(if palette.dark { 120 } else { 40 }),
-                }
-                .as_shape(rect, egui::CornerRadius::same(8)),
-            );
-            super::widgets::playing_cover(
-                ui,
-                &palette,
-                app.backend.art(),
-                "sidebar-art",
-                Some(&url),
-                rect,
-                8.0,
-            );
-        },
+        8.0,
     );
     let art = ui.interact(rect, egui::Id::new("sidebar-art"), Sense::click());
     let chevron_rect = Rect::from_center_size(

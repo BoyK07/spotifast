@@ -243,6 +243,16 @@ pub struct Permissions {
     pub network: Vec<String>,
 }
 
+/// Plugin ids are folder names: lowercase letters, digits, `-` and `_`.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && !id.starts_with(['-', '_'])
+}
+
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut manifest: Self = toml::from_str(text).map_err(|error| error.to_string())?;
@@ -252,14 +262,7 @@ impl Manifest {
     }
 
     fn validate(&self) -> Result<(), String> {
-        let id_ok = !self.id.is_empty()
-            && self.id.len() <= MAX_ID_LEN
-            && self
-                .id
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-            && !self.id.starts_with(['-', '_']);
-        if !id_ok {
+        if !valid_id(&self.id) {
             return Err(format!(
                 "invalid id {:?}: use lowercase letters, digits, '-' and '_' (max {MAX_ID_LEN})",
                 self.id

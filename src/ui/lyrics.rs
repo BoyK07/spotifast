@@ -113,15 +113,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
             });
         });
         ui.add_space(8.0);
-        let region = ui.available_rect_before_wrap();
-        crate::plugins::slot(
-            app,
-            ui,
-            crate::plugins::Slot::Lyrics,
-            region,
-            "panel",
-            contents,
-        );
+        contents(app, ui);
     });
     let current_width = response.response.rect.width();
     if (app.settings.lyrics_width - current_width).abs() > 1.0
@@ -327,16 +319,7 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
         .frame(Frame::new().fill(theme::Palette::dark().window))
         .show(ui, |ui| {
             let rect = ui.max_rect();
-            crate::plugins::slot(
-                app,
-                ui,
-                crate::plugins::Slot::Lyrics,
-                rect,
-                "backdrop",
-                |app, ui| {
-                    background(app, ui, rect);
-                },
-            );
+            background(app, ui, rect);
             // The empty space is the backdrop's switch, as the player bar's
             // is its visualizer's. Everything drawn after this takes its own
             // clicks, and a drag is no click.
@@ -534,32 +517,23 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
     let side = column.width();
     let cover = Rect::from_min_size(column.min, vec2(side, side));
     let radius = 10.0;
-    crate::plugins::slot(
-        app,
+    ui.painter().add(
+        egui::epaint::Shadow {
+            offset: [0, 18],
+            blur: 48,
+            spread: 0,
+            color: Color32::from_black_alpha(140),
+        }
+        .as_shape(cover, radius),
+    );
+    widgets::playing_cover(
         ui,
-        crate::plugins::Slot::Cover,
+        &theme::Palette::dark(),
+        app.backend.art(),
+        "fullscreen-lyrics",
+        now.art_url.as_deref().or(now.art_small.as_deref()),
         cover,
-        "fullscreen",
-        |app, ui| {
-            ui.painter().add(
-                egui::epaint::Shadow {
-                    offset: [0, 18],
-                    blur: 48,
-                    spread: 0,
-                    color: Color32::from_black_alpha(140),
-                }
-                .as_shape(cover, radius),
-            );
-            widgets::playing_cover(
-                ui,
-                &theme::Palette::dark(),
-                app.backend.art(),
-                "fullscreen-lyrics",
-                now.art_url.as_deref().or(now.art_small.as_deref()),
-                cover,
-                radius,
-            );
-        },
+        radius,
     );
     let art = now.art_url.is_some() || now.art_small.is_some();
     cover_opens_immersive(app, ui, cover, art);
@@ -791,23 +765,14 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let size = 52.0;
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-            crate::plugins::slot(
-                app,
+            widgets::playing_cover(
                 ui,
-                crate::plugins::Slot::Cover,
+                &theme::Palette::dark(),
+                app.backend.art(),
+                "lyrics-heading",
+                app.small_art(&now, size),
                 rect,
-                "heading",
-                |app, ui| {
-                    widgets::playing_cover(
-                        ui,
-                        &theme::Palette::dark(),
-                        app.backend.art(),
-                        "lyrics-heading",
-                        app.small_art(&now, size),
-                        rect,
-                        4.0,
-                    );
-                },
+                4.0,
             );
             let art = now.art_url.is_some() || now.art_small.is_some();
             cover_opens_immersive(app, ui, rect, art);
@@ -834,18 +799,6 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
-    let region = ui.available_rect_before_wrap();
-    crate::plugins::slot(
-        app,
-        ui,
-        crate::plugins::Slot::Lyrics,
-        region,
-        "fullscreen",
-        builtin_fullscreen_contents,
-    );
-}
-
-fn builtin_fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     let palette = theme::Palette::dark();
     let Some(now) = app.now_playing() else {
         widgets::empty_state(

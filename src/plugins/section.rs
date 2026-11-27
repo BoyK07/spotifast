@@ -9,10 +9,13 @@ use crate::theme::{self, Icon, Palette};
 use crate::ui::settings::{row_matches, section, setting_slider};
 use crate::ui::widgets;
 
-use super::{Approval, PluginInfo, Request, Setting, SettingKind, Status};
+use super::{
+    Approval, CatalogEntry, CatalogStatus, PluginInfo, Request, Setting, SettingKind, Status,
+};
 
 const TITLE: &str = "Plugins";
-const KEYWORDS: &str = "plugin plugins extensions enable disable reload open folder";
+const KEYWORDS: &str =
+    "plugin plugins extensions enable disable reload open folder catalog install update";
 const OPEN_FOLDER: &str = "Open plugins folder";
 const RELOAD_ALL: &str = "Reload all";
 const RELOAD: &str = "Reload";
@@ -20,11 +23,42 @@ const ALLOW: &str = "Allow";
 const DENY: &str = "Deny";
 const REVOKE: &str = "Revoke";
 const NONE_INSTALLED: &str = "No plugins installed. Add a plugin folder to the plugins folder.";
+const CATALOG: &str = "Plugin catalog";
+const REFRESH: &str = "Refresh";
+const INSTALL: &str = "Install";
+const INSTALLING: &str = "Installing...";
+const LOADING_CATALOG: &str = "Loading the catalog...";
+const CATALOG_READY: &str = "Plugins you can install from the catalog.";
+const CATALOG_EMPTY: &str = "Every plugin in the catalog is installed.";
 
 struct Entry {
     info: PluginInfo,
     enabled: bool,
     settings: Vec<(Setting, Value)>,
+    update: Option<CatalogEntry>,
+    installing: bool,
+}
+
+fn catalog_details(entry: &CatalogEntry) -> String {
+    let mut lines = Vec::new();
+    if entry.author.is_empty() {
+        lines.push(format!("Version {}", entry.version));
+    } else {
+        lines.push(format!("Version {} by {}", entry.version, entry.author));
+    }
+    if !entry.description.is_empty() {
+        lines.push(entry.description.clone());
+    }
+    lines.join("\n")
+}
+
+fn catalog_line(status: &CatalogStatus, offered: usize) -> String {
+    match status {
+        CatalogStatus::Idle | CatalogStatus::Loading => LOADING_CATALOG.to_owned(),
+        CatalogStatus::Failed(error) => format!("The catalog is not available: {error}"),
+        CatalogStatus::Ready if offered == 0 => CATALOG_EMPTY.to_owned(),
+        CatalogStatus::Ready => CATALOG_READY.to_owned(),
+    }
 }
 
 fn name_of(info: &PluginInfo) -> &str {
@@ -70,6 +104,8 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
             info: info.clone(),
             enabled: app.plugins.is_enabled(&info.id),
             settings: app.plugins.setting_values(&info.id),
+            update: app.plugins.update_for(&info.id),
+            installing: app.plugins.catalog().is_installing(&info.id),
         })
         .collect();
     // A word only the section knows shows it whole.
@@ -96,13 +132,27 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
                 )
         })
         .collect();
-    if !whole && shown.is_empty() {
+    let offered: Vec<CatalogEntry> = app
+        .plugins
+        .installable()
+        .into_iter()
+        .filter(|entry| {
+            whole
+                || row_matches(
+                    needle,
+                    &entry.name,
+                    &format!("{} {}", entry.id, catalog_details(entry)),
+                )
+        })
+        .collect();
+    if !whole && shown.is_empty() && offered.is_empty() {
         return false;
     }
 
     let palette = app.palette;
     let locale = app.locale;
     let mut requests = Vec::new();
+    app.plugins.want_catalog();
     section(ui, &palette, TITLE, |ui| {
         if whole {
             widgets::setting_row(ui, &palette, TITLE, "", |ui| {
@@ -131,6 +181,16 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
                 }
                 if theme::soft_button(ui, &palette, Some(Icon::Refresh), RELOAD, false).clicked() {
                     requests.push(Request::Reload(info.id.clone()));
+                }
+                if let Some(update) = &entry.update {
+                    let label = format!("Update to {}", update.version);
+                    ui.add_enabled_ui(!entry.installing, |ui| {
+                        if theme::soft_button(ui, &palette, Some(Icon::Refresh), &label, false)
+                            .clicked()
+                        {
+                            requests.push(Request::Install(info.id.clone()));
+                        }
+                    });
                 }
             });
             let color = match info.status {
@@ -167,6 +227,9 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
                 }
             }
         }
+        if whole || !offered.is_empty() {
+            catalog_rows(ui, app, &palette, &offered, whole, &mut requests);
+        }
     });
     if !requests.is_empty() {
         ui.ctx().request_repaint();
@@ -175,6 +238,40 @@ pub fn settings_section(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool 
         app.plugins.request(request);
     }
     true
+}
+
+/// The catalog's plugins that are not installed yet, with a way to install
+/// each, and the catalog's own state.
+fn catalog_rows(
+    ui: &mut egui::Ui,
+    app: &App,
+    palette: &Palette,
+    offered: &[CatalogEntry],
+    whole: bool,
+    requests: &mut Vec<Request>,
+) {
+    let market = app.plugins.catalog();
+    if whole {
+        let line = catalog_line(market.status(), app.plugins.installable().len());
+        widgets::setting_row(ui, palette, CATALOG, &line, |ui| {
+            ui.add_enabled_ui(*market.status() != CatalogStatus::Loading, |ui| {
+                if theme::soft_button(ui, palette, Some(Icon::Refresh), REFRESH, false).clicked() {
+                    requests.push(Request::RefreshCatalog);
+                }
+            });
+        });
+    }
+    for entry in offered {
+        let installing = market.is_installing(&entry.id);
+        let label = if installing { INSTALLING } else { INSTALL };
+        widgets::setting_row(ui, palette, &entry.name, &catalog_details(entry), |ui| {
+            ui.add_enabled_ui(!installing, |ui| {
+                if theme::soft_button(ui, palette, Some(Icon::Plus), label, false).clicked() {
+                    requests.push(Request::Install(entry.id.clone()));
+                }
+            });
+        });
+    }
 }
 
 /// The network permission a plugin asks for: a prompt while undecided, then

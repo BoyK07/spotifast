@@ -144,6 +144,16 @@ jobs:
           $version = (& $binary --version | Out-String).Trim()
           if ($version -ne "spotifast $env:VERSION") { throw "The binary reports $version, but the build is $env:VERSION" }
 
+      # Zips of the repository's plugins that are new or changed since the
+      # last release, and the catalog entries that point at them.
+      - name: Plugin catalog
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python packaging/plugin-index.py --plugins plugins --out plugin-downloads \
+            --index plugins/index.json --repo "$GITHUB_REPOSITORY" --tag "v${VERSION}"
+
       # The updater finds the download by this name and the checksums that
       # name it (packaging/release-names.py); the plugins folder is shipped
       # when the repository has one.
@@ -164,6 +174,14 @@ jobs:
         with:
           name: windows-zip
           path: dist/*.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: plugin-catalog
+          path: |
+            plugin-downloads
+            plugins/index.json
           if-no-files-found: error
 
   # The only job that sees the signing key, and only in the signing step.
@@ -238,6 +256,21 @@ jobs:
           make_latest: true
           draft: true
           files: dist/*
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: plugin-catalog
+          path: catalog
+      # The catalog entries point at these downloads, so they must be on the
+      # release before it is public.
+      - name: Plugin downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.build.outputs.version }}
+        run: |
+          zips=$(find catalog -name '*.zip')
+          if [ -n "$zips" ]; then
+            gh release upload "$TAG" $zips --repo "$GITHUB_REPOSITORY"
+          fi
       # Public only once every asset is uploaded, so the updater never sees a
       # release without its signed checksums.
       - name: Publish the release
@@ -246,9 +279,47 @@ jobs:
           TAG: v${{ needs.build.outputs.version }}
         run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
+  # The catalog lives in the repository; it changes only after the downloads
+  # it lists are public. A push that races a newer main is merged, never
+  # rebased.
+  catalog:
+    name: Plugin catalog
+    needs: [sync, build, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: plugin-catalog
+          path: catalog
+      - name: Commit the catalog
+        env:
+          GIT_AUTHOR_NAME: BoyK07
+          GIT_AUTHOR_EMAIL: boy.krijnen@kpnmail.nl
+          GIT_COMMITTER_NAME: BoyK07
+          GIT_COMMITTER_EMAIL: boy.krijnen@kpnmail.nl
+        run: |
+          cp "$(find catalog -name index.json | head -n 1)" plugins/index.json
+          if git diff --quiet -- plugins/index.json; then
+            echo "The catalog is current."
+            exit 0
+          fi
+          git add plugins/index.json
+          git commit -m "Update the plugin catalog for ${{ needs.build.outputs.display }}"
+          git push origin HEAD:main || {
+            git pull --no-rebase origin main
+            git push origin HEAD:main
+          }
+
   report:
     name: Report failure
-    needs: [sync, test, build, sign, publish]
+    needs: [sync, test, build, sign, publish, catalog]
     if: failure()
     runs-on: ubuntu-24.04
     permissions:
@@ -259,7 +330,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_TAG: ${{ needs.sync.outputs.upstream_tag }}
           FAILURE: ${{ needs.sync.outputs.failure }}
-          RESULTS: sync=${{ needs.sync.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} sign=${{ needs.sign.result }} publish=${{ needs.publish.result }}
+          RESULTS: sync=${{ needs.sync.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} sign=${{ needs.sign.result }} publish=${{ needs.publish.result }} catalog=${{ needs.catalog.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="Fork release failed${UPSTREAM_TAG:+: $UPSTREAM_TAG}"

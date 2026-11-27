@@ -157,6 +157,11 @@ impl ArtLoader {
         }
     }
 
+    /// The backend runtime this loader fetches on.
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.inner.runtime.clone()
+    }
+
     /// The image loader that scales this loader's artwork for painting.
     pub fn scaler(&self) -> CoverScaler {
         CoverScaler::new(self.inner.runtime.clone())
