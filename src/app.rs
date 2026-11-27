@@ -1214,6 +1214,7 @@ impl App {
             .as_deref()
             .and_then(Page::decode)
             .filter(|page| !matches!(page, Page::Settings | Page::Queue))
+            .filter(|page| crate::plugins::page_exists(&plugins, page))
             .unwrap_or(Page::Home);
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
@@ -3743,7 +3744,7 @@ impl App {
                     self.refresh_queue(true);
                 }
             }
-            Page::Settings => {}
+            Page::Settings | Page::Plugin(_) => {}
         }
     }
 
@@ -6561,6 +6562,7 @@ impl App {
                 }
             }
             Page::Settings => self.refresh_autostart(),
+            Page::Plugin(_) => {}
         }
     }
 

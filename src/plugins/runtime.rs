@@ -205,8 +205,15 @@ impl Runtime {
         self.draw.panel_title()
     }
 
-    /// Runs the plugin's draw callback for `surface` under a fresh draw
-    /// budget.
+    pub fn page_title(&self) -> Option<String> {
+        self.draw.page_title()
+    }
+
+    pub fn mini_height(&self) -> Option<u32> {
+        self.draw.mini_height()
+    }
+
+    /// Runs the plugin's draw callback for `surface` under a fresh budget.
     pub fn draw(&self, surface: Surface, target: Target<'_>) -> Result<(), String> {
         let Some(function) = self.draw.function(surface) else {
             return Ok(());

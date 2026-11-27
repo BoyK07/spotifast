@@ -3,11 +3,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Images;
 use super::value::{color, image_allowed};
+
 use crate::app::{App, AppOptions};
 use crate::model::Action;
 use crate::paths::AppDirs;
 use crate::plugins::{Status, tick};
 use crate::settings::Settings;
+
+mod windows;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
