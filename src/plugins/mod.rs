@@ -12,6 +12,7 @@ mod location;
 mod manifest;
 mod player;
 mod runtime;
+mod theme;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ use crate::app::{App, NowPlaying};
 use crate::model::{Action, Loadable};
 use crate::paths::AppDirs;
 use crate::player::RepeatMode;
+use crate::theme::Palette;
 
 impl PluginHost {
     /// Loads every plugin found in the plugins folder of `dirs`.
@@ -34,6 +36,34 @@ impl PluginHost {
         let mut host = Self::default();
         host.load_dir(&plugins_dir(dirs));
         host
+    }
+}
+
+impl PluginHost {
+    /// `palette` with the running plugins' colour overrides applied. The
+    /// light/dark flag and every colour a plugin left alone stay the user's.
+    pub fn map_palette(&self, mut palette: Palette) -> Palette {
+        for (name, [r, g, b]) in self.theme_overrides() {
+            let color = egui::Color32::from_rgb(r, g, b);
+            match name {
+                "window" => palette.window = color,
+                "panel" => palette.panel = color,
+                "surface" => palette.surface = color,
+                "surface_hover" => palette.surface_hover = color,
+                "surface_active" => palette.surface_active = color,
+                "outline" => palette.outline = color,
+                "text" => palette.text = color,
+                "secondary" => palette.secondary = color,
+                "dim" => palette.dim = color,
+                "accent" => palette.accent = color,
+                "accent_hover" => palette.accent_hover = color,
+                "on_accent" => palette.on_accent = color,
+                "danger" => palette.danger = color,
+                "warning" => palette.warning = color,
+                _ => {}
+            }
+        }
+        palette
     }
 }
 

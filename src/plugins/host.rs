@@ -94,6 +94,24 @@ impl PluginHost {
         self.tracker.set_position_interval(interval);
     }
 
+    /// Palette colours the running plugins override, one entry per colour.
+    /// When several plugins set the same colour the one loaded last wins.
+    pub fn theme_overrides(&self) -> Vec<(&'static str, [u8; 3])> {
+        let mut merged: Vec<(&'static str, [u8; 3])> = Vec::new();
+        let layers = self
+            .plugins
+            .iter()
+            .filter_map(|plugin| plugin.runtime.as_ref())
+            .flat_map(Runtime::theme_overrides);
+        for (name, color) in layers {
+            match merged.iter_mut().find(|(known, _)| *known == name) {
+                Some(entry) => entry.1 = color,
+                None => merged.push((name, color)),
+            }
+        }
+        merged
+    }
+
     /// What plugins asked the player to do since the last call.
     pub fn take_controls(&mut self) -> Vec<Control> {
         self.link.take_controls()

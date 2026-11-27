@@ -8,6 +8,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value, Variadic};
 use super::events::{EVENT_NAMES, Event};
 use super::manifest::API_VERSION;
 use super::player::{self, Link};
+use super::theme::{self, Overrides};
 
 const MAX_PENDING_TOASTS: usize = 16;
 const MAX_TOAST_CHARS: usize = 200;
@@ -18,7 +19,13 @@ pub type Toasts = Rc<RefCell<Vec<String>>>;
 
 /// Installs `spotifast` and returns the table the handlers are stored in
 /// (event name -> list of functions).
-pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts, link: &Link) -> mlua::Result<Table> {
+pub fn install(
+    lua: &Lua,
+    plugin_id: &str,
+    toasts: &Toasts,
+    link: &Link,
+    overrides: &Overrides,
+) -> mlua::Result<Table> {
     let handlers = lua.create_table()?;
     let api = lua.create_table()?;
     api.set("api_version", API_VERSION)?;
@@ -65,6 +72,7 @@ pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts, link: &Link) -> mlua
     api.set("json", json_helpers(lua)?)?;
     api.set("text", text_helpers(lua)?)?;
     player::install(lua, &api, link)?;
+    theme::install(lua, &api, overrides)?;
 
     lua.globals().set("spotifast", api)?;
     Ok(handlers)

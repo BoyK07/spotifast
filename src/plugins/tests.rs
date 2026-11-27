@@ -1132,3 +1132,169 @@ fn plugin_host_asks_for_observations_at_a_bounded_pace() {
     let empty = host_for(&temp_root().join("none"));
     assert!(!empty.due(start));
 }
+
+fn accent_of(host: &PluginHost, base: crate::theme::Palette) -> [u8; 4] {
+    host.map_palette(base).accent.to_array()
+}
+
+#[test]
+fn theme_set_takes_hex_and_rgb_colours_and_ignores_alpha() {
+    let runtime = runtime(
+        r##"spotifast.theme.set{ accent = "#10ff80cc", window = {r = 1, g = 2.4, b = 999}, text = "#fff" }"##,
+    );
+    let got: String = runtime
+        .eval(
+            r#"local t = spotifast.theme.get()
+               return t.accent .. " " .. t.window .. " " .. t.text"#,
+        )
+        .expect("get works");
+    assert_eq!(got, "#10ff80 #0102ff #ffffff");
+    assert_eq!(
+        runtime.theme_overrides().len(),
+        3,
+        "overrides are visible to the host"
+    );
+}
+
+#[test]
+fn theme_set_rejects_unknown_slots_and_bad_colours_without_changing_anything() {
+    let runtime = runtime("");
+    for bad in [
+        r##"{ background = "#000000" }"##,
+        r##"{ overlay = "#000000" }"##,
+        r##"{ accent = "red" }"##,
+        r##"{ accent = "#12345" }"##,
+        r##"{ accent = "#ééé" }"##,
+        r##"{ accent = 5 }"##,
+        r##"{ accent = {r = 1, g = 2} }"##,
+        r##"{ window = "#000000", accent = "nope" }"##,
+    ] {
+        let result: Result<(), String> = runtime.eval(&format!("spotifast.theme.set({bad})"));
+        assert!(result.is_err(), "{bad} should be refused");
+    }
+    assert!(runtime.theme_overrides().is_empty());
+}
+
+#[test]
+fn theme_reset_clears_the_override_and_the_getter_stays_callable() {
+    let runtime = runtime(r##"spotifast.theme.set{ accent = "#112233" }"##);
+    assert_eq!(runtime.theme_overrides().len(), 1);
+    let dark: bool = runtime
+        .eval("return spotifast.theme().dark ~= nil")
+        .expect("spotifast.theme() still reads the app theme");
+    assert!(dark);
+    runtime
+        .eval::<()>("spotifast.theme.reset()")
+        .expect("reset works");
+    assert!(runtime.theme_overrides().is_empty());
+}
+
+#[test]
+fn theme_set_merges_with_the_earlier_override() {
+    let runtime = runtime(
+        r##"spotifast.theme.set{ accent = "#112233" }
+            spotifast.theme.set{ window = "#445566" }"##,
+    );
+    assert_eq!(runtime.theme_overrides().len(), 2);
+}
+
+#[test]
+fn map_palette_overrides_listed_colours_and_keeps_light_or_dark() {
+    let root = temp_root();
+    plugin(&root, "paint", r##"spotifast.theme.set{ accent = "#112233" }"##);
+    let host = host_for(&root);
+    for base in [crate::theme::Palette::dark(), crate::theme::Palette::light()] {
+        let mapped = host.map_palette(base.clone());
+        assert_eq!(mapped.accent.to_array(), [0x11, 0x22, 0x33, 255]);
+        assert_eq!(mapped.dark, base.dark);
+        assert_eq!(mapped.window, base.window);
+        assert_eq!(mapped.shadow, base.shadow);
+        assert_eq!(mapped.tint, base.tint);
+    }
+}
+
+#[test]
+fn plugin_theme_last_loaded_wins_and_a_failed_plugin_drops_its_override() {
+    let root = temp_root();
+    plugin(&root, "aaa", r##"spotifast.theme.set{ accent = "#111111" }"##);
+    plugin(
+        &root,
+        "bbb",
+        r##"spotifast.theme.set{ accent = "#222222" }
+            spotifast.on("track_changed", function() error("boom") end)"##,
+    );
+    let mut host = host_for(&root);
+    let base = crate::theme::Palette::dark();
+    assert_eq!(accent_of(&host, base.clone()), [0x22, 0x22, 0x22, 255]);
+    host.tick(seen(Some(track("spotify:track:a", "A", true))));
+    assert!(matches!(status(&host, "bbb"), Status::Failed(_)));
+    assert_eq!(accent_of(&host, base), [0x11, 0x11, 0x11, 255]);
+}
+
+#[test]
+fn app_applies_the_plugin_palette_on_track_change_and_restores_it_when_the_plugin_fails() {
+    use crate::app::{App, AppOptions};
+    use crate::paths::AppDirs;
+    use crate::settings::Settings;
+
+    let root = temp_root();
+    let config = root.join("config");
+    plugin(
+        &config.join("plugins"),
+        "paint",
+        r##"spotifast.on("track_changed", function(t)
+              if t.title == "Boom" then error("boom") end
+              spotifast.theme.set{ accent = "#112233", panel = "#0a0b0c" }
+            end)"##,
+    );
+    let mut app = App::new(
+        &crate::backend::Waker::default(),
+        AppDirs {
+            config,
+            state: root.join("state"),
+            cache: root.join("cache"),
+        },
+        Settings::default(),
+        AppOptions {
+            media_controls: false,
+            restore_sign_in: false,
+            tray: false,
+            autostart: false,
+        },
+    );
+    let ctx = egui::Context::default();
+    app.attach(&ctx);
+    let user_accent = app.palette.accent;
+    let frame = |app: &mut App| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+    };
+    crate::demo::populate(&mut app);
+    for _ in 0..2 {
+        frame(&mut app);
+        tick(&mut app);
+    }
+    frame(&mut app);
+    assert_eq!(app.palette.accent.to_array(), [0x11, 0x22, 0x33, 255]);
+    assert_eq!(app.palette.panel.to_array(), [0x0a, 0x0b, 0x0c, 255]);
+    assert_eq!(
+        ctx.global_style().visuals.panel_fill.to_array(),
+        [0x0a, 0x0b, 0x0c, 255],
+        "egui visuals follow the override"
+    );
+
+    app.plugins
+        .tick(seen(Some(track("spotify:track:boom", "Boom", true))));
+    assert!(matches!(status(&app.plugins, "paint"), Status::Failed(_)));
+    frame(&mut app);
+    assert_eq!(app.palette.accent, user_accent);
+}
