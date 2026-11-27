@@ -11,9 +11,7 @@ spotifast.on("track_changed", function(track)
   if settings.announce and session == settings.goal then
     spotifast.toast("Goal reached: " .. session .. " tracks this session")
   end
-  if spotifast.slot then
-    spotifast.anim.set("pulse", 1.1)
-  end
+  spotifast.anim.set("pulse", 1.1)
 end)
 
 spotifast.on("playback_changed", function(state)
@@ -62,8 +60,6 @@ if not spotifast.shortcut("ctrl+shift+j", function() spotifast.panel.toggle() en
   spotifast.log("ctrl+shift+j is taken")
 end
 
-if spotifast.slot then
-  spotifast.slot.wrap("cover", function()
-    return { scale = spotifast.anim.to("pulse", 1, { duration = 0.4, ease = "out" }) }
-  end)
-end
+spotifast.slot.wrap("cover", function()
+  return { scale = spotifast.anim.to("pulse", 1, { duration = 0.4, ease = "out" }) }
+end)

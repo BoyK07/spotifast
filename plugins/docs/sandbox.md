@@ -51,7 +51,7 @@ swallow a budget error.
 |---|---|
 | Instructions per call (entry file, event handlers, button, menu, shortcut, dialog and HTTP callbacks) | 2 000 000 |
 | Wall-clock time per such call | 100 ms |
-| Instructions per draw or slot callback | 250 000 |
+| Instructions per draw or slot callback (per call, not per frame) | 250 000 |
 | Wall-clock time per draw or slot callback | 50 ms |
 | Memory per plugin | 16 MiB |
 | Size of the entry file and of each required file | 1 MiB |

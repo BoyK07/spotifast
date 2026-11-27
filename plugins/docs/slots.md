@@ -40,7 +40,9 @@ Values outside the range are clamped; a value that is not a finite number
 raises an error. `info` holds `part`, `width` and `height` (of the slot's
 region), and the clock `time` and `dt`.
 
-Only pixels move: clickable areas stay where the app put them. Several plugins
+Only pixels move: clickable areas stay where the app put them, so a lasting
+offset or scale on the playbar or lyrics makes clicks miss. Use wrap for
+short effects. Several plugins
 can wrap the same slot: offsets add, scales and opacities multiply. One
 wrapper per slot per plugin; registering again replaces it.
 
@@ -81,8 +83,9 @@ Rules:
   recently wins.
 - If the replacement raises an error, the plugin is disabled and the app
   draws the built-in slot.
-- Draw callbacks for slots run under the draw budget (see
-  [Sandbox](sandbox.md)).
+- Slot callbacks run under the draw budget: 250 000 instructions and 50 ms
+  per call, not per frame, so a plugin with several callbacks can use
+  several budgets in one frame (see [Sandbox](sandbox.md)).
 - While a plugin draws a slot, wrappers are not consulted for it.
 
 ## Animation

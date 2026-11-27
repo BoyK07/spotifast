@@ -300,10 +300,9 @@ URL are accepted, and anything else raises an error:
 Images load asynchronously through the app's own cache and show a
 placeholder until they arrive. Plugins cannot draw arbitrary web images.
 
-Limits: a callback may draw at most 32 different images per frame, and at
-most 4 it has not drawn recently per frame (the rest are skipped for that
-frame and appear on later ones). The app remembers the last 256 images a
-plugin drew.
+Limits: at most 32 different images per frame, and at most 4 per frame that
+the plugin has not drawn among its last 256 images. Draws over a limit are
+skipped silently (no error) and show up on later frames.
 
 ```lua
 spotifast.panel.set("Cover", function(ui, painter, info)
@@ -342,4 +341,4 @@ end)
 | Text per call | 2000 characters (longer is cut) |
 | Font size | 1 to 512 |
 | Stroke width | 0 to 64 |
-| Instructions per draw callback | 250 000, or 50 ms |
+| Instructions per draw callback | 250 000, or 50 ms, per call (not per frame) |

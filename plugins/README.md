@@ -57,6 +57,7 @@ current host (plugin API version 1) provides.
 
 The plugin catalog format is described in [CATALOG.md](CATALOG.md). Working
 plugins to read: [`hello`](hello) (smallest possible) and
+[`slide-cover`](slide-cover) (a slot wrapper) and
 [`listening-log`](listening-log) (events, storage, settings, a panel, a
 button, a shortcut and a slot).
 
