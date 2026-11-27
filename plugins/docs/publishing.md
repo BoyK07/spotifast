@@ -10,7 +10,8 @@ The exact format of the index and of the zip files is in
 
 - `plugin.toml` has a real `name`, `description`, `author` and a `version`
   you will bump for every release (dotted numbers such as `1.2.3`; the
-  catalog compares them).
+  catalog compares them). A version is at most 40 characters of letters,
+  digits, `.`, `+` and `-`: it ends up in file names and URLs.
 - The folder name equals the `id` (lowercase letters, digits, `-`, `_`; at
   most 64).
 - It works after Settings, Plugins, Reload, and again after a restart.
@@ -89,6 +90,10 @@ an absolute path, a drive letter, a backslash, a stream (`:`) or a Windows
 device name, or contains another plugin id or version than the entry names, or
 no entry file. A failed install or update leaves the installed version as it
 was.
+
+An install never replaces a folder the owner put in the plugins folder by hand
+(the name is compared without regard to letter case): only a plugin that came
+from the catalog is updated in place.
 
 ## Limitations to mention to your users
 
