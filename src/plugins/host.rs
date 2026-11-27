@@ -1,12 +1,19 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::events::{Event, EventTracker};
-use super::manifest::Manifest;
+use serde_json::Value;
+
+use super::events::{Event, EventTracker, replay};
+use super::local::Local;
+use super::manifest::{Manifest, Setting};
+use super::net::{Dispatcher, Done};
+use super::permissions::{self, Approval};
 use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
 use super::state::State;
+use super::storage::{Storage, StorageData, WRITE_DELAY};
 
 mod extend;
 mod slots;
@@ -39,9 +46,30 @@ pub enum Notice {
     Disabled { plugin: String, error: String },
 }
 
+/// Something the owner asked for from inside the settings view. The view
+/// only queues it; the app applies it in the plugins tick.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    Enable(String, bool),
+    Reload(String),
+    ReloadAll,
+    /// Allow (true) or deny (false) the network access a plugin asks for.
+    Network(String, bool),
+    Setting {
+        id: String,
+        key: String,
+        value: Value,
+    },
+    /// Handled by the app, which owns the folder location.
+    OpenFolder,
+}
+
 struct Plugin {
     info: PluginInfo,
     runtime: Option<Runtime>,
+    local: Local,
+    /// Events for this plugin alone, delivered on the next tick.
+    inbox: Vec<Event>,
 }
 
 /// Owns every loaded plugin. Lives in `App`.
@@ -59,6 +87,11 @@ pub struct PluginHost {
     last_tick: Option<Instant>,
     /// Plugin code the person's last frame asked to run.
     queued: Vec<crate::plugins::Call>,
+    requests: Vec<Request>,
+    /// Where plugin storage files live; `None` keeps storage in memory.
+    storage_dir: Option<PathBuf>,
+    storages: HashMap<String, Storage>,
+    pub(super) net: Dispatcher,
 }
 
 impl PluginHost {
@@ -68,7 +101,13 @@ impl PluginHost {
         self.reload_all();
     }
 
-    /// Replaces the stored choices (which plugins are enabled).
+    /// Keeps each plugin's stored values in `<dir>/<id>.json`.
+    pub fn set_storage_dir(&mut self, dir: PathBuf) {
+        self.storage_dir = Some(dir);
+    }
+
+    /// Replaces the stored choices (which plugins are enabled, their
+    /// settings).
     pub fn set_state(&mut self, state: State) {
         self.state = state;
     }
@@ -76,6 +115,49 @@ impl PluginHost {
     /// Whether the owner wants `id` running.
     pub fn is_enabled(&self, id: &str) -> bool {
         self.state.enabled(id)
+    }
+
+    /// What the owner decided about the network access `id` asks for.
+    pub fn network_approval(&self, id: &str) -> Approval {
+        permissions::approval(
+            &self.declared_hosts(id),
+            self.state.network_grant(id).as_deref(),
+        )
+    }
+
+    /// The hosts `id` asks to reach.
+    pub fn declared_hosts(&self, id: &str) -> Vec<String> {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.info.id == id)
+            .and_then(|plugin| plugin.info.manifest.as_ref())
+            .map(|manifest| manifest.permissions.network.clone())
+            .unwrap_or_default()
+    }
+
+    /// Records the owner's decision. Revoking restarts the plugin, which
+    /// drops its pending requests.
+    pub fn set_network_approval(&mut self, id: &str, granted: bool) {
+        let hosts = if granted {
+            self.declared_hosts(id)
+        } else {
+            Vec::new()
+        };
+        let changed = self.state.set_network_grant(id, &hosts);
+        self.state_unsaved |= changed;
+        if changed && !granted {
+            self.reload(id);
+        }
+    }
+
+    /// Plugin requests follow the app's proxy settings.
+    pub fn set_proxy(&mut self, proxy: &crate::settings::ProxyConfig) {
+        self.net.set_proxy(proxy);
+    }
+
+    /// Whether plugin requests are still running.
+    pub fn net_busy(&self) -> bool {
+        self.net.busy()
     }
 
     /// Switches a plugin on or off and applies it at once. Switching a
@@ -92,6 +174,127 @@ impl PluginHost {
             return None;
         }
         self.state.encode()
+    }
+
+    /// Queues a request from the settings view for the next tick.
+    pub fn request(&mut self, request: Request) {
+        if let Request::Setting { id, key, .. } = &request {
+            self.requests.retain(|queued| {
+                !matches!(queued, Request::Setting { id: queued_id, key: queued_key, .. }
+                    if queued_id == id && queued_key == key)
+            });
+        }
+        self.requests.push(request);
+    }
+
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// Carries out a request. `OpenFolder` is the app's to carry out.
+    pub fn apply(&mut self, request: Request) {
+        match request {
+            Request::Enable(id, enabled) => self.set_enabled(&id, enabled),
+            Request::Reload(id) => self.reload(&id),
+            Request::ReloadAll => self.reload_all(),
+            Request::Network(id, granted) => self.set_network_approval(&id, granted),
+            Request::Setting { id, key, value } => self.set_setting(&id, &key, &value),
+            Request::OpenFolder => {}
+        }
+    }
+
+    /// The settings a plugin declares with their current values.
+    pub fn setting_values(&self, id: &str) -> Vec<(Setting, Value)> {
+        let Some(manifest) = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.info.id == id)
+            .and_then(|plugin| plugin.info.manifest.as_ref())
+        else {
+            return Vec::new();
+        };
+        manifest
+            .settings
+            .iter()
+            .map(|setting| {
+                let value = setting.resolve(self.state.setting(id, &setting.key));
+                (setting.clone(), value)
+            })
+            .collect()
+    }
+
+    /// Stores a new value for one of the plugin's settings (anything that
+    /// does not fit the schema is ignored) and tells the running plugin.
+    pub fn set_setting(&mut self, id: &str, key: &str, value: &Value) {
+        let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.info.id == id) else {
+            return;
+        };
+        let Some(setting) = plugin
+            .info
+            .manifest
+            .as_ref()
+            .and_then(|manifest| manifest.settings.iter().find(|setting| setting.key == key))
+        else {
+            return;
+        };
+        let Some(value) = setting.kind.coerce(value) else {
+            return;
+        };
+        if value == setting.resolve(self.state.setting(id, key)) {
+            return;
+        }
+        self.state_unsaved |= self.state.set_setting(id, key, value.clone());
+        plugin
+            .local
+            .values
+            .borrow_mut()
+            .insert(key.to_owned(), value.clone());
+        if plugin.runtime.is_some() {
+            plugin.inbox.push(Event::SettingChanged {
+                key: key.to_owned(),
+                value,
+            });
+        }
+    }
+
+    /// The files to write for storage that changed a moment ago, or at all
+    /// when `all` is set (at exit).
+    pub fn take_unsaved_storage(&mut self, all: bool) -> Vec<(PathBuf, String)> {
+        let delay = if all { Duration::ZERO } else { WRITE_DELAY };
+        self.take_unsaved_storage_at(Instant::now(), delay)
+    }
+
+    pub(super) fn take_unsaved_storage_at(
+        &mut self,
+        now: Instant,
+        delay: Duration,
+    ) -> Vec<(PathBuf, String)> {
+        let Some(dir) = &self.storage_dir else {
+            return Vec::new();
+        };
+        self.storages
+            .iter()
+            .filter_map(|(id, storage)| {
+                let text = storage.borrow_mut().take_unsaved(now, delay)?;
+                Some((dir.join(format!("{id}.json")), text))
+            })
+            .collect()
+    }
+
+    /// The storage of plugin `id`, read from disk the first time.
+    fn storage_for(&mut self, id: &str) -> Storage {
+        if let Some(storage) = self.storages.get(id) {
+            return Rc::clone(storage);
+        }
+        let data = self
+            .storage_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read_to_string(dir.join(format!("{id}.json"))).ok())
+            .map(|text| StorageData::parse(&text))
+            .unwrap_or_default();
+        let storage = Storage::new(std::cell::RefCell::new(data));
+        self.storages.insert(id.to_owned(), Rc::clone(&storage));
+        storage
     }
 
     /// Rescans the plugins folder and starts every enabled plugin afresh.
@@ -111,7 +314,8 @@ impl PluginHost {
         let mut seen = HashSet::new();
         for folder in folders {
             let enabled = self.state.enabled(&folder);
-            let plugin = self.load_plugin(&self.dir.join(&folder), &folder, enabled, &mut seen);
+            let dir = self.dir.join(&folder);
+            let plugin = self.load_plugin(&dir, &folder, enabled, &mut seen);
             self.adopt(plugin);
         }
     }
@@ -130,10 +334,11 @@ impl PluginHost {
         }
         let mut seen = HashSet::new();
         let enabled = self.state.enabled(id);
-        let plugin = self.load_plugin(&dir, id, enabled, &mut seen);
+        let mut plugin = self.load_plugin(&dir, id, enabled, &mut seen);
         self.announce(&plugin);
         self.started.retain(|started| started != id);
         self.started.push(id.to_owned());
+        self.catch_up(&mut plugin);
         self.plugins[at] = plugin;
     }
 
@@ -145,13 +350,16 @@ impl PluginHost {
     /// loading that still wait for delivery. Lets the app skip building
     /// observations nobody reads.
     pub fn needs_tick(&self) -> bool {
-        !self.notices.is_empty() || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
+        !self.notices.is_empty()
+            || self.net.busy()
+            || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
     }
 
-    /// Whether the app should build an observation now: pending notices
-    /// always, otherwise at most once per [`MIN_TICK_SPACING`].
+    /// Whether the app should build an observation now: pending notices or events for a plugin are
+    /// always due, otherwise at most once per [`MIN_TICK_SPACING`].
     pub fn due(&self, at: Instant) -> bool {
         !self.notices.is_empty()
+            || self.plugins.iter().any(|plugin| !plugin.inbox.is_empty())
             || self.needs_tick()
                 && self
                     .last_tick
@@ -196,19 +404,91 @@ impl PluginHost {
 
     pub(super) fn tick_at(&mut self, observation: Observation, at: Instant) -> Vec<Notice> {
         self.last_tick = Some(at);
+        self.deliver_net_results();
         let events = self.tracker.update(&observation, at);
         self.link.observe(observation);
         for plugin in &mut self.plugins {
-            Self::deliver(plugin, &events, &mut self.notices);
+            let inbox = std::mem::take(&mut plugin.inbox);
+            Self::deliver(plugin, events.iter().chain(&inbox), &mut self.notices);
         }
+        self.start_net_requests();
         std::mem::take(&mut self.notices)
     }
 
-    fn deliver(plugin: &mut Plugin, events: &[Event], notices: &mut Vec<Notice>) {
+    /// Hands the results of finished requests to their plugins.
+    fn deliver_net_results(&mut self) {
+        for Done {
+            plugin,
+            id,
+            outcome,
+        } in self.net.finished()
+        {
+            let Some(target) = self.plugins.iter_mut().find(|p| p.info.id == plugin) else {
+                continue;
+            };
+            Self::run_on(target, &mut self.notices, |runtime| {
+                runtime.deliver_http(id, &outcome)
+            });
+        }
+    }
+
+    /// Starts the requests plugins queued, or answers them with an error
+    /// when their URL or number is not allowed.
+    fn start_net_requests(&mut self) {
+        for index in 0..self.plugins.len() {
+            let id = self.plugins[index].info.id.clone();
+            let allowed = permissions::allowed_hosts(
+                &self.declared_hosts(&id),
+                self.state.network_grant(&id).as_deref(),
+            );
+            let Some(runtime) = &self.plugins[index].runtime else {
+                continue;
+            };
+            let refused: Vec<_> = runtime
+                .take_requests()
+                .into_iter()
+                .filter_map(|request| {
+                    let request_id = request.id;
+                    self.net
+                        .start(&id, request, &allowed)
+                        .err()
+                        .map(|error| (request_id, Err(error)))
+                })
+                .collect();
+            for (request_id, outcome) in refused {
+                Self::run_on(&mut self.plugins[index], &mut self.notices, |runtime| {
+                    runtime.deliver_http(request_id, &outcome)
+                });
+            }
+        }
+    }
+
+    /// Runs `call` on the plugin's runtime; an error stops the plugin.
+    fn run_on(
+        plugin: &mut Plugin,
+        notices: &mut Vec<Notice>,
+        call: impl FnOnce(&Runtime) -> Result<(), String>,
+    ) {
         let Some(runtime) = &plugin.runtime else {
             return;
         };
-        let failure = events.iter().find_map(|event| runtime.emit(event).err());
+        let failure = call(runtime).err();
+        Self::collect_toasts(&plugin.info.id, runtime, notices);
+        if let Some(error) = failure {
+            Self::disable(plugin, error, notices);
+        }
+    }
+
+    fn deliver<'a>(
+        plugin: &mut Plugin,
+        events: impl Iterator<Item = &'a Event>,
+        notices: &mut Vec<Notice>,
+    ) {
+        let Some(runtime) = &plugin.runtime else {
+            return;
+        };
+        let mut events = events;
+        let failure = events.find_map(|event| runtime.emit(event).err());
         Self::collect_toasts(&plugin.info.id, runtime, notices);
         if let Some(error) = failure {
             Self::disable(plugin, error, notices);
@@ -236,10 +516,21 @@ impl PluginHost {
         );
     }
 
-    fn adopt(&mut self, plugin: Plugin) {
+    fn adopt(&mut self, mut plugin: Plugin) {
         self.announce(&plugin);
         self.started.push(plugin.info.id.clone());
+        self.catch_up(&mut plugin);
         self.plugins.push(plugin);
+    }
+
+    /// Gives a plugin that just started the current track and lyrics, which
+    /// it would otherwise only learn about at the next change.
+    fn catch_up(&mut self, plugin: &mut Plugin) {
+        if plugin.runtime.is_none() {
+            return;
+        }
+        let events = replay(&self.link.observed());
+        Self::deliver(plugin, events.iter(), &mut self.notices);
     }
 
     /// Queues what a freshly loaded plugin already asked for or failed with.
@@ -255,53 +546,71 @@ impl PluginHost {
         }
     }
 
+    /// Starts the plugin in `dir` when `enabled`. A plugin the owner has
+    /// switched off stays quietly disabled even when its files are broken;
+    /// the problem shows once the owner switches it on.
     fn load_plugin(
-        &self,
+        &mut self,
         dir: &Path,
         folder: &str,
         enabled: bool,
         seen: &mut HashSet<String>,
     ) -> Plugin {
-        let failed = |manifest: Option<Manifest>, error: String| Plugin {
+        let mut local = Local {
+            storage: self.storage_for(folder),
+            ..Local::default()
+        };
+        let plugin = |manifest: Option<Manifest>, status: Status, local: Local| Plugin {
             info: PluginInfo {
                 id: folder.to_owned(),
                 manifest,
-                status: Status::Failed(error),
+                status,
             },
             runtime: None,
+            local,
+            inbox: Vec::new(),
+        };
+        let broken = |manifest: Option<Manifest>, error: String, local: Local| {
+            let status = if enabled {
+                Status::Failed(error)
+            } else {
+                Status::Disabled
+            };
+            plugin(manifest, status, local)
         };
         let manifest = match Self::read_manifest(dir) {
             Ok(manifest) => manifest,
-            Err(error) => return failed(None, error),
+            Err(error) => return broken(None, error, local),
         };
         if manifest.id != folder {
             let error = format!("folder name must match the plugin id {:?}", manifest.id);
-            return failed(Some(manifest), error);
+            return broken(Some(manifest), error, local);
         }
         if !seen.insert(manifest.id.clone()) {
-            return failed(Some(manifest), "duplicate plugin id".to_owned());
+            return broken(Some(manifest), "duplicate plugin id".to_owned(), local);
         }
+        local.values = Rc::new(std::cell::RefCell::new(self.current_values(&manifest)));
         if !enabled {
-            return Plugin {
-                info: PluginInfo {
-                    id: manifest.id.clone(),
-                    manifest: Some(manifest),
-                    status: Status::Disabled,
-                },
-                runtime: None,
-            };
+            return plugin(Some(manifest), Status::Disabled, local);
         }
-        match Runtime::start(&manifest.id, dir, &manifest.entry, &self.link) {
+        match Runtime::start(&manifest.id, dir, &manifest.entry, &self.link, &local) {
             Ok(runtime) => Plugin {
-                info: PluginInfo {
-                    id: manifest.id.clone(),
-                    manifest: Some(manifest),
-                    status: Status::Running,
-                },
                 runtime: Some(runtime),
+                ..plugin(Some(manifest), Status::Running, local)
             },
-            Err(error) => failed(Some(manifest), error),
+            Err(error) => broken(Some(manifest), error, local),
         }
+    }
+
+    fn current_values(&self, manifest: &Manifest) -> BTreeMap<String, Value> {
+        manifest
+            .settings
+            .iter()
+            .map(|setting| {
+                let value = setting.resolve(self.state.setting(&manifest.id, &setting.key));
+                (setting.key.clone(), value)
+            })
+            .collect()
     }
 
     fn read_manifest(dir: &Path) -> Result<Manifest, String> {
