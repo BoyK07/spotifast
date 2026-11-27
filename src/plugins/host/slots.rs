@@ -15,15 +15,21 @@ impl PluginHost {
         })
     }
 
+    /// The plugin owning the open panel. An owner that no longer runs or no
+    /// longer registers a panel loses it, so a reload never reopens it.
     fn panel_plugin(&self) -> Option<&Plugin> {
         let owner = self.link.panel().owner()?;
-        self.plugins.iter().find(|plugin| {
+        let found = self.plugins.iter().find(|plugin| {
             plugin.info.id == owner
                 && plugin
                     .runtime
                     .as_ref()
                     .is_some_and(|runtime| runtime.has(Surface::Panel))
-        })
+        });
+        if found.is_none() {
+            self.link.panel().close();
+        }
+        found
     }
 
     /// Whether a plugin's panel is open and its plugin still runs.

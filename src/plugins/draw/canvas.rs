@@ -20,6 +20,8 @@ use crate::theme::{self, Icon, Palette};
 const MAX_CALLS: u32 = 10_000;
 const MAX_INPUT_CHARS: usize = 2_000;
 const MAX_STROKE: f32 = 64.0;
+/// Layouts one callback may nest inside each other.
+const MAX_NESTING: u32 = 32;
 
 /// What a draw callback draws into.
 pub struct Target<'a> {
@@ -38,6 +40,7 @@ struct Canvas<'a> {
     /// Coordinates plugins pass are relative to this point.
     origin: Pos2,
     calls: Rc<Cell<u32>>,
+    depth: u32,
     hits: u32,
 }
 
@@ -63,6 +66,7 @@ pub fn call(lua: &Lua, function: &Function, target: Target<'_>) -> mlua::Result<
         now_art: now_art.map(str::to_owned),
         origin,
         calls: Rc::new(Cell::new(MAX_CALLS)),
+        depth: 0,
         hits: 0,
     };
     run(lua, canvas, |ui, painter| {
@@ -190,6 +194,15 @@ fn nest(
     layout: impl FnOnce(&mut Ui, &mut dyn FnMut(&mut Ui)),
 ) -> mlua::Result<()> {
     let mut parent = shared.try_borrow_mut().map_err(|_| busy())?;
+    let left = parent.calls.get();
+    if left == 0 {
+        return Err(mlua::Error::runtime("too many draw calls in one frame"));
+    }
+    parent.calls.set(left - 1);
+    if parent.depth >= MAX_NESTING {
+        return Err(mlua::Error::runtime("layouts are nested too deeply"));
+    }
+    let depth = parent.depth + 1;
     let (palette, art, calls) = (parent.palette, parent.art, Rc::clone(&parent.calls));
     let now_art = parent.now_art.clone();
     let mut outcome = Ok(());
@@ -201,6 +214,7 @@ fn nest(
             art,
             now_art: now_art.clone(),
             calls: Rc::clone(&calls),
+            depth,
             hits: 0,
         };
         outcome = run(lua, canvas, |ui, painter| body.call::<()>((ui, painter)));

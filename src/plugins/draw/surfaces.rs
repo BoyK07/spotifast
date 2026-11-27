@@ -19,9 +19,12 @@ const PANEL_DEFAULT_WIDTH: f32 = 360.0;
 /// this pace.
 const REPAINT_EVERY: Duration = Duration::from_millis(33);
 
-/// Draws every plugin's overlay above the app's content and below toasts.
+/// Draws every plugin's overlay above the app's content and below dialogs,
+/// the update window and toasts. It only paints: it takes no input, so the
+/// app underneath stays clickable, and it is skipped while a dialog or the
+/// update window is open.
 pub fn overlay(app: &mut App, ctx: &egui::Context) {
-    if !app.plugins.draws_overlay() {
+    if !app.plugins.draws_overlay() || app.dialog.is_some() || app.show_update {
         return;
     }
     let screen = ctx.content_rect();
@@ -29,7 +32,8 @@ pub fn overlay(app: &mut App, ctx: &egui::Context) {
     let art = app.backend.art();
     app.plugins.draw_overlay(|plugin, runtime, now_art| {
         egui::Area::new(Id::new(("plugin-overlay", plugin)))
-            .order(Order::Foreground)
+            .order(Order::Middle)
+            .interactable(false)
             .fixed_pos(screen.min)
             .constrain(false)
             .show(ctx, |ui| {

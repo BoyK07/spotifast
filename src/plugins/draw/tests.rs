@@ -304,7 +304,7 @@ fn overlay_layer_sits_above_the_content_and_below_toasts() {
         .position(|layer| layer.id == egui::Id::new("toasts"));
     let content = order
         .iter()
-        .position(|layer| layer.order == egui::Order::Middle);
+        .rposition(|layer| layer.order == egui::Order::Background);
     let (overlay, toasts) = (
         overlay.expect("overlay layer"),
         toasts.expect("toast layer"),
@@ -417,4 +417,61 @@ fn colours_accept_hex_and_component_tables_only() {
     assert!(value("'#éééé'").is_err());
     assert!(value("{1, 2}").is_err());
     assert!(value("5").is_err());
+}
+
+#[test]
+fn deeply_nested_layouts_fail_the_plugin_and_the_host_survives() {
+    let deep = r##"
+        local function dive(ui)
+          ui:horizontal(function(inner) dive(inner) end)
+        end
+        spotifast.panel.set("Deep", function(ui) dive(ui) end)
+        spotifast.panel.open()
+    "##;
+    let fine = r##"spotifast.overlay(function() spotifast.toast("fine drew") end)"##;
+    let (mut app, ctx) = app_with(&[("deep", deep), ("fine", fine)]);
+    frames(&mut app, &ctx, 3);
+    assert!(failure(&app, "deep").is_some_and(|error| error.contains("nested too deeply")));
+    assert_eq!(failure(&app, "fine"), None);
+    assert!(toasted(&app, "fine drew"));
+}
+
+#[test]
+fn a_flood_of_nested_layouts_fails_the_plugin() {
+    let wide = r##"
+        spotifast.panel.set("Wide", function(ui)
+          for _ = 1, 10001 do ui:horizontal(function() end) end
+        end)
+        spotifast.panel.open()
+    "##;
+    let (mut app, ctx) = app_with(&[("wide", wide)]);
+    frames(&mut app, &ctx, 3);
+    let error = failure(&app, "wide");
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|error| error.contains("too many draw calls") || error.contains("budget")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn overlay_is_skipped_while_a_dialog_is_open_and_never_takes_input() {
+    let lua = r##"spotifast.overlay(function(ui, painter)
+        painter:rect(0, 0, 2000, 2000, "#ff000040")
+        spotifast.toast("overlay drew")
+    end)"##;
+    let (mut app, ctx) = app_with(&[("cover", lua)]);
+    app.dialog = Some(crate::model::Dialog::Shortcuts);
+    frames(&mut app, &ctx, 3);
+    assert!(!toasted(&app, "overlay drew"), "no overlay over a dialog");
+
+    app.dialog = None;
+    frames(&mut app, &ctx, 3);
+    assert!(toasted(&app, "overlay drew"));
+    let layer = ctx.layer_id_at(egui::pos2(500.0, 300.0));
+    assert!(
+        layer.is_none_or(|layer| layer.id != egui::Id::new(("plugin-overlay", "cover"))),
+        "the overlay must not capture pointer input: {layer:?}"
+    );
 }

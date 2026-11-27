@@ -88,7 +88,9 @@ impl PanelState {
     }
 
     pub fn close(&self) {
-        self.0.borrow_mut().owner = None;
+        let mut slot = self.0.borrow_mut();
+        slot.owner = None;
+        slot.opened = false;
     }
 
     fn is_open_for(&self, plugin: &str) -> bool {

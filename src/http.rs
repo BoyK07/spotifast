@@ -93,7 +93,7 @@ pub(crate) fn leaves_spotify_cdn(previous: &[reqwest::Url], next: &reqwest::Url)
 /// those hosts; everything else keeps reqwest's default limit.
 fn redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 10 {
+        if attempt.previous().len() > 10 {
             attempt.error("too many redirects")
         } else if leaves_spotify_cdn(attempt.previous(), attempt.url()) {
             attempt.stop()
