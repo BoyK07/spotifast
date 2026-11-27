@@ -14583,7 +14583,8 @@ impl App {
         self.handle_notch_commands();
         self.tick(ctx);
         self.note_listening();
-        crate::plugins::tick(self, ctx);
+        crate::plugins::tick(self);
+        crate::plugins::keep_awake(self, ctx);
         // MilkDrop runs in a child process and can outlive the main window.
         // Poll it before applying actions because its keys produce actions.
         #[cfg(feature = "milkdrop")]

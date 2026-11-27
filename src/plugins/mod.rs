@@ -209,11 +209,8 @@ fn observe(app: &mut App) -> Observation {
 
 /// Per-tick hook: derives events from what the app shows, runs the plugins
 /// and applies what they asked for.
-pub fn tick(app: &mut App, ctx: &egui::Context) {
+pub fn tick(app: &mut App) {
     app.plugins.set_proxy(&app.applied_proxy);
-    if app.plugins.net_busy() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    }
     if !app.plugins.due(std::time::Instant::now()) {
         return;
     }
@@ -229,6 +226,14 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     }
     for control in app.plugins.take_controls() {
         app.actions.push(control_action(control));
+    }
+}
+
+/// Keeps frames coming while a plugin's request runs, so its result is
+/// delivered without waiting for input.
+pub fn keep_awake(app: &App, ctx: &egui::Context) {
+    if app.plugins.net_busy() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
