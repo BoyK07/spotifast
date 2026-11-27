@@ -6,6 +6,7 @@ use std::rc::Rc;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value, Variadic};
 
 use super::events::{EVENT_NAMES, Event};
+use super::local::{self, Local};
 use super::manifest::API_VERSION;
 use super::player::{self, Link};
 
@@ -18,7 +19,13 @@ pub type Toasts = Rc<RefCell<Vec<String>>>;
 
 /// Installs `spotifast` and returns the table the handlers are stored in
 /// (event name -> list of functions).
-pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts, link: &Link) -> mlua::Result<Table> {
+pub fn install(
+    lua: &Lua,
+    plugin_id: &str,
+    toasts: &Toasts,
+    link: &Link,
+    own: &Local,
+) -> mlua::Result<Table> {
     let handlers = lua.create_table()?;
     let api = lua.create_table()?;
     api.set("api_version", API_VERSION)?;
@@ -65,6 +72,7 @@ pub fn install(lua: &Lua, plugin_id: &str, toasts: &Toasts, link: &Link) -> mlua
     api.set("json", json_helpers(lua)?)?;
     api.set("text", text_helpers(lua)?)?;
     player::install(lua, &api, link)?;
+    local::install(lua, &api, own)?;
 
     lua.globals().set("spotifast", api)?;
     Ok(handlers)
@@ -157,6 +165,10 @@ pub fn payload(lua: &Lua, event: &Event) -> mlua::Result<Table> {
         }
         Event::ThemeChanged { dark } => table.set("dark", *dark)?,
         Event::WindowChanged(window) => table.set("window", window.as_str())?,
+        Event::SettingChanged { key, value } => {
+            table.set("key", key.as_str())?;
+            table.set("value", lua.to_value(value)?)?;
+        }
     }
     Ok(table)
 }

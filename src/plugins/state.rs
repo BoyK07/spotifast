@@ -40,6 +40,31 @@ impl State {
         changed
     }
 
+    /// What `plugins.json` holds for one setting of a plugin.
+    pub fn setting(&self, id: &str, key: &str) -> Option<&Value> {
+        self.root
+            .get("plugins")?
+            .as_object()?
+            .get(id)?
+            .as_object()?
+            .get("settings")?
+            .as_object()?
+            .get(key)
+    }
+
+    /// Returns whether the stored value changed.
+    pub fn set_setting(&mut self, id: &str, key: &str, value: Value) -> bool {
+        let changed = self.setting(id, key) != Some(&value);
+        with_object(&mut self.root, "plugins", |plugins| {
+            with_object(plugins, id, |entry| {
+                with_object(entry, "settings", |settings| {
+                    settings.insert(key.to_owned(), value);
+                });
+            });
+        });
+        changed
+    }
+
     pub fn encode(&self) -> Option<String> {
         serde_json::to_string_pretty(&self.root).ok()
     }
