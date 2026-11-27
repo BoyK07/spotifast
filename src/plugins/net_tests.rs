@@ -443,8 +443,7 @@ fn response_larger_than_the_limit_is_an_error_whether_or_not_the_size_is_announc
     );
     let mut host = host_granted(&root, "big", &["127.0.0.1"], &lua);
     host.net.limits.max_response = 1000;
-    for _ in 0..2 {
-        let result = next_toast(&mut host);
+    for result in toasts_until(&mut host, 2) {
         assert!(
             result.contains("response is larger than 1000 bytes"),
             "{result}"
