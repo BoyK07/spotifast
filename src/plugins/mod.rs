@@ -154,7 +154,11 @@ pub fn page_exists(host: &PluginHost, page: &crate::model::Page) -> bool {
 
 /// How tall the open plugin windows make the mini player, in skin pixels.
 pub fn mini_height(app: &App) -> u32 {
-    app.plugins.mini_windows().iter().map(|(_, height)| height).sum()
+    app.plugins
+        .mini_windows()
+        .iter()
+        .map(|(_, height)| height)
+        .sum()
 }
 
 fn observe(app: &mut App) -> Observation {
@@ -232,7 +236,8 @@ pub fn tick(app: &mut App) {
         app.show_friends_panel = false;
     }
     for plugin in app.plugins.take_page_requests() {
-        app.actions.push(Action::Open(crate::model::Page::Plugin(plugin)));
+        app.actions
+            .push(Action::Open(crate::model::Page::Plugin(plugin)));
     }
     if !app.plugins.due(std::time::Instant::now()) {
         return;

@@ -356,7 +356,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     let unit = unit(app, &ctx);
     let plugin_height = crate::plugins::mini_height(app) as f32 * unit;
-    fit_window(&ctx, window_size(&app.settings, unit) + vec2(0.0, plugin_height));
+    fit_window(
+        &ctx,
+        window_size(&app.settings, unit) + vec2(0.0, plugin_height),
+    );
     let origin = ui.max_rect().min;
     let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
     super::keys::handle(app, &ctx);

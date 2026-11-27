@@ -23,7 +23,7 @@ use mlua::{Function, Lua, Table};
 use super::player::Link;
 
 pub use surfaces::{mini_windows, overlay, page, panel};
-pub use windows::{MINI_MAX_HEIGHT, NavState};
+pub use windows::NavState;
 
 pub(super) use canvas::{Target, call};
 

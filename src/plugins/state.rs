@@ -43,7 +43,9 @@ impl State {
     /// The width the person gave the plugin panel; 0 until they drag it.
     pub fn panel_width(&self) -> f32 {
         let width = self.root.get("panel_width").and_then(Value::as_f64);
-        width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(0.0) as f32
+        width
+            .filter(|width| width.is_finite() && *width > 0.0)
+            .unwrap_or(0.0) as f32
     }
 
     /// Returns whether the stored width changed.

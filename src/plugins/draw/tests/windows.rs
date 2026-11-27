@@ -216,7 +216,9 @@ fn mini_window_is_not_drawn_in_the_big_window_or_while_closed() {
 
 #[test]
 fn mini_window_toggle_is_kept_in_plugins_json_across_restarts() {
-    let lua = format!("{MINI_PLUGIN}\nspotifast.on(\"track_changed\", function() spotifast.mini.toggle() end)");
+    let lua = format!(
+        "{MINI_PLUGIN}\nspotifast.on(\"track_changed\", function() spotifast.mini.toggle() end)"
+    );
     let root = root_with(&[("mini", &lua)]);
     let (mut app, ctx) = start(&root, mini_settings());
     frames(&mut app, &ctx, 4);
@@ -261,9 +263,12 @@ fn mini_window_height_is_clamped_and_must_be_a_number() {
         spotifast.mini.set(100000, function() end)
         spotifast.mini.open()
     "##;
-    let root = root_with(&[("tall", lua), ("nan", "spotifast.mini.set(0/0, function() end)")]);
+    let root = root_with(&[
+        ("tall", lua),
+        ("nan", "spotifast.mini.set(0/0, function() end)"),
+    ]);
     let (app, _ctx) = start(&root, mini_settings());
-    assert_eq!(mini_height(&app), super::super::MINI_MAX_HEIGHT);
+    assert_eq!(mini_height(&app), super::super::windows::MINI_MAX_HEIGHT);
     assert!(super::failure(&app, "nan").is_some());
 }
 
@@ -294,7 +299,10 @@ fn opening_the_plugin_panel_leaves_queue_state_alone_until_the_tick_applies_it()
     );
     output.textures_delta.clear();
     assert!(app.show_queue_panel, "the draw pass left the queue open");
-    assert!(!toasted(&app, "panel-drawn"), "the panel waits for the tick");
+    assert!(
+        !toasted(&app, "panel-drawn"),
+        "the panel waits for the tick"
+    );
 
     tick(&mut app);
     assert!(!app.show_queue_panel, "the tick closed it");
