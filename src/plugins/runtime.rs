@@ -16,6 +16,7 @@ use super::api::{self, Toasts};
 use super::draw::{self, Surface, Target};
 use super::events::Event;
 use super::local::Local;
+use super::net::{self, Calls, Outcome, Request};
 use super::player::Link;
 use super::theme::Overrides;
 
@@ -92,6 +93,7 @@ pub struct Runtime {
     toasts: Toasts,
     overrides: Overrides,
     draw: Rc<draw::Registry>,
+    net: Calls,
 }
 
 impl Runtime {
@@ -114,17 +116,18 @@ impl Runtime {
         let guard = Rc::new(Guard::new());
         let overrides = Overrides::default();
 
-        let setup = || -> mlua::Result<(Table, Rc<draw::Registry>)> {
+        let setup = || -> mlua::Result<(Table, Rc<draw::Registry>, Calls)> {
             restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
             lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
             let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides, own)?;
             let draw = draw::install(&lua, plugin_id, link)?;
+            let calls = net::install(&lua)?;
             install_require(&lua, root.clone())?;
-            Ok((handlers, draw))
+            Ok((handlers, draw, calls))
         };
-        let (handlers, draw) = setup().map_err(|error| error.to_string())?;
+        let (handlers, draw, net) = setup().map_err(|error| error.to_string())?;
         let runtime = Self {
             lua,
             handlers,
@@ -132,6 +135,7 @@ impl Runtime {
             toasts,
             overrides,
             draw,
+            net,
         };
         runtime.run_file(&entry)?;
         Ok(runtime)
@@ -204,6 +208,19 @@ impl Runtime {
         };
         self.guard.arm();
         draw::call(&self.lua, &function, target).map_err(|error| error.to_string())
+    }
+
+    /// HTTP requests the plugin queued since the last call.
+    pub fn take_requests(&self) -> Vec<Request> {
+        self.net.take()
+    }
+
+    /// Hands a finished HTTP request to its callback, under a fresh budget.
+    pub fn deliver_http(&self, id: i64, outcome: &Outcome) -> Result<(), String> {
+        self.guard.arm();
+        self.net
+            .deliver(&self.lua, id, outcome)
+            .map_err(|error| error.to_string())
     }
 
     pub fn take_toasts(&self) -> Vec<String> {

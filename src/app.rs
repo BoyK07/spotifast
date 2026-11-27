@@ -370,7 +370,7 @@ pub struct App {
     /// Proxy policy actually handed to network workers. Manual form edits are
     /// drafts until Apply (or Sign in), so unrelated downloads and engine
     /// restarts must not observe them early.
-    applied_proxy: crate::settings::ProxyConfig,
+    pub(crate) applied_proxy: crate::settings::ProxyConfig,
     applied_proxy_preferences: crate::settings::ProxyPreferences,
     pending_proxy_preferences: HashMap<u64, crate::settings::ProxyPreferences>,
     proxy_request: u64,
@@ -14586,6 +14586,7 @@ impl App {
         self.tick(ctx);
         self.note_listening();
         crate::plugins::tick(self);
+        crate::plugins::wake_for_requests(self, ctx);
         // MilkDrop runs in a child process and can outlive the main window.
         // Poll it before applying actions because its keys produce actions.
         #[cfg(feature = "milkdrop")]
