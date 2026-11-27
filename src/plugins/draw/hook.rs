@@ -79,7 +79,8 @@ pub fn slot_begin(app: &mut App, ui: &mut Ui, slot: Slot, region: Rect, part: &s
 }
 
 /// Applies the placement the wrapping plugins asked for to everything drawn
-/// since [`slot_begin`].
+/// since [`slot_begin`]. Only the pixels move: click areas stay where the
+/// app put them.
 pub fn slot_end(ui: &mut Ui, open: SlotOpen) {
     let Some(wrapped) = open.wrapped else {
         return;

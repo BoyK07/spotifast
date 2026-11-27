@@ -23,7 +23,7 @@ use super::theme::Overrides;
 
 /// Instructions a single call into Lua may run.
 pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
-/// What a draw or slot callback may run per frame: far less than an event
+/// What a draw or slot callback may run per call: far less than an event
 /// handler, because it runs on every frame the window repaints.
 pub const DRAW_BUDGET: u32 = 250_000;
 const DRAW_DEADLINE: Duration = Duration::from_millis(50);
@@ -222,7 +222,7 @@ impl Runtime {
         let Some(function) = self.draw.function(surface) else {
             return Ok(());
         };
-        self.draw_with(&function, target, None)
+        self.draw_with(&function, target, None).map(|_| ())
     }
 
     pub fn has_slot(&self, slot: Slot, mode: Mode) -> bool {
@@ -230,10 +230,11 @@ impl Runtime {
     }
 
     /// Runs the plugin's replacement of `slot`; `part` tells which part of
-    /// the slot is drawn.
-    pub fn draw_slot(&self, slot: Slot, part: &str, target: Target<'_>) -> Result<(), String> {
+    /// the slot is drawn. Answers false when the plugin returned `false` to
+    /// leave that part to the app.
+    pub fn draw_slot(&self, slot: Slot, part: &str, target: Target<'_>) -> Result<bool, String> {
         let Some(function) = self.draw.slot_function(slot, Mode::Replace) else {
-            return Ok(());
+            return Ok(false);
         };
         self.draw_with(&function, target, Some(part))
     }
@@ -243,7 +244,7 @@ impl Runtime {
         function: &Function,
         target: Target<'_>,
         part: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         self.draw.begin_frame(target.ui.ctx());
         self.guard.arm_draw();
         draw::call(&self.lua, function, target, &self.draw, part).map_err(|error| error.to_string())

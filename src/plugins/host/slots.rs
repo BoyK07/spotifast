@@ -233,12 +233,13 @@ impl PluginHost {
     }
 
     /// Lets the plugin that replaces `slot` (the one started last) draw it.
-    /// Answers whether it did; a failing plugin is disabled and the caller
+    /// Answers whether it did: a replacement returning `false` leaves that
+    /// part to the app. A failing plugin is disabled and the caller
     /// draws the built-in slot.
     pub(in crate::plugins) fn replace_slot(
         &mut self,
         slot: Slot,
-        draw: impl FnOnce(&Runtime, Option<&str>) -> Result<(), String>,
+        draw: impl FnOnce(&Runtime, Option<&str>) -> Result<bool, String>,
     ) -> bool {
         let owner = self.started.iter().rev().find_map(|id| {
             self.plugins.iter().position(|plugin| {
@@ -260,7 +261,7 @@ impl PluginHost {
             return false;
         };
         match draw(runtime, now_art.as_deref()) {
-            Ok(()) => true,
+            Ok(drawn) => drawn,
             Err(error) => {
                 Self::disable(plugin, error, &mut self.notices);
                 false

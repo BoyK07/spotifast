@@ -87,14 +87,15 @@ struct UiHandle<'a>(Shared<'a>);
 struct PaintHandle<'a>(Shared<'a>);
 
 /// Runs `function(ui, painter, info)` with fresh scoped objects. `part`
-/// becomes `info.part`.
+/// becomes `info.part`. Answers false when the function returned `false`
+/// (a slot replacement declining to draw that part).
 pub fn call(
     lua: &Lua,
     function: &Function,
     target: Target<'_>,
     registry: &Registry,
     part: Option<&str>,
-) -> mlua::Result<()> {
+) -> mlua::Result<bool> {
     let Target {
         ui,
         palette,
@@ -117,9 +118,13 @@ pub fn call(
         depth: 0,
         hits: 0,
     };
+    let mut declined = false;
     run(lua, canvas, |ui, painter| {
-        function.call::<()>((ui, painter, info))
-    })
+        let result: Value = function.call((ui, painter, info))?;
+        declined = matches!(result, Value::Boolean(false));
+        Ok(())
+    })?;
+    Ok(!declined)
 }
 
 fn run(
