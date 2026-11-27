@@ -8,6 +8,7 @@
 mod api;
 mod draw;
 mod events;
+mod extend;
 mod host;
 mod location;
 mod manifest;
@@ -22,6 +23,10 @@ mod tests;
 
 pub use draw::{overlay, panel};
 pub use events::{Event, Snapshot};
+pub use extend::{
+    Answer, BUTTON_EDGE, ButtonView, DialogKind, DialogView, MenuTarget, MenuView, Place, button,
+    buttons_width, context_menu, dialogs, handle_keys, playbar_buttons, topbar_buttons,
+};
 pub use host::{Notice, PluginHost, PluginInfo, Status};
 pub use location::{plugins_dir, state_file};
 pub use manifest::{API_VERSION, Manifest};
@@ -212,6 +217,12 @@ pub fn tick(app: &mut App) {
     }
     let observation = observe(app);
     let notices = app.plugins.tick(observation);
+    settle(app, notices);
+}
+
+/// Shows what plugins want shown and queues the player actions they asked
+/// for.
+fn settle(app: &mut App, notices: Vec<Notice>) {
     for notice in notices {
         match notice {
             Notice::Toast { message, .. } => app.toast(message),

@@ -8,6 +8,7 @@ use super::player::{Control, Link, Observation};
 use super::runtime::{Runtime, resolve_inside};
 use super::state::State;
 
+mod extend;
 mod slots;
 
 /// Plugins see the player at this pace; the app redraws far more often.
