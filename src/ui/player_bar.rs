@@ -57,6 +57,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         )
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            let slot = crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Playbar, rect, "");
+            if slot.replaced() {
+                return;
+            }
             let now = app.now_playing();
             // The whole bar, margins included, behind everything else.
             let behind = rect.expand2(vec2(16.0, 0.0));
@@ -104,7 +108,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // egui's cross-axis centring is unreliable across nested layouts of
             // mixed heights, so each region is placed in an explicit band that
             // is sized to its content and centred on the bar's midline.
+            let now_slot =
+                crate::plugins::slot_begin(app, ui, crate::plugins::Slot::NowPlaying, left, "");
             now_playing_block(app, ui, left, now.as_ref());
+            crate::plugins::slot_end(ui, now_slot);
 
             transport(app, ui, now.as_ref(), center);
 
@@ -117,6 +124,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             let transport_right = center.center().x + transport_width() / 2.0;
             extras(app, &mut right_ui, now.as_ref(), transport_right);
+            crate::plugins::slot_end(ui, slot);
         });
 }
 
@@ -418,6 +426,9 @@ fn eased_fill(ctx: &egui::Context, panel: Color32, tint: Option<Color32>) -> Col
 }
 
 fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option<&NowPlaying>) {
+    if crate::plugins::slot_replaced(app, crate::plugins::Slot::NowPlaying) {
+        return;
+    }
     let palette = app.palette;
     let cy = region.center().y;
     let cover_rect = Rect::from_min_size(pos2(region.left() + 4.0, cy - 28.0), Vec2::splat(56.0));
@@ -450,6 +461,13 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         return;
     };
 
+    let slot = crate::plugins::slot_begin(
+        app,
+        ui,
+        crate::plugins::Slot::Cover,
+        cover_rect,
+        "player_bar",
+    );
     super::widgets::playing_cover(
         ui,
         &palette,
@@ -459,6 +477,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         cover_rect,
         6.0,
     );
+    crate::plugins::slot_end(ui, slot);
     let song = app.now_playing_item();
     let drag_sense = if song.is_some() {
         Sense::click_and_drag()
