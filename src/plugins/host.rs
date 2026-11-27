@@ -21,6 +21,8 @@ mod slots;
 
 /// Plugins see the player at this pace; the app redraws far more often.
 const MIN_TICK_SPACING: Duration = Duration::from_millis(100);
+/// How long `plugins.json` waits after its last quick-repeating change.
+const STATE_SETTLE: Duration = Duration::from_secs(1);
 const MANIFEST_FILE: &str = "plugin.toml";
 
 /// A folder name `reload` may adopt as a new plugin: not hidden (those are
@@ -96,6 +98,9 @@ pub struct PluginHost {
     tracker: EventTracker,
     notices: Vec<Notice>,
     link: Link,
+    /// The plugin panel took the right-hand slot while Queue, Lyrics or
+    /// Activity was open: the app closes those before the panel shows.
+    close_others: bool,
     last_tick: Option<Instant>,
     requests: Vec<Request>,
     /// Where plugin storage files live; `None` keeps storage in memory.
@@ -123,6 +128,7 @@ impl PluginHost {
     /// Replaces the stored choices (which plugins are enabled, their
     /// settings).
     pub fn set_state(&mut self, state: State) {
+        self.link.panel().set_width(state.panel_width());
         self.state = state;
     }
 
@@ -300,10 +306,11 @@ impl PluginHost {
         self.take_unsaved_state_at(Instant::now(), Duration::ZERO)
     }
 
-    /// Like [`Self::take_unsaved_state`], but only once nothing changed for
-    /// [`WRITE_DELAY`], so a slider being dragged does not write every frame.
-    pub fn take_settled_state(&mut self) -> Option<String> {
-        self.take_unsaved_state_at(Instant::now(), WRITE_DELAY)
+    /// Like [`PluginHost::take_unsaved_state`], but waits until the state
+    /// stopped changing for [`STATE_SETTLE`], so dragging a slider or the
+    /// panel edge does not write a file per frame.
+    pub fn take_settled_state(&mut self, at: Instant) -> Option<String> {
+        self.take_unsaved_state_at(at, STATE_SETTLE)
     }
 
     pub(super) fn take_unsaved_state_at(
@@ -311,6 +318,7 @@ impl PluginHost {
         now: Instant,
         delay: Duration,
     ) -> Option<String> {
+        self.sync_mini_state();
         let changed = self.state_changed_at?;
         if now.saturating_duration_since(changed) < delay {
             return None;
@@ -451,6 +459,7 @@ impl PluginHost {
 
     /// Rescans the plugins folder and starts every enabled plugin afresh.
     pub fn reload_all(&mut self) {
+        self.sync_mini_state();
         self.plugins.clear();
         self.started.clear();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -475,6 +484,7 @@ impl PluginHost {
     /// Reads one plugin's files from disk again. A plugin whose folder is
     /// gone drops off the list; a folder that appeared (an install) joins it.
     pub fn reload(&mut self, id: &str) {
+        self.sync_mini_state();
         let at = self.plugins.iter().position(|plugin| plugin.info.id == id);
         let dir = self.dir.join(id);
         if !dir.is_dir() {
@@ -501,6 +511,15 @@ impl PluginHost {
                     .plugins
                     .partition_point(|other| other.info.id.as_str() < id);
                 self.plugins.insert(place, plugin);
+            }
+        }
+    }
+
+    /// Moves a mini-player window choice a plugin made into the stored state.
+    fn sync_mini_state(&mut self) {
+        for (id, open) in self.link.nav().take_mini_changes() {
+            if self.state.set_mini_open(&id, open) {
+                self.state_changed_at = Some(Instant::now());
             }
         }
     }
@@ -756,6 +775,9 @@ impl PluginHost {
         if !seen.insert(manifest.id.clone()) {
             return broken(Some(manifest), "duplicate plugin id".to_owned(), local);
         }
+        self.link
+            .nav()
+            .seed_mini(&manifest.id, self.state.mini_open(&manifest.id));
         local.values = Rc::new(std::cell::RefCell::new(self.current_values(&manifest)));
         if !enabled {
             return plugin(Some(manifest), Status::Disabled, local);

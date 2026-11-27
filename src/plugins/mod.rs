@@ -32,7 +32,7 @@ mod net_tests;
 mod tests;
 
 pub use catalog::{CatalogEntry, Status as CatalogStatus};
-pub use draw::{overlay, panel};
+pub use draw::{mini_windows, overlay, page, panel};
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Request, Status};
 pub use location::{plugins_dir, starter_dir, state_file, storage_dir};
@@ -165,6 +165,24 @@ pub fn control_action(control: Control) -> Action {
     }
 }
 
+/// Whether a restored page can still be shown: a plugin page needs its
+/// plugin to run and to register that page.
+pub fn page_exists(host: &PluginHost, page: &crate::model::Page) -> bool {
+    match page {
+        crate::model::Page::Plugin(id) => host.has_page(id),
+        _ => true,
+    }
+}
+
+/// How tall the open plugin windows make the mini player, in skin pixels.
+pub fn mini_height(app: &App) -> u32 {
+    app.plugins
+        .mini_windows()
+        .iter()
+        .map(|(_, height)| height)
+        .sum()
+}
+
 fn observe(app: &mut App) -> Observation {
     let playing = app.now_playing().filter(|now| !now.resuming);
     let cover_url = playing
@@ -238,6 +256,16 @@ pub fn tick(app: &mut App) {
     apply_requests(app);
     write_state(app, false);
     write_storage(app, false);
+    drop_dead_pages(app);
+    if app.plugins.take_close_others() {
+        app.show_queue_panel = false;
+        app.show_lyrics_panel = false;
+        app.show_friends_panel = false;
+    }
+    for plugin in app.plugins.take_page_requests() {
+        app.actions
+            .push(Action::Open(crate::model::Page::Plugin(plugin)));
+    }
     if !app.plugins.due(std::time::Instant::now()) {
         return;
     }
@@ -298,7 +326,7 @@ fn write_state(app: &mut App, all: bool) {
     let text = if all {
         app.plugins.take_unsaved_state()
     } else {
-        app.plugins.take_settled_state()
+        app.plugins.take_settled_state(std::time::Instant::now())
     };
     if let Some(text) = text {
         app.files.write(
@@ -314,6 +342,52 @@ fn write_state(app: &mut App, all: bool) {
 pub fn save_storage(app: &mut App) {
     write_state(app, true);
     write_storage(app, true);
+}
+
+/// Removes plugin pages whose plugin no longer shows them from the
+/// navigation history, so Back and Forward skip them. When the page on
+/// screen goes, the person lands on the entry before it.
+fn drop_dead_pages(app: &mut App) {
+    use crate::model::Page;
+    let dead = |page: &Page, plugins: &PluginHost| matches!(page, Page::Plugin(id) if !plugins.has_page(id));
+    if !app.history.iter().any(|page| dead(page, &app.plugins)) {
+        return;
+    }
+    let shown = app.history.get(app.history_index).cloned();
+    let before = app.history[..app.history_index.min(app.history.len())]
+        .iter()
+        .filter(|page| !dead(page, &app.plugins))
+        .count();
+    let current_survives = shown.as_ref().is_some_and(|page| !dead(page, &app.plugins));
+    let plugins = &app.plugins;
+    app.history.retain(|page| !dead(page, plugins));
+    if app.history.is_empty() {
+        app.history.push(Page::Home);
+    }
+    let index = if current_survives {
+        before
+    } else {
+        before.saturating_sub(1)
+    };
+    app.history_index = index.min(app.history.len() - 1);
+    if !current_survives {
+        app.actions.push(Action::Open(app.page().clone()));
+    }
+}
+
+/// Draws the sidebar rows of the plugin pages with `row`, which draws one
+/// navigation row for a title and whether that page is shown.
+pub fn sidebar_pages(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    row: impl Fn(&mut egui::Ui, &str, bool) -> egui::Response,
+) {
+    for (id, title) in app.plugins.page_entries() {
+        let page = crate::model::Page::Plugin(id);
+        if row(ui, &title, *app.page() == page).clicked() {
+            app.actions.push(Action::Open(page));
+        }
+    }
 }
 
 fn write_storage(app: &mut App, all: bool) {

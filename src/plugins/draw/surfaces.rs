@@ -1,10 +1,10 @@
-//! Where plugin drawing lands in the app: the full-window overlay and the
-//! right-hand plugin panel. The app calls these two functions and nothing
-//! else of the drawing API.
+//! Where plugin drawing lands in the app: the full-window overlay, the
+//! right-hand plugin panel, plugin pages and the mini-player window. The app
+//! calls these functions and nothing else of the drawing API.
 
 use std::time::Duration;
 
-use egui::{Frame, Id, Margin, Order};
+use egui::{Frame, Id, Margin, Order, Pos2, Rect, UiBuilder, vec2};
 
 use super::Target;
 use crate::app::App;
@@ -18,6 +18,9 @@ const PANEL_DEFAULT_WIDTH: f32 = 360.0;
 /// Plugins animate, so a surface with something to draw repaints at about
 /// this pace.
 const REPAINT_EVERY: Duration = Duration::from_millis(33);
+/// A page follows the song at this pace while it plays; animations ask for
+/// their own repaints.
+const PLAYING_REPAINT: Duration = Duration::from_millis(250);
 
 /// Draws every plugin's overlay above the app's content and below dialogs,
 /// the update window and toasts. It only paints: it takes no input, so the
@@ -60,9 +63,9 @@ pub fn overlay(app: &mut App, ctx: &egui::Context) {
 pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     let others = app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel;
     if app.plugins.claim_right_slot(others) {
-        app.show_queue_panel = false;
-        app.show_lyrics_panel = false;
-        app.show_friends_panel = false;
+        // The app closes the others on its next tick; the panel shows then.
+        ui.ctx().request_repaint();
+        return;
     }
     let Some(title) = app.plugins.panel_title() else {
         return;
@@ -130,4 +133,59 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         app.plugins.set_panel_width(width);
     }
     ctx.request_repaint_after(REPAINT_EVERY);
+}
+
+/// Draws a plugin's page into the central panel.
+pub fn page(app: &mut App, ui: &mut egui::Ui, plugin: &str) {
+    if !app.plugins.has_page(plugin) {
+        // The tick drops the page from the history and moves on.
+        ui.ctx().request_repaint();
+        return;
+    }
+    let palette = app.palette;
+    let art = app.backend.art();
+    app.plugins.draw_surface(plugin, |runtime, now_art| {
+        runtime.draw(
+            Surface::Page,
+            Target {
+                ui,
+                palette,
+                art,
+                now_art,
+            },
+        )
+    });
+    if app.now_playing().is_some_and(|now| now.playing) {
+        ui.ctx().request_repaint_after(PLAYING_REPAINT);
+    }
+}
+
+/// Draws the open mini-player windows one under the other, starting at
+/// `origin`, each as wide as the player. `unit` is the logical size of a
+/// skin pixel. Only the player's own repaints drive these windows, so a
+/// window with nothing to show costs nothing extra.
+pub fn mini_windows(app: &mut App, ui: &mut egui::Ui, origin: Pos2, width: f32, unit: f32) {
+    let palette = app.palette;
+    let art = app.backend.art();
+    let mut top = origin.y;
+    for (plugin, height) in app.plugins.mini_windows() {
+        let rect = Rect::from_min_size(Pos2::new(origin.x, top), vec2(width, height as f32 * unit));
+        top = rect.bottom();
+        ui.painter().rect_filled(rect, 0.0, palette.panel);
+        app.plugins.draw_surface(&plugin, |runtime, now_art| {
+            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                runtime.draw(
+                    Surface::Mini,
+                    Target {
+                        ui,
+                        palette,
+                        art,
+                        now_art,
+                    },
+                )
+            })
+            .inner
+        });
+    }
 }
