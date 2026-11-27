@@ -102,8 +102,52 @@ fn budget_error() -> mlua::Error {
 /// Turns a panic inside a plugin call into an error, so one plugin's bug
 /// disables that plugin instead of the app. Needs `panic = "unwind"`.
 pub(super) fn contain_panics<T>(call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _inside = Inside::enter();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
         .unwrap_or_else(|_| Err("internal error while running the plugin".to_owned()))
+}
+
+thread_local! {
+    static CONTAINED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Marks the thread as inside [`contain_panics`] until dropped, also while
+/// unwinding.
+struct Inside;
+
+impl Inside {
+    fn enter() -> Self {
+        CONTAINED.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        CONTAINED.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Only a panic inside a plugin call is survivable; every other one ends the
+/// process as `panic = "abort"` did.
+pub(super) fn aborts_on_panic(contained_depth: u32) -> bool {
+    contained_depth == 0
+}
+
+pub(super) fn contained_depth() -> u32 {
+    CONTAINED.try_with(Cell::get).unwrap_or(0)
+}
+
+/// Chains after the panic hook already installed, so the panic log is still
+/// written before the process aborts.
+pub fn install_abort_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if aborts_on_panic(contained_depth()) {
+            std::process::abort();
+        }
+    }));
 }
 
 pub struct Runtime {

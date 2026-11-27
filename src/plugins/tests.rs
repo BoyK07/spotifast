@@ -2343,3 +2343,29 @@ fn panic_inside_a_plugin_call_becomes_an_error_for_that_plugin() {
         Err("internal error while running the plugin".to_owned())
     );
 }
+
+#[test]
+fn panic_inside_a_plugin_call_is_contained_and_leaves_the_abort_rule_in_force() {
+    use super::runtime::{aborts_on_panic, contain_panics, contained_depth};
+    assert_eq!(contained_depth(), 0);
+    let inside = contain_panics(|| {
+        assert!(!aborts_on_panic(contained_depth()));
+        panic!("host bug");
+        #[allow(unreachable_code)]
+        Ok(())
+    });
+    assert!(inside.is_err());
+    assert_eq!(
+        contained_depth(),
+        0,
+        "the depth is restored after unwinding"
+    );
+    assert!(aborts_on_panic(contained_depth()));
+}
+
+#[test]
+fn abort_decision_is_to_abort_unless_inside_a_plugin_call() {
+    assert!(super::runtime::aborts_on_panic(0));
+    assert!(!super::runtime::aborts_on_panic(1));
+    assert!(!super::runtime::aborts_on_panic(2));
+}

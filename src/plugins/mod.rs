@@ -175,6 +175,8 @@ pub fn control_action(control: Control) -> Action {
     }
 }
 
+pub use runtime::install_abort_hook;
+
 /// Whether a restored page can still be shown: a plugin page needs its
 /// plugin to run and to register that page.
 pub fn page_exists(host: &PluginHost, page: &crate::model::Page) -> bool {
