@@ -1,0 +1,37 @@
+id = "listening-log"
+name = "Listening log"
+version = "0.1.0"
+author = "BoyK07"
+description = "Counts the tracks you play and lists the latest ones in a side panel."
+api_version = 1
+entry = "main.lua"
+
+[[settings]]
+key = "goal"
+type = "number"
+label = "Session goal"
+description = "Tracks to play in one session before the plugin congratulates you."
+min = 1
+max = 200
+step = 1
+default = 20
+
+[[settings]]
+key = "announce"
+type = "bool"
+label = "Announce the goal"
+description = "Show a toast when the goal is reached."
+default = true
+
+[[settings]]
+key = "layout"
+type = "choice"
+label = "Panel layout"
+choices = ["detailed", "compact"]
+default = "detailed"
+
+[[settings]]
+key = "bar"
+type = "color"
+label = "Progress bar colour"
+default = "#1db954"

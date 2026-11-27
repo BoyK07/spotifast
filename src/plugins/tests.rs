@@ -573,6 +573,109 @@ fn example_hello_plugin_toasts_the_new_track_title() {
     assert_eq!(toasts(&notices), ["Now playing: Blue Monday"]);
 }
 
+fn copy_example(name: &str, to: &Path) {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("create dir");
+        for entry in std::fs::read_dir(from).expect("read dir") {
+            let entry = entry.expect("entry");
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).expect("copy file");
+            }
+        }
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins").join(name),
+        &to.join(name),
+    );
+}
+
+#[test]
+fn example_listening_log_plugin_counts_tracks_follows_its_settings_and_registers_a_panel() {
+    let root = temp_root();
+    copy_example("listening-log", &root);
+    let mut host = host_for(&root);
+    host.set_storage_dir(root.join("storage"));
+    assert_eq!(status(&host, "listening-log"), Status::Running);
+    host.set_setting("listening-log", "goal", &serde_json::json!(2));
+
+    let first = host.tick(seen(Some(track("spotify:track:1", "One", true))));
+    assert!(toasts(&first).is_empty());
+    let second = host.tick(seen(Some(track("spotify:track:2", "Two", true))));
+    assert_eq!(toasts(&second), ["Goal reached: 2 tracks this session"]);
+
+    let saved = host.take_unsaved_storage(true);
+    assert_eq!(saved.len(), 1);
+    let stored: serde_json::Value = serde_json::from_str(&saved[0].1).expect("storage is JSON");
+    assert_eq!(stored["total"], 2);
+    assert_eq!(stored["recent"][0]["title"], "Two");
+    assert_eq!(stored["recent"][1]["artist"], "Artist");
+
+    assert!(
+        host.find_shortcut(egui::Key::J, true, false, true).is_some(),
+        "the shortcut is registered"
+    );
+    assert!(host.panel_title().is_none());
+    host.press_button("listening-log", 0);
+    assert_eq!(host.panel_title().as_deref(), Some("Listening log"));
+}
+
+#[test]
+fn example_listening_log_panel_draws_in_a_frame_without_failing() {
+    use crate::app::{App, AppOptions};
+    use crate::paths::AppDirs;
+    use crate::settings::Settings;
+
+    let root = temp_root();
+    let config = root.join("config");
+    copy_example("listening-log", &config.join("plugins"));
+    let mut app = App::new(
+        &crate::backend::Waker::default(),
+        AppDirs {
+            config,
+            state: root.join("state"),
+            cache: root.join("cache"),
+        },
+        Settings::default(),
+        AppOptions {
+            media_controls: false,
+            restore_sign_in: false,
+            tray: false,
+            autostart: false,
+        },
+    );
+    let ctx = egui::Context::default();
+    app.attach(&ctx);
+    crate::demo::populate(&mut app);
+    for frame in 0..4 {
+        if frame == 1 {
+            app.plugins.press_button("listening-log", 0);
+        }
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+        tick(&mut app);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    assert!(app.plugins.panel_open());
+    assert!(
+        app.plugins
+            .plugins()
+            .all(|info| info.status == Status::Running),
+        "the panel callback ran without an error"
+    );
+}
+
 #[test]
 fn app_with_a_plugin_loaded_draws_a_frame_and_shows_its_toast() {
     use crate::app::{App, AppOptions};
