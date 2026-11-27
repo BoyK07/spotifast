@@ -6,6 +6,7 @@ use std::rc::Rc;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value, Variadic};
 
 use super::events::{EVENT_NAMES, Event};
+use super::local::{self, Local};
 use super::manifest::API_VERSION;
 use super::player::{self, Link};
 use super::theme::{self, Overrides};
@@ -25,6 +26,7 @@ pub fn install(
     toasts: &Toasts,
     link: &Link,
     overrides: &Overrides,
+    own: &Local,
 ) -> mlua::Result<Table> {
     let handlers = lua.create_table()?;
     let api = lua.create_table()?;
@@ -73,6 +75,7 @@ pub fn install(
     api.set("text", text_helpers(lua)?)?;
     player::install(lua, &api, link)?;
     theme::install(lua, &api, overrides)?;
+    local::install(lua, &api, own)?;
 
     lua.globals().set("spotifast", api)?;
     Ok(handlers)
@@ -165,6 +168,10 @@ pub fn payload(lua: &Lua, event: &Event) -> mlua::Result<Table> {
         }
         Event::ThemeChanged { dark } => table.set("dark", *dark)?,
         Event::WindowChanged(window) => table.set("window", window.as_str())?,
+        Event::SettingChanged { key, value } => {
+            table.set("key", key.as_str())?;
+            table.set("value", lua.to_value(value)?)?;
+        }
     }
     Ok(table)
 }

@@ -15092,6 +15092,7 @@ impl App {
     pub fn save_state(&mut self) {
         self.save_settings();
         self.save_session();
+        crate::plugins::save_storage(self);
     }
 
     /// Write the restorable session: page, recents, resume point, sorts.
