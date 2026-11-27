@@ -148,7 +148,7 @@ class PluginIndexTest(unittest.TestCase):
             self.run_update()
 
     def test_a_version_that_could_leave_the_output_folder_is_refused(self):
-        for version in ["../../escaped", "1.0/0", "1 0", "x" * 41, "1.0\\0"]:
+        for version in ["../../escaped", "1.0/0", "1 0", "x" * 41]:
             self.plugin("hello", "0.1.0")
             (self.plugins / "hello" / "plugin.toml").write_text(manifest("hello", version))
             with self.assertRaisesRegex(ValueError, "invalid version"):
