@@ -5637,13 +5637,17 @@ impl App {
                 Palette::light()
             }
         });
-        if self.applied_dark != Some(dark) || self.palette != palette {
+        let plugin_themed = !self.plugins.theme_overrides().is_empty();
+        let palette = self.plugins.map_palette(palette);
+        let flipped = self.applied_dark != Some(dark);
+        if flipped || self.palette != palette {
             // The first colours need no reveal, and the mini player's window
             // is drawn by its skin.
             if self.reveal_theme_changes
                 && !self.motion.reduced()
                 && self.applied_dark.is_some()
                 && !self.settings.winamp_window
+                && !plugin_themed
             {
                 self.theme_transition.begin(ctx);
                 if self.theme_transition.holding(ctx) {
@@ -5654,8 +5658,10 @@ impl App {
             theme::apply(ctx, &self.palette);
             crate::motion::apply(ctx, self.motion.reduced());
             self.applied_dark = Some(dark);
-            self.accents.clear();
-            self.accent_pending.clear();
+            if flipped {
+                self.accents.clear();
+                self.accent_pending.clear();
+            }
         }
     }
 
