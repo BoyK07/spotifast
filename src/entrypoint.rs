@@ -468,6 +468,7 @@ pub(crate) fn run() -> eframe::Result<()> {
     {
         eprintln!("not logging: {error}");
     }
+    spotifast::plugins::install_abort_hook();
     folders.log();
     if let Err(error) = dirs_ready {
         log::warn!("unable to create the application directories: {error}");

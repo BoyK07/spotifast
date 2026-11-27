@@ -5,6 +5,9 @@
 //! types, so it runs headless in tests. Upstream code reaches it through the
 //! hooks at the bottom of this file only.
 
+#[cfg(not(panic = "unwind"))]
+compile_error!("plugins need panic = \"unwind\": Lua errors unwind through host functions");
+
 mod api;
 mod catalog;
 mod draw;
@@ -174,6 +177,8 @@ pub fn control_action(control: Control) -> Action {
         },
     }
 }
+
+pub use runtime::install_abort_hook;
 
 /// Whether a restored page can still be shown: a plugin page needs its
 /// plugin to run and to register that page.

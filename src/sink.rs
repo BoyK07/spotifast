@@ -1,7 +1,7 @@
 //! Audio output for local playback.
 //!
-//! librespot's rodio sink panics if no output device is available. Release
-//! builds abort on that panic. This sink opens the device when playback starts
+//! librespot's rodio sink panics if no output device is available, which
+//! would take the player thread down. This sink opens the device when playback starts
 //! and reports a device it cannot open through the UI, from the first write
 //! (see `start`). Spotifast can then remain available as a Connect remote
 //! until an output appears.

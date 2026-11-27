@@ -2340,3 +2340,65 @@ fn plugins_page_edits_a_plugin_setting_through_its_controls() {
     assert!(values.contains(&("quality".to_owned(), json!("high"))));
     let _ = std::fs::remove_dir_all(&page.root);
 }
+
+#[test]
+fn error_raised_by_a_host_function_is_caught_by_pcall_and_does_not_end_the_plugin() {
+    let probe = runtime("");
+    let caught: bool = probe
+        .eval(
+            "local ok, err = pcall(spotifast.json.decode, 'not json') \
+             local ok2 = pcall(spotifast.text.split, 'a', '') \
+             return not ok and not ok2",
+        )
+        .expect("eval");
+    assert!(caught);
+    let again: i64 = probe.eval("return 1 + 1").expect("still running");
+    assert_eq!(again, 2);
+}
+
+#[test]
+fn oversized_json_is_an_error_value_not_a_crash() {
+    let probe = runtime("");
+    let rejected: bool = probe
+        .eval(&format!(
+            "local ok = pcall(spotifast.json.decode, '[' .. string.rep('1,', {}) .. '1]') return not ok",
+            300 * 1024
+        ))
+        .expect("eval");
+    assert!(rejected);
+}
+
+#[test]
+fn panic_inside_a_plugin_call_becomes_an_error_for_that_plugin() {
+    let result: Result<(), String> = super::runtime::contain_panics(|| panic!("host bug"));
+    assert_eq!(
+        result,
+        Err("internal error while running the plugin".to_owned())
+    );
+}
+
+#[test]
+fn panic_inside_a_plugin_call_is_contained_and_leaves_the_abort_rule_in_force() {
+    use super::runtime::{aborts_on_panic, contain_panics, contained_depth};
+    assert_eq!(contained_depth(), 0);
+    let inside = contain_panics(|| {
+        assert!(!aborts_on_panic(contained_depth()));
+        panic!("host bug");
+        #[allow(unreachable_code)]
+        Ok(())
+    });
+    assert!(inside.is_err());
+    assert_eq!(
+        contained_depth(),
+        0,
+        "the depth is restored after unwinding"
+    );
+    assert!(aborts_on_panic(contained_depth()));
+}
+
+#[test]
+fn abort_decision_is_to_abort_unless_inside_a_plugin_call() {
+    assert!(super::runtime::aborts_on_panic(0));
+    assert!(!super::runtime::aborts_on_panic(1));
+    assert!(!super::runtime::aborts_on_panic(2));
+}

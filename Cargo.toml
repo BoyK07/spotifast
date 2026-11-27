@@ -295,7 +295,11 @@ milkdrop = ["dep:projectm-sys", "dep:winit", "dep:glutin", "dep:glutin-winit"]
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Lua raises errors with longjmp. On windows-msvc that is an SEH unwind, and
+# with panic = "abort" every Rust frame it crosses (a plugin API function that
+# returns an error, the instruction-budget hook) terminates the process with
+# "panic in a function that cannot unwind". mlua needs unwinding for this.
+panic = "unwind"
 
 # Audio decoding and immediate-mode layout are too slow at opt-level 0 to
 # audition the app in development. Keep every dependency optimized while the

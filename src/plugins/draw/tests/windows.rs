@@ -210,6 +210,16 @@ fn mini_window_renders_in_the_mini_player_and_stacks_below_the_skin_windows() {
 }
 
 #[test]
+fn mini_window_a_plugin_registers_is_open_in_the_mini_player_without_an_open_call() {
+    let root = root_with(&[("mini", MINI_PLUGIN)]);
+    let (mut app, ctx) = start(&root, mini_settings());
+    frames(&mut app, &ctx, 3);
+    assert!(toasted(&app, "mini-drawn"));
+    assert_eq!(mini_height(&app), 60);
+    assert!(label_top(&ctx, &mut app, "mini-label").is_some());
+}
+
+#[test]
 fn mini_window_is_not_drawn_in_the_big_window_or_while_closed() {
     let lua = format!("{MINI_PLUGIN}\nspotifast.mini.open()");
     let root = root_with(&[("mini", &lua)]);
@@ -217,7 +227,8 @@ fn mini_window_is_not_drawn_in_the_big_window_or_while_closed() {
     frames(&mut app, &ctx, 3);
     assert!(!toasted(&app, "mini-drawn"), "big window has no mini stack");
 
-    let root = root_with(&[("closed", MINI_PLUGIN)]);
+    let lua = format!("{MINI_PLUGIN}\nspotifast.mini.close()");
+    let root = root_with(&[("closed", &lua)]);
     let (mut app, ctx) = start(&root, mini_settings());
     frames(&mut app, &ctx, 3);
     assert!(!toasted(&app, "mini-drawn"));
@@ -232,14 +243,14 @@ fn mini_window_toggle_is_kept_in_plugins_json_across_restarts() {
     let root = root_with(&[("mini", &lua)]);
     let (mut app, ctx) = start(&root, mini_settings());
     frames(&mut app, &ctx, 4);
-    assert_eq!(mini_height(&app), 60, "the plugin opened its window");
+    assert_eq!(mini_height(&app), 0, "the plugin toggled its window closed");
     settle(&mut app);
     let text = std::fs::read_to_string(dirs_for(&root).config.join("plugins.json"))
         .expect("plugins.json written");
     assert!(text.contains("mini_open"), "{text}");
 
     let restarted = PluginHost::load(&dirs_for(&root));
-    assert_eq!(restarted.mini_windows(), vec![("mini".to_owned(), 60)]);
+    assert!(restarted.mini_windows().is_empty());
 }
 
 #[test]
