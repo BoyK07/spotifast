@@ -29,6 +29,22 @@ impl State {
             .unwrap_or(true)
     }
 
+    /// Whether the starter set was already copied into the plugins folder.
+    pub fn starter_seeded(&self) -> bool {
+        self.root
+            .get("starter_seeded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Returns whether the stored flag changed.
+    pub fn set_starter_seeded(&mut self) -> bool {
+        let changed = !self.starter_seeded();
+        self.root
+            .insert("starter_seeded".to_owned(), Value::Bool(true));
+        changed
+    }
+
     /// Returns whether the stored choice changed.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> bool {
         let changed = self.enabled(id) != enabled;

@@ -6,9 +6,11 @@
 //! hooks at the bottom of this file only.
 
 mod api;
+mod catalog;
 mod draw;
 mod events;
 mod host;
+mod install;
 mod local;
 mod location;
 mod manifest;
@@ -20,16 +22,20 @@ mod section;
 mod state;
 mod storage;
 mod theme;
+mod transport;
 
+#[cfg(test)]
+mod catalog_tests;
 #[cfg(test)]
 mod net_tests;
 #[cfg(test)]
 mod tests;
 
+pub use catalog::{CatalogEntry, Status as CatalogStatus};
 pub use draw::{overlay, panel};
 pub use events::{Event, Snapshot};
 pub use host::{Notice, PluginHost, PluginInfo, Request, Status};
-pub use location::{plugins_dir, state_file, storage_dir};
+pub use location::{plugins_dir, starter_dir, state_file, storage_dir};
 pub use manifest::{API_VERSION, Manifest, Permissions, Setting, SettingKind};
 pub use permissions::Approval;
 pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
@@ -44,14 +50,25 @@ use crate::theme::Palette;
 use fastframe_theme::Palette as _;
 
 impl PluginHost {
-    /// Loads every plugin found in the plugins folder of `dirs`.
+    /// Loads every plugin found in the plugins folder of `dirs`, after
+    /// copying the starter set that ships beside the executable on the first
+    /// run.
     pub fn load(dirs: &AppDirs) -> Self {
+        Self::load_with_starter(dirs, starter_dir().as_deref())
+    }
+
+    pub(crate) fn load_with_starter(dirs: &AppDirs, starter: Option<&std::path::Path>) -> Self {
         let mut host = Self::default();
         if let Ok(text) = std::fs::read_to_string(state_file(dirs)) {
             host.set_state(state::State::parse(&text));
         }
         host.set_storage_dir(storage_dir(dirs));
-        host.load_dir(&plugins_dir(dirs));
+        let plugins = plugins_dir(dirs);
+        install::recover(&plugins);
+        if let Some(starter) = starter {
+            host.seed_starter(starter, &plugins);
+        }
+        host.load_dir(&plugins);
         host
     }
 }
@@ -216,7 +233,10 @@ fn observe(app: &mut App) -> Observation {
 /// and applies what they asked for.
 pub fn tick(app: &mut App) {
     app.plugins.set_proxy(&app.applied_proxy);
+    app.plugins.set_runtime(&app.backend.art().runtime());
+    app.plugins.fetch_wanted_catalog();
     apply_requests(app);
+    write_state(app, false);
     write_storage(app, false);
     if !app.plugins.due(std::time::Instant::now()) {
         return;
@@ -248,7 +268,6 @@ fn apply_requests(app: &mut App) {
             other => app.plugins.apply(other),
         }
     }
-    save_state(app);
 }
 
 fn open_plugins_folder(app: &mut App) {
@@ -259,20 +278,29 @@ fn open_plugins_folder(app: &mut App) {
     }
 }
 
-/// Keeps frames coming while a plugin's request runs, so its result is
-/// delivered without waiting for input.
+/// Keeps frames coming while a plugin's request or a catalog download runs,
+/// so its result is delivered without waiting for input, and while a changed
+/// `plugins.json` waits for its delay.
 pub fn wake_for_requests(app: &App, ctx: &egui::Context) {
     if app.plugins.net_busy() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    } else if app.plugins.state_pending() && !app.offline {
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 }
 
-/// Hands a changed `plugins.json` to the background file writer.
-pub fn save_state(app: &mut App) {
+/// Hands a changed `plugins.json` to the background file writer: once it
+/// stopped changing for a moment, or at once when `all` is set.
+fn write_state(app: &mut App, all: bool) {
     if app.offline {
         return;
     }
-    if let Some(text) = app.plugins.take_unsaved_state() {
+    let text = if all {
+        app.plugins.take_unsaved_state()
+    } else {
+        app.plugins.take_settled_state()
+    };
+    if let Some(text) = text {
         app.files.write(
             &state_file(&app.dirs),
             text,
@@ -281,9 +309,10 @@ pub fn save_state(app: &mut App) {
     }
 }
 
-/// Hands every plugin's stored values to the background file writer, at
-/// exit and whenever the window closes.
+/// Hands `plugins.json` and every plugin's stored values to the background
+/// file writer, at exit and whenever the window closes.
 pub fn save_storage(app: &mut App) {
+    write_state(app, true);
     write_storage(app, true);
 }
 
