@@ -729,6 +729,7 @@ fn network_prompt_in_the_plugins_section_allows_and_revokes_access() {
             data: None,
         });
         frame(app, vec![request]);
+        tick(app);
         frame(app, vec![])
     };
     let has_button = |tree: &egui::accesskit::TreeUpdate, label: &str| {
@@ -753,4 +754,29 @@ fn network_prompt_in_the_plugins_section_allows_and_revokes_access() {
     let tree = click(&mut app, "Allow");
     assert!(has_button(&tree, "Revoke"));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn disabling_the_last_plugin_mid_request_still_drains_the_request() {
+    let server = Fixture::start(|_| {
+        std::thread::sleep(Duration::from_millis(200));
+        ok("late")
+    });
+    let root = temp_root();
+    let mut host = host_granted(
+        &root,
+        "gone",
+        &["127.0.0.1"],
+        &get_and_toast(&server.url("/")),
+    );
+    host.tick(Observation::default());
+    assert!(host.net_busy());
+    host.set_enabled("gone", false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        host.due(Instant::now()),
+        "the finished request needs a tick"
+    );
+    host.tick(Observation::default());
+    assert!(!host.net_busy());
 }

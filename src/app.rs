@@ -14584,7 +14584,7 @@ impl App {
         self.tick(ctx);
         self.note_listening();
         crate::plugins::tick(self);
-        crate::plugins::keep_awake(self, ctx);
+        crate::plugins::wake_for_requests(self, ctx);
         // MilkDrop runs in a child process and can outlive the main window.
         // Poll it before applying actions because its keys produce actions.
         #[cfg(feature = "milkdrop")]
@@ -15093,6 +15093,7 @@ impl App {
     pub fn save_state(&mut self) {
         self.save_settings();
         self.save_session();
+        crate::plugins::save_storage(self);
     }
 
     /// Write the restorable session: page, recents, resume point, sorts.

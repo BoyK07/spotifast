@@ -13,3 +13,9 @@ pub fn plugins_dir(dirs: &AppDirs) -> PathBuf {
 pub fn state_file(dirs: &AppDirs) -> PathBuf {
     dirs.config.join("plugins.json")
 }
+
+/// The state folder's `plugin-storage`: one `<plugin id>.json` per plugin
+/// holds what the plugin stored.
+pub fn storage_dir(dirs: &AppDirs) -> PathBuf {
+    dirs.state.join("plugin-storage")
+}

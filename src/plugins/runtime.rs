@@ -13,7 +13,9 @@ use mlua::{
 };
 
 use super::api::{self, Toasts};
+use super::draw::{self, Surface, Target};
 use super::events::Event;
+use super::local::Local;
 use super::net::{self, Calls, Outcome, Request};
 use super::player::Link;
 use super::theme::Overrides;
@@ -90,12 +92,19 @@ pub struct Runtime {
     guard: Rc<Guard>,
     toasts: Toasts,
     overrides: Overrides,
+    draw: Rc<draw::Registry>,
     net: Calls,
 }
 
 impl Runtime {
     /// Creates the sandbox and runs `entry` (a path inside `root`).
-    pub fn start(plugin_id: &str, root: &Path, entry: &str, link: &Link) -> Result<Self, String> {
+    pub fn start(
+        plugin_id: &str,
+        root: &Path,
+        entry: &str,
+        link: &Link,
+        own: &Local,
+    ) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         let entry = resolve_inside(&root, Path::new(entry))?;
         let lua = Lua::new_with(
@@ -107,23 +116,25 @@ impl Runtime {
         let guard = Rc::new(Guard::new());
         let overrides = Overrides::default();
 
-        let setup = || -> mlua::Result<(Table, Calls)> {
+        let setup = || -> mlua::Result<(Table, Rc<draw::Registry>, Calls)> {
             restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
             lua.set_hook(hook_triggers(), move |_, _| ticking.tick())?;
-            let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides)?;
+            let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides, own)?;
+            let draw = draw::install(&lua, plugin_id, link)?;
             let calls = net::install(&lua)?;
             install_require(&lua, root.clone())?;
-            Ok((handlers, calls))
+            Ok((handlers, draw, calls))
         };
-        let (handlers, net) = setup().map_err(|error| error.to_string())?;
+        let (handlers, draw, net) = setup().map_err(|error| error.to_string())?;
         let runtime = Self {
             lua,
             handlers,
             guard,
             toasts,
             overrides,
+            draw,
             net,
         };
         runtime.run_file(&entry)?;
@@ -165,6 +176,32 @@ impl Runtime {
         Ok(())
     }
 
+    /// The palette colours this plugin currently overrides.
+    pub fn theme_overrides(&self) -> Vec<(&'static str, [u8; 3])> {
+        self.overrides
+            .borrow()
+            .iter()
+            .map(|(name, color)| (*name, *color))
+            .collect()
+    }
+
+    pub fn has(&self, surface: Surface) -> bool {
+        self.draw.has(surface)
+    }
+
+    pub fn panel_title(&self) -> Option<String> {
+        self.draw.panel_title()
+    }
+
+    /// Runs the plugin's draw callback for `surface` under a fresh budget.
+    pub fn draw(&self, surface: Surface, target: Target<'_>) -> Result<(), String> {
+        let Some(function) = self.draw.function(surface) else {
+            return Ok(());
+        };
+        self.guard.arm();
+        draw::call(&self.lua, &function, target).map_err(|error| error.to_string())
+    }
+
     /// HTTP requests the plugin queued since the last call.
     pub fn take_requests(&self) -> Vec<Request> {
         self.net.take()
@@ -176,15 +213,6 @@ impl Runtime {
         self.net
             .deliver(&self.lua, id, outcome)
             .map_err(|error| error.to_string())
-    }
-
-    /// The palette colours this plugin currently overrides.
-    pub fn theme_overrides(&self) -> Vec<(&'static str, [u8; 3])> {
-        self.overrides
-            .borrow()
-            .iter()
-            .map(|(name, color)| (*name, *color))
-            .collect()
     }
 
     pub fn take_toasts(&self) -> Vec<String> {

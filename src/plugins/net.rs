@@ -86,11 +86,14 @@ impl Default for Limits {
     }
 }
 
+/// Loopback hosts (plain http, any port) exist for the tests' local server;
+/// in a real build a plugin can only reach public https hosts.
 fn is_loopback(host: &str) -> bool {
-    host == "localhost"
-        || host
-            .parse::<Ipv4Addr>()
-            .is_ok_and(|address| address.is_loopback())
+    cfg!(test)
+        && (host == "localhost"
+            || host
+                .parse::<Ipv4Addr>()
+                .is_ok_and(|address| address.is_loopback()))
 }
 
 /// Text that is about to be parsed as (part of) a URL must be plain ASCII
