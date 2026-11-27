@@ -1,0 +1,527 @@
+//! The scoped `ui` and `painter` objects a draw callback receives.
+//!
+//! Both wrap the same live egui `Ui`. They are created inside an mlua scope
+//! and are destroyed when the callback returns, so nothing a plugin keeps
+//! can touch egui outside of the call.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
+use mlua::{
+    AnyUserData, FromLua, Function, Lua, Table, UserDataMethods, UserDataRegistry, Value,
+};
+
+use super::value::{self, color_or, font_size, number, numbers};
+use crate::images::ArtLoader;
+use crate::theme::{self, Icon, Palette};
+
+/// Calls into the ui and painter one callback may make.
+const MAX_CALLS: u32 = 10_000;
+const MAX_INPUT_CHARS: usize = 2_000;
+const MAX_STROKE: f32 = 64.0;
+
+/// What a draw callback draws into.
+pub struct Target<'a> {
+    pub ui: &'a mut Ui,
+    pub palette: Palette,
+    pub art: &'a ArtLoader,
+    /// The cover of what plays now, which plugins may always draw.
+    pub now_art: Option<&'a str>,
+}
+
+struct Canvas<'a> {
+    ui: &'a mut Ui,
+    palette: Palette,
+    art: &'a ArtLoader,
+    now_art: Option<String>,
+    /// Coordinates plugins pass are relative to this point.
+    origin: Pos2,
+    calls: Rc<Cell<u32>>,
+    hits: u32,
+}
+
+type Shared<'a> = Rc<RefCell<Canvas<'a>>>;
+
+struct UiHandle<'a>(Shared<'a>);
+struct PaintHandle<'a>(Shared<'a>);
+
+/// Runs `function(ui, painter, info)` with fresh scoped objects.
+pub fn call(lua: &Lua, function: &Function, target: Target<'_>) -> mlua::Result<()> {
+    let Target {
+        ui,
+        palette,
+        art,
+        now_art,
+    } = target;
+    let origin = ui.cursor().min;
+    let info = info_table(lua, ui, origin)?;
+    let canvas = Canvas {
+        ui,
+        palette,
+        art,
+        now_art: now_art.map(str::to_owned),
+        origin,
+        calls: Rc::new(Cell::new(MAX_CALLS)),
+        hits: 0,
+    };
+    run(lua, canvas, |ui, painter| {
+        function.call::<()>((ui, painter, info))
+    })
+}
+
+fn run(
+    lua: &Lua,
+    canvas: Canvas<'_>,
+    body: impl FnOnce(AnyUserData, AnyUserData) -> mlua::Result<()>,
+) -> mlua::Result<()> {
+    let shared = Rc::new(RefCell::new(canvas));
+    lua.scope(|scope| {
+        let ui = scope.create_any_userdata(UiHandle(Rc::clone(&shared)), register_ui)?;
+        let painter =
+            scope.create_any_userdata(PaintHandle(Rc::clone(&shared)), register_painter)?;
+        body(ui, painter)
+    })
+}
+
+fn info_table(lua: &Lua, ui: &Ui, origin: Pos2) -> mlua::Result<Table> {
+    let info = lua.create_table()?;
+    let size = ui.available_size();
+    info.set("width", size.x)?;
+    info.set("height", size.y)?;
+    let (time, dt, scale) = ui.input(|input| (input.time, input.stable_dt, input.pixels_per_point));
+    info.set("time", time)?;
+    info.set("dt", dt)?;
+    info.set("scale", scale)?;
+    if let Some(pos) = ui.ctx().pointer_latest_pos() {
+        let pointer = lua.create_table()?;
+        pointer.set("x", pos.x - origin.x)?;
+        pointer.set("y", pos.y - origin.y)?;
+        pointer.set("down", ui.input(|input| input.pointer.primary_down()))?;
+        info.set("pointer", pointer)?;
+    }
+    Ok(info)
+}
+
+impl Canvas<'_> {
+    fn point(&self, x: f32, y: f32) -> mlua::Result<Pos2> {
+        let [x, y] = numbers([x, y])?;
+        Ok(self.origin + vec2(x, y))
+    }
+
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> mlua::Result<Rect> {
+        let [w, h] = numbers([w, h])?;
+        Ok(Rect::from_min_size(
+            self.point(x, y)?,
+            vec2(w.max(0.0), h.max(0.0)),
+        ))
+    }
+
+    fn relative(&self, rect: Rect) -> (f32, f32, f32, f32) {
+        let min = rect.min - self.origin;
+        (min.x, min.y, rect.width(), rect.height())
+    }
+}
+
+fn busy() -> mlua::Error {
+    mlua::Error::runtime("this ui is inside a nested layout: use the ui that layout's callback received")
+}
+
+/// Runs `body` on the canvas, charging one call against the callback's
+/// allowance.
+fn with<'a, R>(
+    shared: &Shared<'a>,
+    body: impl FnOnce(&mut Canvas<'a>) -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    let mut canvas = shared.try_borrow_mut().map_err(|_| busy())?;
+    let left = canvas.calls.get();
+    if left == 0 {
+        return Err(mlua::Error::runtime("too many draw calls in one frame"));
+    }
+    canvas.calls.set(left - 1);
+    body(&mut canvas)
+}
+
+fn option<T: FromLua>(options: &Option<Table>, key: &str) -> mlua::Result<Option<T>> {
+    options.as_ref().map_or(Ok(None), |table| table.get(key))
+}
+
+fn corner(radius: Option<f32>) -> mlua::Result<CornerRadius> {
+    let radius = number(radius.unwrap_or(0.0))?.clamp(0.0, 255.0);
+    Ok(CornerRadius::same(radius.round() as u8))
+}
+
+fn stroke_width(width: Option<f32>) -> mlua::Result<f32> {
+    Ok(number(width.unwrap_or(1.0))?.clamp(0.0, MAX_STROKE))
+}
+
+fn font(size: f32, bold: bool) -> egui::FontId {
+    if bold {
+        theme::bold(size)
+    } else {
+        theme::regular(size)
+    }
+}
+
+/// Runs `body` with `enter` applied to the ui and `leave` afterwards, even
+/// when `body` fails. The canvas is not borrowed while `body` runs.
+fn scoped<'a, S>(
+    shared: &Shared<'a>,
+    enter: impl FnOnce(&mut Canvas<'a>) -> mlua::Result<S>,
+    leave: impl FnOnce(&mut Ui, S),
+    body: &Function,
+) -> mlua::Result<()> {
+    let saved = with(shared, enter)?;
+    let outcome = body.call::<()>(());
+    if let Ok(mut canvas) = shared.try_borrow_mut() {
+        leave(canvas.ui, saved);
+    }
+    outcome
+}
+
+/// Lays out `body` in a child ui made by `layout`, handing it fresh scoped
+/// objects.
+fn nest(
+    lua: &Lua,
+    shared: &Shared<'_>,
+    body: &Function,
+    layout: impl FnOnce(&mut Ui, &mut dyn FnMut(&mut Ui)),
+) -> mlua::Result<()> {
+    let mut parent = shared.try_borrow_mut().map_err(|_| busy())?;
+    let (palette, art, calls) = (parent.palette, parent.art, Rc::clone(&parent.calls));
+    let now_art = parent.now_art.clone();
+    let mut outcome = Ok(());
+    layout(&mut *parent.ui, &mut |child: &mut Ui| {
+        let canvas = Canvas {
+            origin: child.cursor().min,
+            ui: child,
+            palette,
+            art,
+            now_art: now_art.clone(),
+            calls: Rc::clone(&calls),
+            hits: 0,
+        };
+        outcome = run(lua, canvas, |ui, painter| body.call::<()>((ui, painter)));
+    });
+    outcome
+}
+
+fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
+    reg.add_method(
+        "label",
+        |_, this, (text, options): (String, Option<Table>)| {
+            let size: Option<f32> = option(&options, "size")?;
+            let bold: Option<bool> = option(&options, "bold")?;
+            let tint: Option<Value> = option(&options, "color")?;
+            with(&this.0, |canvas| {
+                let color = color_or(tint, canvas.palette.text)?;
+                let font = font(font_size(size, 13.0)?, bold.unwrap_or(false));
+                canvas
+                    .ui
+                    .label(RichText::new(value::text(text)).font(font).color(color));
+                Ok(())
+            })
+        },
+    );
+    reg.add_method("button", |_, this, text: String| {
+        with(&this.0, |canvas| {
+            Ok(canvas.ui.button(value::text(text)).clicked())
+        })
+    });
+    reg.add_method("toggle", |_, this, (text, on): (String, bool)| {
+        with(&this.0, |canvas| {
+            let mut on = on;
+            canvas.ui.checkbox(&mut on, value::text(text));
+            Ok(on)
+        })
+    });
+    reg.add_method(
+        "slider",
+        |_, this, (current, min, max, options): (f64, f64, f64, Option<Table>)| {
+            let label: Option<String> = option(&options, "label")?;
+            with(&this.0, |canvas| {
+                if !(current.is_finite() && min.is_finite() && max.is_finite() && min < max) {
+                    return Err(mlua::Error::runtime("slider: need finite value and min < max"));
+                }
+                let mut current = current.clamp(min, max);
+                let mut slider = egui::Slider::new(&mut current, min..=max);
+                if let Some(label) = label {
+                    slider = slider.text(value::text(label));
+                }
+                canvas.ui.add(slider);
+                Ok(current)
+            })
+        },
+    );
+    reg.add_method(
+        "text_input",
+        |_, this, (text, options): (String, Option<Table>)| {
+            let hint: Option<String> = option(&options, "hint")?;
+            let id: Option<String> = option(&options, "id")?;
+            with(&this.0, |canvas| {
+                let mut text: String = text.chars().take(MAX_INPUT_CHARS).collect();
+                let mut edit = egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY);
+                if let Some(hint) = hint {
+                    edit = edit.hint_text(value::text(hint));
+                }
+                if let Some(id) = id {
+                    edit = edit.id_salt(("plugin-input", id));
+                }
+                canvas.ui.add(edit);
+                Ok(text)
+            })
+        },
+    );
+    reg.add_method("space", |_, this, height: f32| {
+        with(&this.0, |canvas| {
+            canvas.ui.add_space(number(height)?);
+            Ok(())
+        })
+    });
+    reg.add_method("separator", |_, this, ()| {
+        with(&this.0, |canvas| {
+            canvas.ui.separator();
+            Ok(())
+        })
+    });
+    reg.add_method("size", |_, this, ()| {
+        with(&this.0, |canvas| {
+            let size = canvas.ui.available_size();
+            Ok((size.x, size.y))
+        })
+    });
+    reg.add_method("pointer", |_, this, ()| {
+        with(&this.0, |canvas| {
+            let pos = canvas.ui.ctx().pointer_latest_pos();
+            Ok(match pos {
+                Some(pos) => (Some(pos.x - canvas.origin.x), Some(pos.y - canvas.origin.y)),
+                None => (None, None),
+            })
+        })
+    });
+    reg.add_method("allocate", |_, this, (width, height): (f32, f32)| {
+        with(&this.0, |canvas| {
+            let [width, height] = numbers([width, height])?;
+            let (rect, _) = canvas
+                .ui
+                .allocate_exact_size(vec2(width.max(0.0), height.max(0.0)), Sense::hover());
+            Ok(canvas.relative(rect))
+        })
+    });
+    reg.add_method("hit", |_, this, (x, y, w, h): (f32, f32, f32, f32)| {
+        with(&this.0, |canvas| {
+            let rect = canvas.rect(x, y, w, h)?;
+            let id = canvas.ui.id().with(("plugin-hit", canvas.hits));
+            canvas.hits += 1;
+            let response = canvas.ui.interact(rect, id, Sense::click_and_drag());
+            Ok((
+                response.hovered(),
+                response.clicked(),
+                response.is_pointer_button_down_on(),
+            ))
+        })
+    });
+    reg.add_method("horizontal", |lua, this, body: Function| {
+        nest(lua, &this.0, &body, |ui, run| {
+            ui.horizontal(|ui| run(ui));
+        })
+    });
+    reg.add_method("vertical", |lua, this, body: Function| {
+        nest(lua, &this.0, &body, |ui, run| {
+            ui.vertical(|ui| run(ui));
+        })
+    });
+    reg.add_method("scroll", |lua, this, body: Function| {
+        nest(lua, &this.0, &body, |ui, run| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| run(ui));
+        })
+    });
+}
+
+fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
+    reg.add_method(
+        "rect",
+        |_, this, (x, y, w, h, tint, radius): (f32, f32, f32, f32, Value, Option<f32>)| {
+            with(&this.0, |canvas| {
+                let rect = canvas.rect(x, y, w, h)?;
+                let (color, corner) = (value::color(&tint)?, corner(radius)?);
+                canvas.ui.painter().rect_filled(rect, corner, color);
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "rect_stroke",
+        |_,
+         this,
+         (x, y, w, h, tint, width, radius): (
+            f32,
+            f32,
+            f32,
+            f32,
+            Value,
+            Option<f32>,
+            Option<f32>,
+        )| {
+            with(&this.0, |canvas| {
+                let rect = canvas.rect(x, y, w, h)?;
+                let stroke = Stroke::new(stroke_width(width)?, value::color(&tint)?);
+                canvas
+                    .ui
+                    .painter()
+                    .rect_stroke(rect, corner(radius)?, stroke, StrokeKind::Inside);
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "circle",
+        |_, this, (x, y, radius, tint): (f32, f32, f32, Value)| {
+            with(&this.0, |canvas| {
+                let center = canvas.point(x, y)?;
+                let color = value::color(&tint)?;
+                canvas
+                    .ui
+                    .painter()
+                    .circle_filled(center, number(radius)?.max(0.0), color);
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "circle_stroke",
+        |_, this, (x, y, radius, tint, width): (f32, f32, f32, Value, Option<f32>)| {
+            with(&this.0, |canvas| {
+                let center = canvas.point(x, y)?;
+                let stroke = Stroke::new(stroke_width(width)?, value::color(&tint)?);
+                canvas
+                    .ui
+                    .painter()
+                    .circle_stroke(center, number(radius)?.max(0.0), stroke);
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "line",
+        |_, this, (x1, y1, x2, y2, tint, width): (f32, f32, f32, f32, Value, Option<f32>)| {
+            with(&this.0, |canvas| {
+                let points = [canvas.point(x1, y1)?, canvas.point(x2, y2)?];
+                let stroke = Stroke::new(stroke_width(width)?, value::color(&tint)?);
+                canvas.ui.painter().line_segment(points, stroke);
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "gradient",
+        |_, this, (x, y, w, h, top, bottom): (f32, f32, f32, f32, Value, Value)| {
+            with(&this.0, |canvas| {
+                let rect = canvas.rect(x, y, w, h)?;
+                let (top, bottom) = (value::color(&top)?, value::color(&bottom)?);
+                crate::ui::widgets::paint_vertical_gradient(canvas.ui, rect, top, bottom);
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "text",
+        |_, this, (x, y, text, options): (f32, f32, String, Option<Table>)| {
+            let size: Option<f32> = option(&options, "size")?;
+            let bold: Option<bool> = option(&options, "bold")?;
+            let align: Option<String> = option(&options, "align")?;
+            let tint: Option<Value> = option(&options, "color")?;
+            with(&this.0, |canvas| {
+                let anchor = match align.as_deref() {
+                    None | Some("left") => Align2::LEFT_TOP,
+                    Some("center") => Align2::CENTER_TOP,
+                    Some("right") => Align2::RIGHT_TOP,
+                    Some(other) => {
+                        return Err(mlua::Error::runtime(format!(
+                            "text: align must be \"left\", \"center\" or \"right\", got {other:?}"
+                        )));
+                    }
+                };
+                let color = color_or(tint, canvas.palette.text)?;
+                let font = font(font_size(size, 14.0)?, bold.unwrap_or(false));
+                let pos = canvas.point(x, y)?;
+                let shown = canvas
+                    .ui
+                    .painter()
+                    .text(pos, anchor, value::text(text), font, color);
+                Ok((shown.width(), shown.height()))
+            })
+        },
+    );
+    reg.add_method(
+        "text_size",
+        |_, this, (text, size, bold): (String, Option<f32>, Option<bool>)| {
+            with(&this.0, |canvas| {
+                let font = font(font_size(size, 14.0)?, bold.unwrap_or(false));
+                let galley =
+                    canvas
+                        .ui
+                        .painter()
+                        .layout_no_wrap(value::text(text), font, Color32::WHITE);
+                let size = galley.size();
+                Ok((size.x, size.y))
+            })
+        },
+    );
+    reg.add_method(
+        "image",
+        |_, this, (url, x, y, w, h, options): (String, f32, f32, f32, f32, Option<Table>)| {
+            let radius: Option<f32> = option(&options, "radius")?;
+            with(&this.0, |canvas| {
+                let Some(url) = value::image_allowed(&url, canvas.now_art.as_deref()) else {
+                    return Err(mlua::Error::runtime(
+                        "image: only Spotify artwork URLs and the current cover can be drawn",
+                    ));
+                };
+                let rect = canvas.rect(x, y, w, h)?;
+                let radius = number(radius.unwrap_or(0.0))?.clamp(0.0, 255.0);
+                crate::ui::widgets::paint_cover(
+                    canvas.ui,
+                    &canvas.palette,
+                    Some(&url),
+                    rect,
+                    radius,
+                    Icon::Music,
+                    Some(canvas.art),
+                );
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "clip",
+        |_, this, (x, y, w, h, body): (f32, f32, f32, f32, Function)| {
+            scoped(
+                &this.0,
+                |canvas| {
+                    let rect = canvas.rect(x, y, w, h)?;
+                    let before = canvas.ui.clip_rect();
+                    canvas.ui.set_clip_rect(before.intersect(rect));
+                    Ok(before)
+                },
+                |ui, before| ui.set_clip_rect(before),
+                &body,
+            )
+        },
+    );
+    reg.add_method("opacity", |_, this, (alpha, body): (f32, Function)| {
+        scoped(
+            &this.0,
+            |canvas| {
+                let before = canvas.ui.opacity();
+                let alpha = number(alpha)?.clamp(0.0, 1.0);
+                canvas.ui.set_opacity(before * alpha);
+                Ok(before)
+            },
+            |ui, before| ui.set_opacity(before),
+            &body,
+        )
+    });
+}
