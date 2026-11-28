@@ -72,8 +72,9 @@ def problems(files):
             if not owned(url):
                 found.append((path, f"{table} points at {url}"))
         for section, crate, spec in replacements(data):
-            if not (isinstance(spec, dict) and "git" in spec):
-                found.append((path, f"[{section}] {crate} must name a git repository under https://github.com/crmne/"))
+            vendored = isinstance(spec, dict) and str(spec.get("path", "")).startswith("vendor/")
+            if not (isinstance(spec, dict) and "git" in spec) and not vendored:
+                found.append((path, f"[{section}] {crate} must name a git repository under https://github.com/crmne/ or a copy under vendor/"))
         for section in ("source", "registries"):
             if section in data:
                 found.append((path, f"[{section}] adds a crate source besides crates.io"))

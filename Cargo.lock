@@ -1571,7 +1571,6 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.36.2"
-source = "git+https://github.com/crmne/egui?rev=96c9740d53bb388f4dd7d8303d404a8148836909#96c9740d53bb388f4dd7d8303d404a8148836909"
 dependencies = [
  "ahash",
  "bytemuck",

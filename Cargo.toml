@@ -333,7 +333,9 @@ opt-level = 0
 # crate comes from the same revision so they share one emath and epaint.
 # Drop this once egui releases these changes.
 ecolor = { git = "https://github.com/crmne/egui", rev = "96c9740d53bb388f4dd7d8303d404a8148836909" }
-eframe = { git = "https://github.com/crmne/egui", rev = "96c9740d53bb388f4dd7d8303d404a8148836909" }
+# eframe is that revision's eframe with one change: a frame that would show
+# exactly what the window already shows is not painted (vendor/eframe/README.md).
+eframe = { path = "vendor/eframe" }
 egui = { git = "https://github.com/crmne/egui", rev = "96c9740d53bb388f4dd7d8303d404a8148836909" }
 egui-wgpu = { git = "https://github.com/crmne/egui", rev = "96c9740d53bb388f4dd7d8303d404a8148836909" }
 egui-winit = { git = "https://github.com/crmne/egui", rev = "96c9740d53bb388f4dd7d8303d404a8148836909" }

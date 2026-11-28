@@ -1,0 +1,17 @@
+# eframe, vendored
+
+This is eframe 0.36.2 from https://github.com/crmne/egui at revision
+`96c9740d53bb388f4dd7d8303d404a8148836909` (the revision every other egui
+crate in `Cargo.toml` comes from), as `cargo vendor` writes it, with:
+
+- `Cargo.toml`: the `path = "../..."` lines of its egui dependencies removed,
+  so they resolve through the `[patch.crates-io]` entries, and the optional
+  `egui_inspection` dependency dropped (the `inspection` feature is unused).
+- `src/native/glow_integration.rs`: a frame whose shapes, size, scale, clear
+  colour and textures match the frame on screen is not painted. egui runs a
+  frame for every pointer move, at up to the display's refresh rate; without
+  this each of those frames cleared, drew and presented the whole window.
+
+When `Cargo.toml` moves the other egui crates to a new revision, vendor that
+revision's eframe the same way and apply the change again (`git log -p --
+vendor/eframe/src` shows it).
