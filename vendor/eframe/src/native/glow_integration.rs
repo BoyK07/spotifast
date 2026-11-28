@@ -138,6 +138,20 @@ struct Viewport {
     gl_surface: Option<glutin::surface::Surface<glutin::surface::WindowSurface>>,
     window: Option<Arc<Window>>,
     egui_winit: Option<egui_winit::State>,
+
+    /// What the window shows now, when that is known.
+    painted: Option<PaintedFrame>,
+}
+
+/// What a painted frame put on screen. A frame that would put the same there
+/// again is not painted: the window keeps showing the last one, and the GPU
+/// does no work for a pointer moving over a part of the window that does not
+/// change.
+struct PaintedFrame {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    pixels_per_point: f32,
+    size: [u32; 2],
+    clear_color: [f32; 4],
 }
 
 impl Viewport {
@@ -650,6 +664,12 @@ impl GlowWinitRunning<'_> {
             (raw_input, viewport_ui_cb, is_visible, show_ui)
         };
 
+        if !show_ui || !is_visible {
+            if let Some(viewport) = self.glutin.borrow_mut().viewports.get_mut(&viewport_id) {
+                viewport.painted = None;
+            }
+        }
+
         if !show_ui {
             // Nothing will be shown, so we run no egui pass at all.
             // That way all ui state is left untouched, and is still there
@@ -709,8 +729,8 @@ impl GlowWinitRunning<'_> {
             .app
             .clear_color(&self.integration.egui_ctx.global_style().visuals);
 
-        let has_many_viewports = self.glutin.borrow().viewports.len() > 1;
-        let clear_before_update = !has_many_viewports; // HACK: for some reason, an early clear doesn't "take" on Mac with multiple viewports.
+        // Cleared only once it is known the frame gets painted.
+        let clear_before_update = false;
 
         if is_visible && clear_before_update {
             // clear before we call update, so users can paint between clear-color and egui windows:
@@ -794,7 +814,23 @@ impl GlowWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
-        if is_visible {
+        let unchanged = is_visible
+            && pending_deltas.is_empty()
+            && viewport.actions_requested.is_empty()
+            && viewport.painted.as_ref().is_some_and(|painted| {
+                painted.size == <[u32; 2]>::from(window.inner_size())
+                    && painted.pixels_per_point == pixels_per_point
+                    && painted.clear_color == clear_color
+                    && painted.shapes == shapes
+            });
+
+        if is_visible && !unchanged {
+            viewport.painted = Some(PaintedFrame {
+                shapes: shapes.clone(),
+                pixels_per_point,
+                size: window.inner_size().into(),
+                clear_color,
+            });
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
 
             {
@@ -946,6 +982,9 @@ impl GlowWinitRunning<'_> {
                 {
                     repaint_asap = true;
                     glutin.resize(viewport_id, *physical_size);
+                    if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+                        viewport.painted = None;
+                    }
                 }
             }
 
@@ -953,6 +992,7 @@ impl GlowWinitRunning<'_> {
                 if let Some(viewport_id) = viewport_id
                     && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
                 {
+                    viewport.painted = None;
                     viewport.info.occluded = Some(*is_occluded);
                     if *is_occluded && let Some(window) = &viewport.window {
                         // We only run the app logic for occluded windows, and paint nothing:
@@ -1217,6 +1257,7 @@ impl GlutinWindowContext {
                 gl_surface: None,
                 window: window.map(Arc::new),
                 egui_winit: None,
+                painted: None,
             },
         );
 
@@ -1558,6 +1599,7 @@ fn initialize_or_update_viewport(
                 window: None,
                 egui_winit: None,
                 gl_surface: None,
+                painted: None,
             })
         }
 
