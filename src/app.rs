@@ -596,6 +596,8 @@ pub struct App {
     load_generation: u64,
     pub album_pages: HashMap<String, AlbumPage>,
     pub artist_pages: HashMap<String, ArtistPage>,
+    /// Profile pages by user id.
+    pub user_pages: HashMap<String, UserPage>,
     /// Never reset on page eviction or account reset, so old replies cannot match.
     artist_top_tracks_generation: u64,
     pub show_pages: HashMap<String, ShowPage>,
@@ -1365,6 +1367,7 @@ impl App {
             load_generation: 0,
             album_pages: HashMap::new(),
             artist_pages: HashMap::new(),
+            user_pages: HashMap::new(),
             artist_top_tracks_generation: 0,
             show_pages: HashMap::new(),
             radio_pages: HashMap::new(),
@@ -3714,6 +3717,16 @@ impl App {
                     self.ensure_loaded(Page::Artist(id));
                 }
             }
+            Page::User(id) => {
+                if self
+                    .user_pages
+                    .get(&id)
+                    .is_none_or(|page| page.profile.needs_load())
+                {
+                    self.user_pages.remove(&id);
+                    self.ensure_loaded(Page::User(id));
+                }
+            }
             Page::Show(id) => {
                 let incomplete = match self.show_pages.get(&id) {
                     None => true,
@@ -3804,6 +3817,7 @@ impl App {
         self.hidden_songs_requested = false;
         self.prerelease_request = None;
         self.artist_pages.clear();
+        self.user_pages.clear();
         self.artist_prereleases.clear();
         self.artist_metadata_reads.clear();
         self.play_counts.clear();
@@ -6545,6 +6559,24 @@ impl App {
                     self.request_contains(vec![format!("spotify:artist:{id}")]);
                 }
             }
+            Page::User(id) => {
+                let own = self.user_id() == Some(id.as_str());
+                let page = self.user_pages.entry(id.clone()).or_default();
+                if self.network_reachable {
+                    if page.profile.needs_load() {
+                        page.profile = Loadable::Loading;
+                        self.backend.api(ApiRequest::UserProfile { id });
+                    }
+                    if own {
+                        // Top artists and followed artists are the ones
+                        // Home and the library already read.
+                        self.load_home(false);
+                        if !self.library.artists.loaded_once {
+                            self.load_more(Page::Artists);
+                        }
+                    }
+                }
+            }
             Page::Show(id) => {
                 let page = self.show_pages.entry(id.clone()).or_default();
                 if page.show.needs_load() && self.network_reachable {
@@ -7283,6 +7315,9 @@ impl App {
                 if self.play_count_reads.get(&uri) != Some(&PlayCountRead::Asked) {
                     self.play_count_reads.remove(&uri);
                 }
+            }
+            Page::User(id) => {
+                self.user_pages.remove(id);
             }
             Page::Show(id) => {
                 // Refresh keeps the podcast and its episodes on screen; the
@@ -9632,6 +9667,24 @@ impl App {
                     };
                 }
             }
+            ApiResponse::UserProfile { id, result } => {
+                if let Ok(profile) = &result {
+                    self.set_user_name(id.clone(), profile.name.clone());
+                    self.set_user_image(
+                        id.clone(),
+                        pick_image(&profile.images, 64).map(str::to_string),
+                    );
+                    if let Some(image) = pick_image(&profile.images, 64) {
+                        self.tint_for(Some(image));
+                    }
+                }
+                if let Some(page) = self.user_pages.get_mut(&id) {
+                    page.profile = match result {
+                        Ok(profile) => Loadable::Loaded(profile),
+                        Err(error) => Loadable::Failed(friendly_api_error(self.locale, &error)),
+                    };
+                }
+            }
             ApiResponse::ArtistTopTracks {
                 id,
                 generation,
@@ -10256,6 +10309,7 @@ impl App {
         const MAX_ALBUM_PAGES: usize = 16;
         const MAX_ARTIST_PAGES: usize = 10;
         const MAX_SHOW_PAGES: usize = 8;
+        const MAX_USER_PAGES: usize = 6;
         const MAX_RADIO_PAGES: usize = 6;
         const MAX_TRACK_CACHE: usize = 800;
 
@@ -10268,6 +10322,7 @@ impl App {
         let mut protected_albums = HashSet::new();
         let mut protected_artists = HashSet::new();
         let mut protected_shows = HashSet::new();
+        let mut protected_users = HashSet::new();
         let mut protected_radios = HashSet::new();
         if let Some(seed) = self
             .playing_context_uri()
@@ -10287,6 +10342,9 @@ impl App {
             }
             Page::Show(id) => {
                 protected_shows.insert(id.clone());
+            }
+            Page::User(id) => {
+                protected_users.insert(id.clone());
             }
             Page::Radio(seed) => {
                 protected_radios.insert(seed.clone());
@@ -10342,6 +10400,13 @@ impl App {
             MAX_SHOW_PAGES,
         );
         evict_lru_map(
+            &mut self.user_pages,
+            &self.page_used,
+            |id| Page::User(id.to_string()),
+            &protected_users,
+            MAX_USER_PAGES,
+        );
+        evict_lru_map(
             &mut self.radio_pages,
             &self.page_used,
             |seed| Page::Radio(seed.to_string()),
@@ -10353,6 +10418,7 @@ impl App {
             Page::Album(id) => self.album_pages.contains_key(id),
             Page::Artist(id) => self.artist_pages.contains_key(id),
             Page::Show(id) => self.show_pages.contains_key(id),
+            Page::User(id) => self.user_pages.contains_key(id),
             Page::Radio(seed) => self.radio_pages.contains_key(seed),
             _ => true,
         });
@@ -24193,6 +24259,45 @@ mod tests {
         );
         app.reveal_theme_changes = false;
         app
+    }
+
+    #[test]
+    fn a_profile_answer_fills_its_page_and_teaches_the_app_the_name() {
+        let mut app = test_app("profile-answer");
+        app.user_pages.insert("friend".into(), UserPage::default());
+        app.handle_api(ApiResponse::UserProfile {
+            id: "friend".into(),
+            result: Ok(crate::api::models::ProfileView {
+                id: "friend".into(),
+                name: Some("Friendly Person".into()),
+                ..Default::default()
+            }),
+        });
+        assert_eq!(
+            app.user_pages["friend"].profile.get().map(|p| p.name()),
+            Some("Friendly Person")
+        );
+        assert_eq!(
+            app.user_names.get("friend"),
+            Some(&Some("Friendly Person".to_string()))
+        );
+        app.handle_api(ApiResponse::UserProfile {
+            id: "friend".into(),
+            result: Err(crate::api::ApiError::NotSignedIn),
+        });
+        assert!(matches!(
+            app.user_pages["friend"].profile,
+            Loadable::Failed(_)
+        ));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn a_profile_page_survives_being_saved_and_restored() {
+        let page = Page::User("friend".into());
+        assert_eq!(page.encode(), "user:friend");
+        assert_eq!(Page::decode("user:friend"), Some(page));
+        assert_eq!(Page::decode("user:"), None);
     }
 
     #[test]

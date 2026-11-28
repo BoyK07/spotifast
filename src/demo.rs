@@ -13917,4 +13917,62 @@ mod tests {
         );
         app.backend.shutdown();
     }
+
+    fn user_view(app: &mut App, ui: &mut egui::Ui) {
+        if let Page::User(id) = app.page().clone() {
+            crate::ui::user::show(app, ui, &id);
+        }
+    }
+
+    fn sample_profile() -> crate::api::models::ProfileView {
+        use crate::api::models::{Playlist, ProfileView};
+        ProfileView {
+            id: "friend".into(),
+            name: Some("Friendly Person".into()),
+            followers: Some(5),
+            following: Some(8),
+            playlists_total: Some(1),
+            playlists: vec![Playlist {
+                id: "road".into(),
+                name: "Road trip".into(),
+                uri: "spotify:playlist:road".into(),
+                ..Playlist::default()
+            }],
+            ..ProfileView::default()
+        }
+    }
+
+    #[test]
+    fn a_profile_page_lists_public_playlists_that_open() {
+        let (ctx, mut app) = accessible_app("profile-playlists");
+        app.open(Page::User("friend".into()));
+        app.user_pages.get_mut("friend").unwrap().profile = Loadable::Loaded(sample_profile());
+        view_frame(&ctx, &mut app, vec![], user_view);
+        let text = view_frame(&ctx, &mut app, vec![], user_view);
+        let rect = |label: &str| {
+            text.iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label} is not drawn: {text:?}"))
+                .1
+        };
+        assert!(rect("Friendly Person").width() > 0.0);
+        rect("Public playlists");
+        rect("1 playlist");
+        rect("5 followers");
+        rect("8 following");
+        let card = rect("Road trip");
+        app.actions.clear();
+        view_frame(
+            &ctx,
+            &mut app,
+            pointer_click(card.center(), egui::PointerButton::Primary),
+            user_view,
+        );
+        assert!(
+            matches!(app.actions.as_slice(), [Action::Open(Page::Playlist(id))] if id == "road"),
+            "{:?}",
+            app.actions
+        );
+        app.backend.shutdown();
+    }
 }

@@ -122,6 +122,8 @@ pub enum Page {
     Album(String),
     Artist(String),
     Show(String),
+    /// A person's profile, by their user id.
+    User(String),
     /// Spotify's radio seeded by a song, playlist, album, or artist, by the
     /// seed's URI.
     Radio(String),
@@ -149,6 +151,7 @@ impl Page {
             Page::Album(id) => format!("album:{id}"),
             Page::Artist(id) => format!("artist:{id}"),
             Page::Show(id) => format!("show:{id}"),
+            Page::User(id) => format!("user:{id}"),
             Page::Radio(seed) => format!("radio:{seed}"),
             Page::Queue => "queue".into(),
             Page::Settings => "settings".into(),
@@ -178,6 +181,7 @@ impl Page {
                     "album" => Page::Album(id.into()),
                     "artist" => Page::Artist(id.into()),
                     "show" => Page::Show(id.into()),
+                    "user" if !id.is_empty() => Page::User(id.into()),
                     "plugin" if !id.is_empty() => Page::Plugin(id.into()),
                     "radio" if crate::util::station_uri(id).is_some() => Page::Radio(id.into()),
                     _ => return None,
@@ -197,6 +201,8 @@ impl Page {
             "album" => Page::Album(id),
             "artist" => Page::Artist(id),
             "show" => Page::Show(id),
+            // `spotify:user:NAME:collection` and the like are not a profile.
+            "user" if parts.next().is_none() && !id.is_empty() => Page::User(id),
             _ => return None,
         })
     }
@@ -975,6 +981,12 @@ pub struct ArtistPage {
     pub related: Loadable<Vec<Artist>>,
     pub filter: DiscographyFilter,
     pub show_all_top: bool,
+}
+
+/// A profile page: who the user is and what they share publicly.
+#[derive(Default)]
+pub struct UserPage {
+    pub profile: Loadable<crate::api::models::ProfileView>,
 }
 
 /// A radio page: the songs Spotify mixed for its seed, which are the songs
