@@ -27,9 +27,11 @@ pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
 /// handler, because it runs on every frame the window repaints.
 pub const DRAW_BUDGET: u32 = 250_000;
 const DRAW_DEADLINE: Duration = Duration::from_millis(50);
-/// Draws in a row that may run out of time before it counts against the
-/// plugin: a frame can stall outside its code, on a font's first use, say.
+/// Draws that may run out of time within `SLOW_DRAW_WINDOW` before it
+/// counts against the plugin: a frame can stall outside its code, on a
+/// font's first use, say.
 const SLOW_DRAWS_FORGIVEN: u8 = 2;
+const SLOW_DRAW_WINDOW: Duration = Duration::from_secs(60);
 /// Hook granularity: the budget is checked every this many instructions.
 const HOOK_STEP: u32 = 1_000;
 /// Wall-clock limit for a single call into Lua, independent of the
@@ -166,6 +168,7 @@ pub struct Runtime {
     handlers: Table,
     guard: Rc<Guard>,
     slow_draws: Cell<u8>,
+    slow_since: Cell<Option<Instant>>,
     toasts: Toasts,
     overrides: Overrides,
     draw: Rc<draw::Registry>,
@@ -211,6 +214,7 @@ impl Runtime {
             handlers,
             guard,
             slow_draws: Cell::new(0),
+            slow_since: Cell::new(None),
             toasts,
             overrides,
             draw,
@@ -316,21 +320,32 @@ impl Runtime {
         target: Target<'_>,
         part: Option<&str>,
     ) -> Result<bool, String> {
-        let ctx = target.ui.ctx().clone();
-        self.draw.begin_frame(&ctx);
+        self.draw.begin_frame(target.ui.ctx());
         self.guard.arm_draw();
         match draw::call(&self.lua, function, target, &self.draw, part) {
-            Ok(drawn) => {
-                self.slow_draws.set(0);
-                Ok(drawn)
+            Err(_) if self.guard.timed_out.get() && self.forgive_slow_draw(Instant::now()) => {
+                Ok(false)
             }
-            Err(_) if self.guard.timed_out.get() && self.slow_draws.get() < SLOW_DRAWS_FORGIVEN => {
-                self.slow_draws.set(self.slow_draws.get() + 1);
-                ctx.request_repaint();
-                Ok(true)
-            }
-            Err(error) => Err(error.to_string()),
+            outcome => outcome.map_err(|error| error.to_string()),
         }
+    }
+
+    /// Whether a draw that ran out of time is let off: a few within a
+    /// window, counted for the whole plugin, so slow draws cannot be kept up.
+    fn forgive_slow_draw(&self, now: Instant) -> bool {
+        let fresh = self
+            .slow_since
+            .get()
+            .is_none_or(|since| now.duration_since(since) > SLOW_DRAW_WINDOW);
+        if fresh {
+            self.slow_since.set(Some(now));
+            self.slow_draws.set(0);
+        }
+        if self.slow_draws.get() >= SLOW_DRAWS_FORGIVEN {
+            return false;
+        }
+        self.slow_draws.set(self.slow_draws.get() + 1);
+        true
     }
 
     /// Runs the plugin's wrapper of `slot` and reads what it asks for.
