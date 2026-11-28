@@ -9,8 +9,11 @@
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Galley, Pos2, Rect, Vec2, pos2, vec2};
 
-/// The most copies of the text one blur or glow is made of.
-const MAX_TAPS: usize = 24;
+/// The fewest and the most copies of the text one blur or glow is made of.
+/// Every copy is drawn over the others, so their number is what a blur
+/// costs the graphics card; letters are wide enough for this few to blend.
+const MIN_TAPS: usize = 5;
+const MAX_TAPS: usize = 9;
 /// The golden angle, which spreads the copies evenly over a disc.
 const GOLDEN_ANGLE: f32 = 2.399_963_1;
 
@@ -214,7 +217,7 @@ fn taps(radius: f32) -> Vec<(Vec2, f32)> {
     if radius < 0.3 {
         return vec![(Vec2::ZERO, 1.0)];
     }
-    let count = ((6.0 + radius * 2.6).round() as usize).clamp(6, MAX_TAPS);
+    let count = ((4.0 + radius).round() as usize).clamp(MIN_TAPS, MAX_TAPS);
     let deviation = radius / 2.0;
     let mut taps: Vec<(Vec2, f32)> = (0..count)
         .map(|index| {

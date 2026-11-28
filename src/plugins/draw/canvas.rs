@@ -715,6 +715,7 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
             let warp: Option<f32> = option(&options, "warp")?;
             let brightness: Option<f32> = option(&options, "brightness")?;
             let vignette: Option<f32> = option(&options, "vignette")?;
+            let base: Option<Value> = option(&options, "base")?;
             with(&this.0, |canvas| {
                 let rect = canvas.rect(x, y, w, h)?;
                 let default = wash::Options::default();
@@ -729,11 +730,18 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                     brightness: number(brightness.unwrap_or(default.brightness))?.clamp(0.0, 1.0),
                     vignette: number(vignette.unwrap_or(default.vignette))?.clamp(0.0, 2.0),
                 };
+                let base = base.as_ref().map(value::color).transpose()?;
                 let cover = canvas.now_art.clone();
-                canvas
-                    .wash
-                    .borrow_mut()
-                    .paint(canvas.ui, canvas.art, cover.as_deref(), rect, look);
+                let washed = canvas.wash.borrow_mut().paint(
+                    canvas.ui,
+                    canvas.art,
+                    cover.as_deref(),
+                    rect,
+                    look,
+                );
+                if let Some(base) = base.filter(|_| !washed) {
+                    canvas.ui.painter().rect_filled(rect, 0.0, base);
+                }
                 Ok(())
             })
         },

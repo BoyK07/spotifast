@@ -67,9 +67,9 @@ pub struct Wash {
 }
 
 impl Wash {
-    /// Paints the wash of the cover at `uri` over `rect`. Until a cover's
-    /// wash is ready the one before it stays, and nothing is painted when
-    /// there has been none yet.
+    /// Paints the wash of the cover at `uri` over `rect` and answers
+    /// whether it did. Until a cover's wash is ready the one before it
+    /// stays, and nothing is painted when there has been none yet.
     pub fn paint(
         &mut self,
         ui: &Ui,
@@ -77,7 +77,7 @@ impl Wash {
         uri: Option<&str>,
         rect: Rect,
         options: Options,
-    ) {
+    ) -> bool {
         let ctx = ui.ctx();
         if self.uri.as_deref() != uri {
             self.uri = uri.map(str::to_owned);
@@ -126,7 +126,7 @@ impl Wash {
             }
         }
         let Some(texture) = &self.texture else {
-            return;
+            return false;
         };
         let shown = ((now - self.arrived) / CROSSFADE).clamp(0.0, 1.0) as f32;
         if shown >= 1.0 {
@@ -138,6 +138,7 @@ impl Wash {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
         painter.add(grid(rect, texture.id(), &options, shown));
+        true
     }
 }
 

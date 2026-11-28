@@ -387,7 +387,7 @@ end)
 `painter:wash(x, y, w, h [, opts])` fills the rectangle with the colours of
 the current cover, blurred beyond recognition and flowing slowly. It costs
 about as much as one image of that size. Nothing is drawn until the cover
-has loaded, so paint a plain colour first.
+has loaded; `base` names a colour to fill the rectangle with until then.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -395,11 +395,11 @@ has loaded, so paint a plain colour first.
 | `warp` | 1 | How far the colours wander (0 to 4) |
 | `brightness` | 0.65 | 0 to 1 |
 | `vignette` | 0.3 | How much darker the corners are (0 to 2) |
+| `base` | none | Colour drawn instead while there is no wash yet |
 
 ```lua
 spotifast.panel.set("Colours", function(ui, painter, info)
-  painter:rect(0, 0, info.width, info.height, "#101014")
-  painter:wash(0, 0, info.width, info.height, { brightness = 0.6 })
+  painter:wash(0, 0, info.width, info.height, { brightness = 0.6, base = "#101014" })
   painter:shadow(20, 20, 120, 120, { radius = 8, blur = 20, y = 9, color = "#00000045" })
   painter:rect(20, 20, 120, 120, "#ffffff", 8)
 end)
