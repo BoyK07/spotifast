@@ -595,7 +595,7 @@ fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
     host.load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
     let mut ids: Vec<String> = host.plugins().map(|info| info.id.clone()).collect();
     ids.sort();
-    assert_eq!(ids, ["mini-lyrics", "spicy-lyrics"]);
+    assert_eq!(ids, ["mini-lyrics", "pip-lyrics", "spicy-lyrics"]);
     for id in &ids {
         assert_eq!(status(&host, id), Status::Running, "{id}");
     }

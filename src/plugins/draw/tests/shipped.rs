@@ -165,3 +165,60 @@ fn shipped_lyric_libraries_read_word_times_and_draw_a_song_through() {
     assert_eq!(failure(&app, "song"), None);
     assert!(toasted(&app, "song done"));
 }
+
+#[test]
+fn shipped_lyrics_pip_draws_wide_and_tall_windows_without_failing() {
+    for width in [1400.0, 500.0] {
+        let (mut app, ctx) = app_from(|plugins| {
+            copy_dir(&shipped("pip-lyrics"), &plugins.join("pip-lyrics"));
+        });
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
+        app.lyrics = crate::model::Loadable::Loaded(Some(sung_lines()));
+        run_frame_sized(&mut app, &ctx, Some(0.5), false, width);
+        app.plugins.press_button("pip-lyrics", 0);
+        run_frame_sized(&mut app, &ctx, Some(0.8), false, width);
+        crate::plugins::pip_attached(&mut app, true);
+        assert!(crate::plugins::pip_window(&app), "the button opens it");
+        for frame in 0..10 {
+            let time = 1.0 + f64::from(frame) * 0.5;
+            run_frame_sized(&mut app, &ctx, Some(time), false, width);
+        }
+        assert_eq!(failure(&app, "pip-lyrics"), None, "{width}");
+        assert!(crate::plugins::pip_window(&app), "{width}");
+    }
+}
+
+#[test]
+fn lyric_plugins_carry_the_same_library_files() {
+    let (first, second) = (
+        shipped("spicy-lyrics").join("lib"),
+        shipped("pip-lyrics").join("lib"),
+    );
+    let names = |folder: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .expect("read dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&first), names(&second));
+    for name in names(&first) {
+        let read = |folder: &Path| {
+            std::fs::read_to_string(folder.join(&name))
+                .expect("read file")
+                .replace("\r\n", "\n")
+        };
+        assert_eq!(
+            read(&first),
+            read(&second),
+            "{name} differs between the plugins"
+        );
+    }
+}
