@@ -825,12 +825,14 @@ impl GlowWinitRunning<'_> {
             });
 
         if is_visible && !unchanged {
-            viewport.painted = Some(PaintedFrame {
+            // Only known to be on screen once the swap below succeeded.
+            viewport.painted = None;
+            let painting = PaintedFrame {
                 shapes: shapes.clone(),
                 pixels_per_point,
                 size: window.inner_size().into(),
                 clear_color,
-            });
+            };
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
 
             {
@@ -906,6 +908,7 @@ impl GlowWinitRunning<'_> {
                 gl_surface.swap_buffers(context)?;
                 frame_timer.resume();
             }
+            viewport.painted = Some(painting);
 
             // give it time to settle:
             #[cfg(feature = "__screenshot")]
@@ -1742,6 +1745,14 @@ fn render_immediate_viewport(
         viewports,
         ..
     } = &mut *glutin;
+
+    if !textures_delta.is_empty() {
+        // Texture changes go to whichever window ends its pass first: the
+        // others may show the same shapes over changed textures.
+        for viewport in viewports.values_mut() {
+            viewport.painted = None;
+        }
+    }
 
     let Some(viewport) = viewports.get_mut(&viewport_id) else {
         warn!("Viewport disappeared unexpectedly!");
