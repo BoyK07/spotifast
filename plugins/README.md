@@ -56,8 +56,9 @@ current host (plugin API version 1) provides.
 | [Worked example](docs/example.md) | A complete plugin (`listening-log`), annotated |
 
 The plugin catalog format is described in [CATALOG.md](CATALOG.md). Working
-plugins to read: [`spicy-lyrics`](spicy-lyrics) and
-[`mini-lyrics`](mini-lyrics), the plugins that ship with Spotifast. The
+plugins to read: [`spicy-lyrics`](spicy-lyrics), [`pip-lyrics`](pip-lyrics)
+and [`mini-lyrics`](mini-lyrics), the plugins that ship with Spotifast. They
+share the files in their `lib` folders, which a test keeps identical. The
 smallest possible plugin is in [Getting started](docs/getting-started.md) and
 a complete one in the [worked example](docs/example.md).
 

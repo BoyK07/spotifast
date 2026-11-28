@@ -265,7 +265,9 @@ local function draw_letters(painter, row, word, x, y, live, position, dt, word_s
     end
     local width = letter.w * scale100
     local middle = centre + (x + letter.x * scale100 + width / 2 - centre) * word_scale
-    local glow_alpha = glow > 0.01 and min(glow * 1.85, 1) * opacity or nil
+    -- The halo of a held letter is drawn from a few copies, so it is kept softer
+    -- than its full strength or the copies would show.
+    local glow_alpha = glow > 0.01 and min(glow * 1.85, 1) * 0.6 * opacity or nil
     piece(painter, letter.t, middle - width / 2, y + lift * 2 * size, width, size, weight, fill, lit, unlit,
       word_scale * scale, blur, 4 + 12 * glow, glow_alpha)
   end
@@ -510,7 +512,7 @@ function Stage:draw(ui, painter, info, o)
           if row.dots then
             if row.open > 0.01 and row.pop > 0.005 then
               draw_dots(painter, row, left, top, position, dt, o.size)
-              calm = true
+              calm = track.playing
             end
           elseif not timed then
             local glyphs = row.text * metrics.height
@@ -549,7 +551,8 @@ function Stage:draw(ui, painter, info, o)
               draw_line(painter, row, left, top, state, position, dt, row.opacity, row.blur)
               if row.grown ~= (state == 1 and 1.05 or 1) then moving = true end
             end
-            if state == 1 then moving = true end
+            -- A row being sung only moves while the song does.
+            if state == 1 and track.playing then moving = true end
           end
         end
       end
