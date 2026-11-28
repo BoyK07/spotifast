@@ -132,21 +132,35 @@ function M.build(lyrics)
   return items, true
 end
 
--- Width of every word at size 100, and of a space, measured once.
-function M.measure(items, painter)
+-- Gives widths to at most `limit` words of items[first..last] and reports
+-- whether all of them are measured. Called every frame it spreads the work
+-- out, so one draw never measures a whole song; the very first call does
+-- less, because the fonts are still cold then.
+function M.measure(items, painter, limit, first, last)
   if M.space100 == nil then
     local pair = painter:text_size("a a", 100, true)
     local joined = painter:text_size("aa", 100, true)
     M.space100 = clamp(pair - joined, 12, 60)
   end
-  for _, item in ipairs(items) do
+  local left = limit
+  if not M.warm then
+    left = min(left, 8)
+    M.warm = true
+  end
+  for index = max(first or 1, 1), min(last or #items, #items) do
+    local item = items[index]
     if not item.dots and not item.measured then
       for _, word in ipairs(item.words) do
-        word.w = painter:text_size(word.t, 100, true)
+        if not word.w then
+          if left <= 0 then return false end
+          word.w = painter:text_size(word.t, 100, true)
+          left = left - 1
+        end
       end
       item.measured = true
     end
   end
+  return true
 end
 
 -- Wraps every item to `maxw` at font size `size`: item.rows (each with

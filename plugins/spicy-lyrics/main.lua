@@ -128,7 +128,11 @@ local function layout(painter, info)
   local size = math.floor(clamp(width * 0.07, 20, 42))
   local pad = clamp(width * 0.06, 14, 52)
   if size ~= last_size or width ~= last_width then
-    lyr.measure(items, painter)
+    -- A song is measured over a few frames; the lines show once it is done.
+    if not lyr.measure(items, painter, 60) then
+      spotifast.request_repaint()
+      return nil
+    end
     local line_height = size * 1.2
     total_height = lyr.reflow(items, size, width - 2 * pad - 10, line_height, size * 0.5)
     last_size, last_width = size, width
@@ -139,6 +143,7 @@ end
 
 local function draw_unsynced(ui, painter, info, fullscreen)
   local size, pad, line_height = layout(painter, info)
+  if not size then return end
   local color = text_color(fullscreen)
   ui:scroll(function(list, inner)
     local x, y = list:allocate(info.width, total_height + pad)
@@ -152,6 +157,7 @@ end
 
 local function draw_synced(ui, painter, info, fullscreen, track)
   local size, pad, line_height = layout(painter, info)
+  if not size then return end
   local time = info.time
   local position = position_of(track, time)
   local current = lyr.current(items, position, current_hint)

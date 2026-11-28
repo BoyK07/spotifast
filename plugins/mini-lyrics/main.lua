@@ -11,7 +11,6 @@ local items, synced = {}, false
 local lyrics_uri = nil
 local palette = nil
 local current_hint = 0
-local measured = false
 local position_of = lyr.clock()
 
 local function load_lyrics()
@@ -21,11 +20,11 @@ local function load_lyrics()
     if lyrics_uri ~= loaded.uri or #items == 0 then
       items, synced = lyr.build(loaded)
       lyrics_uri = loaded.uri
-      current_hint, measured = 0, false
+      current_hint = 0
     end
   else
     items, synced, lyrics_uri = {}, false, nil
-    current_hint, measured = 0, false
+    current_hint = 0
   end
 end
 
@@ -103,15 +102,12 @@ local function paint_words(painter, item, x, y, size, progress, dim, bright, shi
 end
 
 local function draw_lines(ui, painter, info, track, u)
-  if not measured then
-    lyr.measure(items, painter)
-    for _, item in ipairs(items) do lyr.flatten(item) end
-    measured = true
-  end
   local position = position_of(track, info.time)
   local current = lyr.current(items, position, current_hint)
   current_hint = current
   local focus = math.max(current, 1)
+  -- Only the lines on screen get measured, a few words per frame.
+  local waiting = not lyr.measure(items, painter, 16, focus - 2, focus + 1)
   local began = current > 0 and ease((position - items[current].at) / 320) or 1
   local step = info.height * 0.29
   local middle = info.height / 2
@@ -130,7 +126,8 @@ local function draw_lines(ui, painter, info, track, u)
   painter:clip(0, 0, info.width, info.height, function()
     for index = focus - 2, focus + 1 do
       local item = items[index]
-      if item then
+      if item and (item.dots or item.measured) then
+        lyr.flatten(item)
         local center = middle + (index - focus) * step + shift
         local active = lyr.weight(items, index, current, position)
         local rest = lyr.rest(index - focus) + 0.12
@@ -182,7 +179,7 @@ local function draw_lines(ui, painter, info, track, u)
       ::continue::
     end
   end)
-  if track.playing then spotifast.request_repaint() end
+  if track.playing or waiting then spotifast.request_repaint() end
 end
 
 spotifast.mini.set(HEIGHT, function(ui, painter, info)

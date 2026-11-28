@@ -27,6 +27,9 @@ pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
 /// handler, because it runs on every frame the window repaints.
 pub const DRAW_BUDGET: u32 = 250_000;
 const DRAW_DEADLINE: Duration = Duration::from_millis(50);
+/// Draws in a row that may run out of time before it counts against the
+/// plugin: a frame can stall outside its code, on a font's first use, say.
+const SLOW_DRAWS_FORGIVEN: u8 = 2;
 /// Hook granularity: the budget is checked every this many instructions.
 const HOOK_STEP: u32 = 1_000;
 /// Wall-clock limit for a single call into Lua, independent of the
@@ -55,6 +58,8 @@ struct Guard {
     left: Cell<u32>,
     deadline: Cell<Instant>,
     exhausted: Cell<bool>,
+    /// The call ran out of time with instructions to spare.
+    timed_out: Cell<bool>,
 }
 
 impl Guard {
@@ -63,6 +68,7 @@ impl Guard {
             left: Cell::new(INSTRUCTION_BUDGET),
             deadline: Cell::new(Instant::now() + CALL_DEADLINE),
             exhausted: Cell::new(false),
+            timed_out: Cell::new(false),
         }
     }
 
@@ -78,11 +84,16 @@ impl Guard {
         self.left.set(budget);
         self.deadline.set(Instant::now() + deadline);
         self.exhausted.set(false);
+        self.timed_out.set(false);
     }
 
     fn tick(&self) -> mlua::Result<VmState> {
         let left = self.left.get();
-        if self.exhausted.get() || left < HOOK_STEP || Instant::now() >= self.deadline.get() {
+        let late = Instant::now() >= self.deadline.get();
+        if self.exhausted.get() || left < HOOK_STEP || late {
+            if late && left >= HOOK_STEP && !self.exhausted.get() {
+                self.timed_out.set(true);
+            }
             self.exhausted.set(true);
             return Err(budget_error());
         }
@@ -154,6 +165,7 @@ pub struct Runtime {
     lua: Lua,
     handlers: Table,
     guard: Rc<Guard>,
+    slow_draws: Cell<u8>,
     toasts: Toasts,
     overrides: Overrides,
     draw: Rc<draw::Registry>,
@@ -198,6 +210,7 @@ impl Runtime {
             lua,
             handlers,
             guard,
+            slow_draws: Cell::new(0),
             toasts,
             overrides,
             draw,
@@ -303,9 +316,21 @@ impl Runtime {
         target: Target<'_>,
         part: Option<&str>,
     ) -> Result<bool, String> {
-        self.draw.begin_frame(target.ui.ctx());
+        let ctx = target.ui.ctx().clone();
+        self.draw.begin_frame(&ctx);
         self.guard.arm_draw();
-        draw::call(&self.lua, function, target, &self.draw, part).map_err(|error| error.to_string())
+        match draw::call(&self.lua, function, target, &self.draw, part) {
+            Ok(drawn) => {
+                self.slow_draws.set(0);
+                Ok(drawn)
+            }
+            Err(_) if self.guard.timed_out.get() && self.slow_draws.get() < SLOW_DRAWS_FORGIVEN => {
+                self.slow_draws.set(self.slow_draws.get() + 1);
+                ctx.request_repaint();
+                Ok(true)
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     /// Runs the plugin's wrapper of `slot` and reads what it asks for.
@@ -589,4 +614,25 @@ fn read_source(path: &Path) -> Result<String, String> {
         return Err(format!("{} is larger than 1 MiB", path.display()));
     }
     std::fs::read_to_string(path).map_err(describe)
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn running_out_of_time_with_instructions_to_spare_counts_as_a_timeout() {
+        let guard = Guard::new();
+        guard.arm_for(DRAW_BUDGET, Duration::ZERO);
+        assert!(guard.tick().is_err());
+        assert!(guard.timed_out.get());
+    }
+
+    #[test]
+    fn running_out_of_instructions_is_not_a_timeout() {
+        let guard = Guard::new();
+        guard.arm_for(0, Duration::from_secs(60));
+        assert!(guard.tick().is_err());
+        assert!(!guard.timed_out.get());
+    }
 }
