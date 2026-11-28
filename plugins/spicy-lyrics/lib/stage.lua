@@ -387,8 +387,10 @@ end
 -- Draws the model into the area `o`: { x, y, w, h, size, left, right, track,
 -- middle (how far from the top the middle of the sung row sits), soft
 -- (heights of the fade at the top and bottom: fully clear, fully solid),
--- passive (no hovering or clicking on rows) }. Returns whether anything is
--- moving.
+-- passive (no hovering or clicking on rows) }. Returns whether something
+-- is moving quickly (words filling, rows changing), whether something is
+-- moving slowly (the dots of a gap), and in how many seconds the next row
+-- starts, so a caller that draws rarely can be on time for it.
 function Stage:draw(ui, painter, info, o)
   local model = self.model
   if not model then return false end
@@ -417,7 +419,7 @@ function Stage:draw(ui, painter, info, o)
 
   -- Rows of dots open while their gap plays and close again before the
   -- next row starts.
-  local moving = false
+  local moving, calm = false, false
   local y = 0
   for _, row in ipairs(rows) do
     row.y = y
@@ -508,7 +510,7 @@ function Stage:draw(ui, painter, info, o)
           if row.dots then
             if row.open > 0.01 and row.pop > 0.005 then
               draw_dots(painter, row, left, top, position, dt, o.size)
-              moving = true
+              calm = true
             end
           elseif not timed then
             local glyphs = row.text * metrics.height
@@ -520,7 +522,9 @@ function Stage:draw(ui, painter, info, o)
             local state = state_of(position, row.at, row.to)
             local distance = state == 1 and 0 or abs(index - current)
             local lit_up = hover_row == index and state ~= 1
-            local blur_goal = (lit_up or not following) and 0 or min(BLUR_STEP * distance, BLUR_MOST)
+            -- Small text takes less blur, or it would stop being readable.
+            local blur_goal = (lit_up or not following) and 0
+              or min(BLUR_STEP * distance, BLUR_MOST) * min(o.size / 30, 1)
             local opacity_goal = (state == 1 or lit_up) and 1 or (state == 0 and AHEAD or SUNG)
             local fresh = row.seen ~= self or jumped
             row.seen = self
@@ -551,7 +555,13 @@ function Stage:draw(ui, painter, info, o)
       end
     end)
   end)
-  return moving
+  local soon
+  if timed and track.playing then
+    local following = current + 1
+    while rows[following] and rows[following].bg do following = following + 1 end
+    if rows[following] then soon = (rows[following].at - position) / 1000 end
+  end
+  return moving, calm, soon
 end
 
 return M

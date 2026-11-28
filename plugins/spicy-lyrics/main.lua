@@ -8,7 +8,10 @@ local clamp = motion.clamp
 local white = stages.white
 local min, max = math.min, math.max
 
-local PACE = 1 / 30
+-- Frames a second. Every frame redraws the whole window, so the pace is what
+-- the lyrics cost: film pace while words fill in full screen, a little less in
+-- the side panel, and far less while only dots or the background move.
+local FULL_PACE, PANEL_PACE, CALM_PACE, DRIFT_PACE = 1 / 24, 1 / 20, 1 / 15, 1 / 10
 
 local stage = stages.new()
 local shown = nil
@@ -44,12 +47,13 @@ end
 
 local function backdrop(painter, info, track, brightness)
   if track and track.playing then
-    drift = drift + clamp(info.dt or 0, 0, 0.1)
-    spotifast.request_repaint(PACE)
+    drift = drift + clamp(info.dt or 0, 0, 0.25)
+    spotifast.request_repaint(DRIFT_PACE)
   end
-  painter:rect(0, 0, info.width, info.height, "#0d0d10")
   if track and track.art_url then
-    painter:wash(0, 0, info.width, info.height, { time = drift, brightness = brightness })
+    painter:wash(0, 0, info.width, info.height, { time = drift, brightness = brightness, base = "#0d0d10" })
+  else
+    painter:rect(0, 0, info.width, info.height, "#0d0d10")
   end
 end
 
@@ -65,7 +69,7 @@ local function lyrics(ui, painter, info, track, o)
     local width = o.w - o.left - o.right
     if why == "loading" then
       loader(painter, middle_x, middle_y, info.time)
-      spotifast.request_repaint(PACE)
+      spotifast.request_repaint(CALM_PACE)
     elseif why == "instrumental" then
       notice(painter, o.x + o.left, middle_y, width, "Instrumental", "Enjoy the music")
     else
@@ -78,7 +82,13 @@ local function lyrics(ui, painter, info, track, o)
   if model.kind == "static" then
     o.size = clamp((o.w - o.left - o.right) * 0.05, 14, 40)
   end
-  if stage:draw(ui, painter, info, o) then spotifast.request_repaint(PACE) end
+  local moving, calm, soon = stage:draw(ui, painter, info, o)
+  if soon and soon < 0.3 then spotifast.request_repaint(soon) end
+  if moving then
+    spotifast.request_repaint(o.pace or FULL_PACE)
+  elseif calm then
+    spotifast.request_repaint(CALM_PACE)
+  end
 end
 
 local function cover_side(painter, track, x, y, side)
@@ -142,6 +152,7 @@ spotifast.slot.replace("lyrics", function(ui, painter, info)
     right = edge,
     size = panel and clamp(info.width * 0.075, 22, 44.8) or clamp(info.width * 0.07, 29.6, 56),
     soft = panel and { 8, 28 } or nil,
+    pace = panel and PANEL_PACE or FULL_PACE,
   })
 end)
 

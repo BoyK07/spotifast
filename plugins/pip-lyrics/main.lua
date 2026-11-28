@@ -7,7 +7,10 @@ local clamp, approach = motion.clamp, motion.approach
 local white = stages.white
 local min, max = math.min, math.max
 
-local PACE = 1 / 30
+-- Frames a second: while words fill, while only dots move, while only the
+-- background moves. Every frame redraws the window and makes the desktop
+-- compose it again, so a small window on top keeps these low.
+local PACE, CALM_PACE, DRIFT_PACE = 1 / 20, 1 / 12, 1 / 8
 
 local stage = stages.new()
 local shown = nil
@@ -108,7 +111,7 @@ local function lyrics(ui, painter, info, track, o)
         local wave = 0.5 + 0.5 * math.sin(info.time * 5 - k * 0.9)
         painter:circle(middle_x + (k - 2) * 14, middle_y, 4 + wave, white(0.18 + 0.74 * wave))
       end
-      spotifast.request_repaint(PACE)
+      spotifast.request_repaint(CALM_PACE)
     else
       local size = clamp(o.w * 0.06, 11, 18)
       local line = why == "instrumental" and "Instrumental" or "No lyrics for this song yet"
@@ -120,20 +123,27 @@ local function lyrics(ui, painter, info, track, o)
   o.track = track
   o.passive = true
   if model.kind == "static" then o.size = clamp(o.size * 0.8, 12, 30) end
-  if stage:draw(ui, painter, info, o) then spotifast.request_repaint(PACE) end
+  local moving, calm, soon = stage:draw(ui, painter, info, o)
+  if soon and soon < 0.3 then spotifast.request_repaint(soon) end
+  if moving then
+    spotifast.request_repaint(PACE)
+  elseif calm then
+    spotifast.request_repaint(CALM_PACE)
+  end
 end
 
 spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 }, function(ui, painter, info)
   local width, height = info.width, info.height
   local track = spotifast.now_playing()
   ui:allocate(width, height)
-  painter:rect(0, 0, width, height, "#0d0d10")
   if track and track.playing then
-    drift = drift + clamp(info.dt or 0, 0, 0.1)
-    spotifast.request_repaint(PACE)
+    drift = drift + clamp(info.dt or 0, 0, 0.25)
+    spotifast.request_repaint(DRIFT_PACE)
   end
   if track and track.art_url then
-    painter:wash(0, 0, width, height, { time = drift, brightness = 0.6 })
+    painter:wash(0, 0, width, height, { time = drift, brightness = 0.6, base = "#0d0d10" })
+  else
+    painter:rect(0, 0, width, height, "#0d0d10")
   end
   local goal = info.hovered and 1 or 0
   reveal = approach(reveal, goal, clamp(info.dt or 0, 0, 0.1), 0.2)

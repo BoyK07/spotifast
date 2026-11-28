@@ -190,9 +190,15 @@ fn shipped_lyrics_pip_draws_wide_and_tall_windows_without_failing() {
 
 #[test]
 fn lyric_plugins_carry_the_same_library_files() {
+    for other in ["pip-lyrics", "mini-lyrics"] {
+        same_library(other);
+    }
+}
+
+fn same_library(other: &str) {
     let (first, second) = (
         shipped("spicy-lyrics").join("lib"),
-        shipped("pip-lyrics").join("lib"),
+        shipped(other).join("lib"),
     );
     let names = |folder: &Path| -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(folder)
