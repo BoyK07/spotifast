@@ -11,14 +11,17 @@
 //! tick, like an HTTP reply.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
 
 use mlua::{Function, Lua, Table, Value};
 use serde_json::{Map, Value as Json};
 
+pub(super) mod drs;
 #[cfg(all(windows, not(test)))]
 mod nvapi;
 
@@ -72,29 +75,49 @@ impl Undo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum Applied {
-    /// It was native already; nothing changed.
-    Active,
+    /// It was native already. `Some` when it sits in a profile made for
+    /// Spotifast alone, which is then removed like one made just now.
+    Active(Option<Undo>),
     /// It is native now, from the next start; `Undo` puts it back.
     Changed(Undo),
 }
 
+/// Why the driver did not do it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriverError {
+    /// There is no NVIDIA driver (any more), so nothing to change or put back.
+    Missing(String),
+    Failed(String),
+}
+
+impl DriverError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Missing(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
 /// The graphics driver, behind a trait so tests can stand in for it.
 pub trait Driver: Send + Sync {
-    fn native_present(&self, exe: &str) -> Result<Applied, String>;
-    fn restore(&self, undo: &Undo) -> Result<(), String>;
+    fn native_present(&self, exe: &str) -> Result<Applied, DriverError>;
+    fn restore(&self, undo: &Undo) -> Result<(), DriverError>;
 }
 
 /// Anything but Windows with an NVIDIA driver.
 #[cfg_attr(all(windows, not(test)), allow(dead_code))]
 struct Unsupported;
 
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
+const UNSUPPORTED: &str = "only NVIDIA drivers on Windows have this setting";
+
 impl Driver for Unsupported {
-    fn native_present(&self, _exe: &str) -> Result<Applied, String> {
-        Err("only NVIDIA drivers on Windows have this setting".to_owned())
+    fn native_present(&self, _exe: &str) -> Result<Applied, DriverError> {
+        Err(DriverError::Missing(UNSUPPORTED.to_owned()))
     }
 
-    fn restore(&self, _undo: &Undo) -> Result<(), String> {
-        Err("only NVIDIA drivers on Windows have this setting".to_owned())
+    fn restore(&self, _undo: &Undo) -> Result<(), DriverError> {
+        Err(DriverError::Missing(UNSUPPORTED.to_owned()))
     }
 }
 
@@ -136,6 +159,7 @@ impl Answer {
     }
 }
 
+#[derive(Clone)]
 enum Job {
     Apply { plugin: String, call: i64 },
     Restore(Undo),
@@ -145,22 +169,27 @@ pub enum Finished {
     Applied {
         plugin: String,
         call: i64,
-        result: Result<Applied, String>,
+        result: Result<Applied, DriverError>,
     },
     Restored {
         undo: Undo,
-        result: Result<(), String>,
+        result: Result<(), DriverError>,
     },
 }
 
 /// Runs driver jobs one after another on a thread started at the first job.
+/// Every job sent gets exactly one [`Finished`], also when its call panics or
+/// the thread ends.
 pub struct Worker {
     driver: Arc<dyn Driver>,
     jobs: Option<Sender<Job>>,
+    thread: Option<JoinHandle<()>>,
     sender: Sender<Finished>,
     receiver: Receiver<Finished>,
-    in_flight: usize,
-    restoring: bool,
+    /// Jobs sent and not answered yet, oldest first.
+    pending: VecDeque<Job>,
+    /// Answers not handed out yet.
+    done: Vec<Finished>,
 }
 
 impl Default for Worker {
@@ -175,20 +204,23 @@ impl Worker {
         Self {
             driver,
             jobs: None,
+            thread: None,
             sender,
             receiver,
-            in_flight: 0,
-            restoring: false,
+            pending: VecDeque::new(),
+            done: Vec::new(),
         }
     }
 
     pub fn busy(&self) -> bool {
-        self.in_flight > 0
+        !self.pending.is_empty() || !self.done.is_empty()
     }
 
     /// Whether a restore is queued or running.
     pub fn restoring(&self) -> bool {
-        self.restoring
+        self.pending
+            .iter()
+            .any(|job| matches!(job, Job::Restore(_)))
     }
 
     pub fn apply(&mut self, plugin: &str, call: i64) {
@@ -199,31 +231,50 @@ impl Worker {
     }
 
     pub fn restore(&mut self, undo: Undo) {
-        self.restoring = true;
         self.send(Job::Restore(undo));
     }
 
     pub fn finished(&mut self) -> Vec<Finished> {
-        let done: Vec<Finished> = self.receiver.try_iter().collect();
-        self.in_flight = self.in_flight.saturating_sub(done.len());
-        if done
-            .iter()
-            .any(|done| matches!(done, Finished::Restored { .. }))
-        {
-            self.restoring = false;
+        self.reap();
+        std::mem::take(&mut self.done)
+    }
+
+    /// Takes in the answers that arrived. Once the thread has ended, the jobs
+    /// it never answered fail.
+    fn reap(&mut self) {
+        let ended = self
+            .thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished);
+        let arrived: Vec<Finished> = self.receiver.try_iter().collect();
+        for finished in arrived {
+            self.pending.pop_front();
+            self.done.push(finished);
         }
-        done
+        if ended {
+            self.thread = None;
+            self.jobs = None;
+            let lost = DriverError::Failed("the driver call stopped".to_owned());
+            for job in self.pending.drain(..) {
+                self.done.push(fail(job, lost.clone()));
+            }
+        }
     }
 
     fn send(&mut self, job: Job) {
-        self.in_flight += 1;
-        let job = match &self.jobs {
-            Some(jobs) => match jobs.send(job) {
-                Ok(()) => return,
-                Err(mpsc::SendError(job)) => job,
-            },
-            None => job,
-        };
+        self.reap();
+        if let Some(jobs) = &self.jobs {
+            if jobs.send(job.clone()).is_ok() {
+                self.pending.push_back(job);
+                return;
+            }
+            // The thread ended after `reap` looked: wait until it has, so
+            // every answer it gave is in, and fail the rest.
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+            self.reap();
+        }
         let (jobs, queue) = mpsc::channel::<Job>();
         let driver = Arc::clone(&self.driver);
         let results = self.sender.clone();
@@ -231,29 +282,41 @@ impl Worker {
             .name("gpu-driver".to_owned())
             .spawn(move || {
                 for job in queue {
-                    let finished = run(driver.as_ref(), job);
-                    if results.send(finished).is_err() {
+                    if results.send(run_contained(driver.as_ref(), job)).is_err() {
                         return;
                     }
                 }
             });
         match started {
-            Ok(_) => {
-                let _ = jobs.send(job);
+            Ok(thread) => {
+                let _ = jobs.send(job.clone());
+                self.pending.push_back(job);
                 self.jobs = Some(jobs);
+                self.thread = Some(thread);
             }
-            Err(error) => {
-                let _ = self.sender.send(fail(job, error.to_string()));
-            }
+            Err(error) => self
+                .done
+                .push(fail(job, DriverError::Failed(error.to_string()))),
         }
     }
+}
+
+/// Runs `job`; a panic in the driver call fails that job alone.
+fn run_contained(driver: &dyn Driver, job: Job) -> Finished {
+    let fallback = job.clone();
+    super::runtime::contain_panics(|| Ok(run(driver, job))).unwrap_or_else(|_| {
+        fail(
+            fallback,
+            DriverError::Failed("the driver call failed".to_owned()),
+        )
+    })
 }
 
 fn run(driver: &dyn Driver, job: Job) -> Finished {
     match job {
         Job::Apply { plugin, call } => {
             let result = exe_name()
-                .ok_or_else(|| "the program's file name is unknown".to_owned())
+                .ok_or_else(|| DriverError::Failed("the program's file name is unknown".to_owned()))
                 .and_then(|exe| driver.native_present(&exe));
             Finished::Applied {
                 plugin,
@@ -268,7 +331,7 @@ fn run(driver: &dyn Driver, job: Job) -> Finished {
     }
 }
 
-fn fail(job: Job, error: String) -> Finished {
+fn fail(job: Job, error: DriverError) -> Finished {
     match job {
         Job::Apply { plugin, call } => Finished::Applied {
             plugin,

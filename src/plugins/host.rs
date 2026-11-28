@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::catalog::{CatalogEntry, Installed, Market, is_newer};
 use super::events::{Event, EventTracker, replay};
-use super::gpu_driver::{Answer, Applied, Finished, Worker};
+use super::gpu_driver::{Answer, Applied, DriverError, Finished, Undo, Worker};
 use super::icons;
 use super::install;
 use super::local::Local;
@@ -135,6 +135,8 @@ pub struct PluginHost {
     pub(super) net: Dispatcher,
     /// Changes the graphics driver setting, off the UI thread.
     pub(super) gpu: Worker,
+    /// A failed restore was reported this run; later ones stay quiet.
+    gpu_restore_reported: bool,
     pub(super) market: Market,
     pub(super) icons: icons::Store,
     /// The Plugins page wants the catalog; the next tick fetches it when
@@ -807,16 +809,15 @@ impl PluginHost {
                     result,
                 } => {
                     let answer = match result {
-                        Ok(Applied::Active) => Answer::Active,
+                        Ok(Applied::Active(ours)) => {
+                            changed |= self.remember_gpu_driver_undo(ours.as_ref());
+                            Answer::Active
+                        }
                         Ok(Applied::Changed(undo)) => {
-                            // The first record holds how it was before any
-                            // change; a later one would only undo to native.
-                            if self.state.gpu_driver_undo().is_none() {
-                                changed |= self.state.set_gpu_driver_undo(Some(&undo));
-                            }
+                            changed |= self.remember_gpu_driver_undo(Some(&undo));
                             Answer::Applied
                         }
-                        Err(reason) => Answer::Unsupported(reason),
+                        Err(error) => Answer::Unsupported(error.message().to_owned()),
                     };
                     let Some(target) = self.plugins.iter_mut().find(|p| p.info.id == plugin) else {
                         continue;
@@ -826,21 +827,38 @@ impl PluginHost {
                     });
                 }
                 Finished::Restored { undo, result } => match result {
-                    Ok(()) => {
+                    // Without an NVIDIA driver there is nothing left to put
+                    // back.
+                    Ok(()) | Err(DriverError::Missing(_)) => {
                         if self.state.gpu_driver_undo().as_ref() == Some(&undo) {
                             changed |= self.state.set_gpu_driver_undo(None);
                         }
                     }
-                    Err(error) => self.notices.push(Notice::Toast {
-                        plugin: String::new(),
-                        message: format!("Couldn't put the NVIDIA setting back: {error}"),
-                    }),
+                    Err(DriverError::Failed(error)) => {
+                        if !std::mem::replace(&mut self.gpu_restore_reported, true) {
+                            self.notices.push(Notice::Toast {
+                                plugin: String::new(),
+                                message: format!("Couldn't put the NVIDIA setting back: {error}"),
+                            });
+                        }
+                    }
                 },
             }
         }
         self.state_changed(changed);
         if changed {
             self.reconcile_gpu_driver();
+        }
+    }
+
+    /// Keeps `undo` unless a record exists: the first one holds how it was
+    /// before any change, a later one would only undo to native.
+    fn remember_gpu_driver_undo(&mut self, undo: Option<&Undo>) -> bool {
+        match undo {
+            Some(undo) if self.state.gpu_driver_undo().is_none() => {
+                self.state.set_gpu_driver_undo(Some(undo))
+            }
+            _ => false,
         }
     }
 

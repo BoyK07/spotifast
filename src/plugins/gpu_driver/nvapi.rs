@@ -7,12 +7,11 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-use super::{Applied, Driver, Undo};
+use super::drs::{self, NATIVE, PROFILE_NAME, Present, ProfileInfo, Profiles};
+use super::{Applied, Driver, DriverError, Undo};
 
 /// "Vulkan/OpenGL present method": 0 native, 1 layered on DXGI, 2 auto.
 const PRESENT_METHOD: u32 = 0x20D6_90F8;
-const NATIVE: u32 = 0;
-const PROFILE_NAME: &str = "Spotifast";
 
 const INITIALIZE: u32 = 0x0150_e828;
 const UNLOAD: u32 = 0xd22b_dd7e;
@@ -28,6 +27,7 @@ const FIND_APPLICATION_BY_NAME: u32 = 0xeee5_66b2;
 const SET_SETTING: u32 = 0x577d_d202;
 const GET_SETTING: u32 = 0x73bf_8338;
 const DELETE_PROFILE_SETTING: u32 = 0xe4a2_6362;
+const GET_PROFILE_INFO: u32 = 0x61cd_6fd6;
 
 const OK: i32 = 0;
 const NVIDIA_DEVICE_NOT_FOUND: i32 = -6;
@@ -38,19 +38,25 @@ const EXECUTABLE_NOT_FOUND: i32 = -166;
 
 /// `NvAPI_UnicodeString`: 2048 UTF-16 units.
 const STRING_BYTES: usize = 4096;
-/// `NVDRS_SETTING_V1`: version, name, id at 4100, type at 4104, current
-/// value at 8220.
+/// `NVDRS_SETTING_V1`: version, name, id at 4100, type at 4104, location at
+/// 4108 (0: the profile itself), isCurrentPredefined at 4112, current value
+/// at 8220.
 const SETTING_BYTES: usize = 12320;
 const SETTING_ID_AT: usize = 4100;
 const SETTING_TYPE_AT: usize = 4104;
+const SETTING_LOCATION_AT: usize = 4108;
+const SETTING_PREDEFINED_AT: usize = 4112;
 const SETTING_VALUE_AT: usize = 8220;
 /// `NVDRS_APPLICATION_V1`: version, isPredefined, appName at 8.
 const APPLICATION_BYTES: usize = 12296;
 const APPLICATION_NAME_AT: usize = 8;
-/// `NVDRS_PROFILE_V1`: version, profileName at 4, gpuSupport at 4100.
+/// `NVDRS_PROFILE_V1`: version, profileName at 4, gpuSupport at 4100,
+/// numOfApps at 4108, numOfSettings at 4112.
 const PROFILE_BYTES: usize = 4116;
 const PROFILE_NAME_AT: usize = 4;
 const PROFILE_GPU_SUPPORT_AT: usize = 4100;
+const PROFILE_APPS_AT: usize = 4108;
+const PROFILE_SETTINGS_AT: usize = 4112;
 const GEFORCE: u32 = 1;
 
 type Handle = *mut c_void;
@@ -99,6 +105,18 @@ impl Block {
         }
     }
 
+    /// The UTF-16 string at `at`, up to its terminating zero.
+    fn get_text(&self, at: usize) -> String {
+        let units: Vec<u16> = (0..STRING_BYTES / 2)
+            .map(|index| {
+                let byte = at + index * 2;
+                (self.0[byte / 4] >> ((byte % 4) * 8)) as u16
+            })
+            .take_while(|unit| *unit != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    }
+
     fn text(text: &str) -> Self {
         let mut block = Self::new(STRING_BYTES);
         block.set_text(0, text);
@@ -127,19 +145,23 @@ struct Session {
 }
 
 impl Session {
-    fn open() -> Result<Self, String> {
+    /// Fails with [`DriverError::Missing`] when there is no NVIDIA driver or
+    /// graphics card.
+    fn open() -> Result<Self, DriverError> {
         let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
         // SAFETY: `name` is a null-terminated UTF-16 string that outlives the call.
         let library = unsafe { LoadLibraryW(name.as_ptr()) };
         if library.is_null() {
-            return Err("no NVIDIA driver".to_owned());
+            return Err(DriverError::Missing("no NVIDIA driver".to_owned()));
         }
         // SAFETY: `library` is loaded and the name is a null-terminated C string.
         let query = unsafe { GetProcAddress(library, c"nvapi_QueryInterface".as_ptr().cast()) };
         let Some(query) = query else {
             // SAFETY: `library` came from LoadLibraryW above.
             unsafe { FreeLibrary(library) };
-            return Err("the NVIDIA driver has no NVAPI".to_owned());
+            return Err(DriverError::Missing(
+                "the NVIDIA driver has no NVAPI".to_owned(),
+            ));
         };
         // SAFETY: nvapi_QueryInterface takes an interface id and returns a
         // function pointer, or null when the driver lacks that function.
@@ -151,24 +173,33 @@ impl Session {
             session: std::ptr::null_mut(),
         };
         // SAFETY: NvAPI_Initialize takes no arguments.
-        check(
-            unsafe { session.function::<NoArgs>(INITIALIZE)?() },
-            "Initialize",
-        )?;
+        let initialize = unsafe { session.function::<NoArgs>(INITIALIZE) };
+        // SAFETY: as above.
+        match initialize.map(|initialize| unsafe { initialize() }) {
+            Ok(NVIDIA_DEVICE_NOT_FOUND) => {
+                return Err(DriverError::Missing("no NVIDIA graphics card".to_owned()));
+            }
+            Ok(status) => check(status, "Initialize").map_err(DriverError::Failed)?,
+            Err(error) => return Err(DriverError::Missing(error)),
+        }
         session.initialized = true;
+        session.load().map_err(DriverError::Failed)?;
+        Ok(session)
+    }
+
+    fn load(&mut self) -> Result<(), String> {
         let mut handle = std::ptr::null_mut();
         // SAFETY: CreateSession writes one handle to the pointer it gets.
         check(
-            unsafe { session.function::<OutHandle>(CREATE_SESSION)?(&raw mut handle) },
+            unsafe { self.function::<OutHandle>(CREATE_SESSION)?(&raw mut handle) },
             "CreateSession",
         )?;
-        session.session = handle;
+        self.session = handle;
         // SAFETY: the session handle is valid until DestroySession.
         check(
-            unsafe { session.function::<OneHandle>(LOAD_SETTINGS)?(session.session) },
+            unsafe { self.function::<OneHandle>(LOAD_SETTINGS)?(self.session) },
             "LoadSettings",
-        )?;
-        Ok(session)
+        )
     }
 
     /// The driver function with interface id `id`, as type `F`.
@@ -226,8 +257,8 @@ impl Session {
         }
     }
 
-    /// The present method `profile` sets, if it sets one.
-    fn get(&self, profile: Handle) -> Result<Option<u32>, String> {
+    /// The present method in effect for `profile`, if any.
+    fn get(&self, profile: Handle) -> Result<Option<Present>, String> {
         let mut setting = Block::versioned(SETTING_BYTES);
         // SAFETY: the block is an NVDRS_SETTING_V1.
         let status = unsafe {
@@ -240,7 +271,13 @@ impl Session {
         };
         match status {
             SETTING_NOT_FOUND => Ok(None),
-            status => check(status, "GetSetting").map(|()| Some(setting.get(SETTING_VALUE_AT))),
+            status => check(status, "GetSetting").map(|()| {
+                Some(Present {
+                    value: setting.get(SETTING_VALUE_AT),
+                    own: setting.get(SETTING_LOCATION_AT) == 0
+                        && setting.get(SETTING_PREDEFINED_AT) == 0,
+                })
+            }),
         }
     }
 
@@ -318,6 +355,20 @@ impl Session {
         check(status, "DeleteProfile")
     }
 
+    fn info(&self, profile: Handle) -> Result<ProfileInfo, String> {
+        let mut info = Block::versioned(PROFILE_BYTES);
+        // SAFETY: the block is an NVDRS_PROFILE_V1.
+        let status = unsafe {
+            self.function::<HandlesAndStruct>(GET_PROFILE_INFO)?(self.session, profile, info.ptr())
+        };
+        check(status, "GetProfileInfo")?;
+        Ok(ProfileInfo {
+            name: info.get_text(PROFILE_NAME_AT),
+            apps: info.get(PROFILE_APPS_AT),
+            settings: info.get(PROFILE_SETTINGS_AT),
+        })
+    }
+
     fn save(&self) -> Result<(), String> {
         // SAFETY: the session handle is valid.
         let status = unsafe { self.function::<OneHandle>(SAVE_SETTINGS)?(self.session) };
@@ -359,53 +410,54 @@ impl Drop for Session {
     }
 }
 
+impl Profiles for Session {
+    type Profile = Handle;
+
+    fn profile_of(&self, exe: &str) -> Result<Option<Handle>, String> {
+        Self::profile_of(self, exe)
+    }
+
+    fn find_profile(&self, name: &str) -> Result<Option<Handle>, String> {
+        Self::find_profile(self, name)
+    }
+
+    fn info(&self, profile: Handle) -> Result<ProfileInfo, String> {
+        Self::info(self, profile)
+    }
+
+    fn present(&self, profile: Handle) -> Result<Option<Present>, String> {
+        self.get(profile)
+    }
+
+    fn set_present(&self, profile: Handle, value: u32) -> Result<(), String> {
+        self.set(profile, value)
+    }
+
+    fn delete_present(&self, profile: Handle) -> Result<(), String> {
+        self.delete_setting(profile)
+    }
+
+    fn create_native_profile(&self, exe: &str) -> Result<String, String> {
+        Self::create_native_profile(self, exe)
+    }
+
+    fn delete_profile(&self, profile: Handle) -> Result<(), String> {
+        Self::delete_profile(self, profile)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        Self::save(self)
+    }
+}
+
 pub struct Nvapi;
 
 impl Driver for Nvapi {
-    fn native_present(&self, exe: &str) -> Result<Applied, String> {
-        let session = Session::open()?;
-        let undo = match session.profile_of(exe)? {
-            Some(profile) => {
-                let value = session.get(profile)?;
-                if value == Some(NATIVE) {
-                    return Ok(Applied::Active);
-                }
-                session.set(profile, NATIVE)?;
-                Undo::Value {
-                    exe: exe.to_owned(),
-                    value,
-                }
-            }
-            None => Undo::DeleteProfile {
-                exe: exe.to_owned(),
-                profile: session.create_native_profile(exe)?,
-            },
-        };
-        session.save()?;
-        Ok(Applied::Changed(undo))
+    fn native_present(&self, exe: &str) -> Result<Applied, DriverError> {
+        drs::native_present(&Session::open()?, exe).map_err(DriverError::Failed)
     }
 
-    fn restore(&self, undo: &Undo) -> Result<(), String> {
-        let session = Session::open()?;
-        match undo {
-            Undo::DeleteProfile { exe, profile } => {
-                // A profile of that name without the program in it is not the
-                // one created for it.
-                if let Some(found) = session.find_profile(profile)?
-                    && session.profile_of(exe)? == Some(found)
-                {
-                    session.delete_profile(found)?;
-                }
-            }
-            Undo::Value { exe, value } => {
-                if let Some(profile) = session.profile_of(exe)? {
-                    match value {
-                        Some(value) => session.set(profile, *value)?,
-                        None => session.delete_setting(profile)?,
-                    }
-                }
-            }
-        }
-        session.save()
+    fn restore(&self, undo: &Undo) -> Result<(), DriverError> {
+        drs::restore(&Session::open()?, undo).map_err(DriverError::Failed)
     }
 }

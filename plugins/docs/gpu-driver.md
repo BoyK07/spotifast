@@ -44,7 +44,16 @@ At most 4 calls per plugin can wait for an answer; another raises an error.
 ## Putting it back
 
 The host remembers how the setting was before it changed it: a profile it
-created for Spotifast, or the value the existing profile held. When no plugin
-that asks for `gpu_driver` is both switched on and allowed any more (switched
-off, uninstalled or revoked, also while Spotifast was closed), the host puts
-the setting back as it was, effective at the next start.
+created for Spotifast, or the value the existing profile held itself (a value
+it only inherited from the global profile, or NVIDIA's predefined one, is put
+back by removing Spotifast's own). A profile named Spotifast that holds just
+Spotifast and just this setting counts as created for it, also when it was
+already native.
+
+The change belongs to every plugin that asks for `gpu_driver`, not only the
+one that made it: it stays while at least one of them is switched on and
+allowed. Once none is (switched off, uninstalled or revoked, also while
+Spotifast was closed), the host puts the setting back, effective at the next
+start. A profile the owner has since added programs or settings to is kept;
+only the present method is removed from it. When the NVIDIA driver is gone,
+there is nothing to put back and the host forgets the change.
