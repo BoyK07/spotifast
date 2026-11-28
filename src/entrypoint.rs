@@ -646,6 +646,11 @@ pub(crate) fn run() -> eframe::Result<()> {
         #[cfg(feature = "demo")]
         let creator_shot = shot.clone();
         let mini = lease.peek(MiniWindow::wanted);
+        let plugin_windows = lease.peek(spotifast::plugins::mini_first_height);
+        let mini = mini.map(|mini| MiniWindow {
+            size: mini.size + egui::vec2(0.0, plugin_windows),
+            ..mini
+        });
         let geometry = lease.peek(main_geometry);
         let locale = lease.peek(|app| app.locale);
         #[cfg(feature = "demo")]

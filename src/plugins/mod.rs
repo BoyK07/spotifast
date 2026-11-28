@@ -198,6 +198,17 @@ pub fn mini_height(app: &App) -> u32 {
         .sum()
 }
 
+/// The height the open plugin windows add to the mini player's first
+/// window size, so the window opens at its final size instead of growing
+/// after the first frame. Windows Media Player skins draw no plugin windows.
+pub fn mini_first_height(app: &App) -> f32 {
+    if app.winamp.skin.wmp.is_some() {
+        return 0.0;
+    }
+    let unit = crate::winamp::WinampState::scale(&app.settings, 1.0, &app.winamp.skin);
+    (mini_height(app) * unit) as f32
+}
+
 fn observe(app: &mut App) -> Observation {
     let playing = app.now_playing().filter(|now| !now.resuming);
     let cover_url = playing

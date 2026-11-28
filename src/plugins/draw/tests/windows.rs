@@ -210,6 +210,15 @@ fn mini_window_renders_in_the_mini_player_and_stacks_below_the_skin_windows() {
 }
 
 #[test]
+fn mini_window_height_is_part_of_the_mini_players_first_window_size() {
+    let root = root_with(&[("mini", MINI_PLUGIN)]);
+    let (mut app, ctx) = start(&root, mini_settings());
+    frames(&mut app, &ctx, 3);
+    let unit = crate::winamp::WinampState::scale(&app.settings, 1.0, &app.winamp.skin);
+    assert_eq!(crate::plugins::mini_first_height(&app), (60 * unit) as f32);
+}
+
+#[test]
 fn mini_window_a_plugin_registers_is_open_in_the_mini_player_without_an_open_call() {
     let root = root_with(&[("mini", MINI_PLUGIN)]);
     let (mut app, ctx) = start(&root, mini_settings());

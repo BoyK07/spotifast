@@ -61,6 +61,11 @@ local function paint_dots(painter, x, y, radius, progress, alpha, time)
 end
 
 local function paint_plain(painter, info, track, u)
+  if not track then
+    painter:text(info.width / 2, info.height / 2 - 6 * u, "Nothing playing",
+      { size = 9 * u, align = "center", color = lyr.fade(TEXT, 0.45) })
+    return
+  end
   local title = track and track.title or "Nothing playing"
   local artist = track and table.concat(track.artists or {}, ", ") or ""
   local maxw = info.width - 20 * u
@@ -141,18 +146,19 @@ local function draw_lines(ui, painter, info, track, u)
           if index == current then progress = clamp((position - item.at) / item.sung, 0, 1) end
           local shift_x, x = 0, left
           if width > maxw then
+            -- A long line grows only as far as it fits, so it does not
+            -- change size at the moment it becomes the current line.
+            size = clamp(maxw / item.w100 * 100, math.min(size, 8.8 * u), size)
+            width = item.w100 * size / 100
+          end
+          if width > maxw then
             if index == current then
-              local fit = clamp(maxw / item.w100 * 100, 8.8 * u, size)
-              size = fit
-              width = item.w100 * size / 100
-              if width > maxw then
-                local head = 0
-                for _, word in ipairs(item.words) do
-                  head = word.x100 + word.w * lyr.filled(word, progress)
-                  if lyr.filled(word, progress) < 1 then break end
-                end
-                shift_x = clamp(head * size / 100 - maxw * 0.62, 0, width - maxw)
+              local head = 0
+              for _, word in ipairs(item.words) do
+                head = word.x100 + word.w * lyr.filled(word, progress)
+                if lyr.filled(word, progress) < 1 then break end
               end
+              shift_x = clamp(head * size / 100 - maxw * 0.62, 0, width - maxw)
             else
               local text = {}
               for k, word in ipairs(item.words) do text[k] = word.t end
