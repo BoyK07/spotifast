@@ -10,7 +10,7 @@ local max = math.max
 local HEIGHT = 80
 -- Frames a second: while words fill or rows scroll, while only dots move,
 -- while only the background moves.
-local PACE, CALM_PACE, DRIFT_PACE = 1 / 30, 1 / 12, 1 / 8
+local PACE, CALM_PACE, DRIFT_PACE = 1 / 60, 1 / 12, 1 / 8
 
 local stage = stages.new()
 local shown = nil

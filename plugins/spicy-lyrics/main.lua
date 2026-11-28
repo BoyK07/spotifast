@@ -9,9 +9,9 @@ local white = stages.white
 local min, max = math.min, math.max
 
 -- Frames a second. Every frame redraws the whole window, so the pace is what
--- the lyrics cost: film pace while words fill in full screen, a little less in
--- the side panel, and far less while only dots or the background move.
-local FULL_PACE, PANEL_PACE, CALM_PACE, DRIFT_PACE = 1 / 24, 1 / 20, 1 / 15, 1 / 10
+-- the lyrics cost: smooth while words fill or rows scroll, far less while only
+-- dots or the background move.
+local FULL_PACE, PANEL_PACE, CALM_PACE, DRIFT_PACE = 1 / 60, 1 / 60, 1 / 15, 1 / 10
 
 local stage = stages.new()
 local shown = nil

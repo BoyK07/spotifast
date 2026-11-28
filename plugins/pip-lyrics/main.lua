@@ -8,9 +8,9 @@ local white = stages.white
 local min, max = math.min, math.max
 
 -- Frames a second: while words fill, while only dots move, while only the
--- background moves. Every frame redraws the window and makes the desktop
--- compose it again, so a small window on top keeps these low.
-local PACE, CALM_PACE, DRIFT_PACE = 1 / 20, 1 / 12, 1 / 8
+-- background moves. The window is small, so even 60 a second costs about
+-- 1% of the GPU while the words move.
+local PACE, CALM_PACE, DRIFT_PACE = 1 / 60, 1 / 12, 1 / 8
 
 local stage = stages.new()
 local shown = nil
