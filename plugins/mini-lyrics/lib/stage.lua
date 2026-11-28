@@ -443,7 +443,9 @@ function Stage:draw(ui, painter, info, o)
 
   local pointer = info.pointer
   local hovered, clicked = false, false
-  if timed and not o.passive then hovered, clicked = ui:hit(o.x, o.y, o.w, o.h) end
+  -- Rows take clicks but leave drags to what is under them (a small window
+  -- moves when dragged by its lyrics).
+  if timed and not o.passive then hovered, clicked = ui:hit(o.x, o.y, o.w, o.h, { drag = false }) end
   local inside = pointer and pointer.x >= o.x and pointer.x <= o.x + o.w and pointer.y >= o.y and pointer.y <= o.y + o.h
   local wheel = inside and info.wheel or 0
 

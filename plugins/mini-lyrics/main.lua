@@ -7,10 +7,10 @@ local clamp = motion.clamp
 local white = stages.white
 local max = math.max
 
-local HEIGHT = 50
--- Frames a second: while words fill, while only dots move, while only the
--- background moves. A small strip does not need more.
-local PACE, CALM_PACE, DRIFT_PACE = 1 / 15, 1 / 12, 1 / 8
+local HEIGHT = 80
+-- Frames a second: while words fill or rows scroll, while only dots move,
+-- while only the background moves.
+local PACE, CALM_PACE, DRIFT_PACE = 1 / 30, 1 / 12, 1 / 8
 
 local stage = stages.new()
 local shown = nil
@@ -31,7 +31,7 @@ end
 -- The song instead of lyrics, when there are none to follow.
 local function song(painter, info, track, u)
   local room = info.width - 20 * u
-  local title_size, artist_size = 12 * u, 9 * u
+  local title_size, artist_size = 16 * u, 12 * u
   local artists = table.concat(track.artists or {}, ", ")
   local top = info.height / 2 - (artists ~= "" and title_size * 1.15 or title_size * 0.6)
   painter:text(info.width / 2, top, ellipsize(painter, track.title or "", title_size, "bold", room),
@@ -56,8 +56,8 @@ spotifast.mini.set(HEIGHT, function(ui, painter, info)
     painter:rect(0, 0, info.width, info.height, "#0d0d10")
   end
   if not track then
-    painter:text(info.width / 2, info.height / 2 - 6 * u, "Nothing playing",
-      { size = 9 * u, weight = "medium", align = "center", color = white(0.5) })
+    painter:text(info.width / 2, info.height / 2 - 8 * u, "Nothing playing",
+      { size = 12 * u, weight = "medium", align = "center", color = white(0.5) })
     return
   end
   local model = source.model_for(track, info.time)
@@ -70,10 +70,11 @@ spotifast.mini.set(HEIGHT, function(ui, painter, info)
     song(painter, info, track, u)
     return
   end
+  -- The sung row a little above the middle, so the next one shows under it.
   local moving, calm, soon = stage:draw(ui, painter, info, {
-    x = 0, y = 0, w = info.width, h = info.height, left = 10 * u, right = 4 * u,
-    size = 12.5 * u, middle = info.height / 2, soft = { 0, info.height * 0.2 },
-    passive = true, track = track,
+    x = 0, y = 0, w = info.width, h = info.height, left = 10 * u, right = 6 * u,
+    size = 18 * u, middle = info.height * 0.4, soft = { 0, info.height * 0.22 },
+    track = track,
   })
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then

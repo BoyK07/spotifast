@@ -1,6 +1,6 @@
 id = "spicy-lyrics"
 name = "Spicy Lyrics"
-version = "1.0.0"
+version = "1.1.0"
 author = "BoyK07"
 description = "Lyrics in the look of the Spicetify extension Spicy Lyrics, for the lyrics panel and full-screen lyrics: words that fill as they are sung, blurred rows around the one being sung, bouncing letters on held notes, dots in instrumental gaps and a flowing background from the cover. Word timing comes from LRCLIB when it has it."
 api_version = 1

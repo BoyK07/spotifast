@@ -85,6 +85,139 @@ local function controls(ui, painter, track, x, y, side, strength)
   end
 end
 
+-- The seek bar and the volume along the bottom while the pointer is over the
+-- window: what the pointer holds, and until when a value just set is shown
+-- instead of what the player reports (which follows a moment later).
+local BAR_HEIGHT = 30
+local seeking = nil
+local volume_held, volume_sent_at = nil, -1
+local volume_shown, volume_shown_until = nil, 0
+local unmuted = 50
+local wheel_left = 0
+
+local function clock(ms)
+  local seconds = max(0, math.floor((ms or 0) / 1000))
+  return string.format("%d:%02d", seconds // 60, seconds % 60)
+end
+
+-- A thin rounded bar that thickens, with a knob, while it is held or hovered.
+local function bar(painter, x, y, w, fraction, strong, strength)
+  fraction = clamp(fraction, 0, 1)
+  local thick = strong and 5 or 3
+  painter:rect(x, y - thick / 2, w, thick, white(0.28 * strength), thick / 2)
+  if fraction > 0 then
+    painter:rect(x, y - thick / 2, max(w * fraction, thick), thick, white(0.92 * strength), thick / 2)
+  end
+  if strong then painter:circle(x + w * fraction, y, 6, white(strength)) end
+end
+
+-- A speaker: a box, a cone and up to two waves, or a cross when muted.
+local function speaker(painter, x, y, size, volume, colour)
+  painter:rect(x, y - size * 0.18, size * 0.28, size * 0.36, colour, 1)
+  arrow(painter, x + size * 0.28 + size * 0.22, y, size * 0.44, colour, true, false)
+  local right = x + size * 0.78
+  if volume <= 0 then
+    local arm = size * 0.14
+    painter:line(right, y - arm, right + arm * 2, y + arm, colour, 1.4)
+    painter:line(right, y + arm, right + arm * 2, y - arm, colour, 1.4)
+    return
+  end
+  painter:clip(right - 1, y - size, size, size * 2, function()
+    painter:circle_stroke(x + size * 0.5, y, size * 0.42, colour, 1.4)
+    if volume > 50 then painter:circle_stroke(x + size * 0.5, y, size * 0.66, colour, 1.4) end
+  end)
+end
+
+local function set_volume(value, info)
+  value = clamp(math.floor(value + 0.5), 0, 100)
+  spotifast.set_volume(value)
+  volume_shown, volume_shown_until = value, info.time + 1.5
+  if value > 0 then unmuted = value end
+end
+
+-- Elapsed time, the seek bar, the total time and the volume across `x, w`
+-- at the bottom of the window.
+local function transport(ui, painter, info, track, x, w, strength)
+  if strength < 0.02 then
+    seeking, volume_held = nil, nil
+    return
+  end
+  local y = info.height - BAR_HEIGHT
+  local middle = y + BAR_HEIGHT / 2
+  painter:gradient(x - 8, y - 14, w + 16, BAR_HEIGHT + 14, "#00000000",
+    string.format("#000000%02x", math.floor(150 * strength)))
+  local pointer = info.pointer
+  local size = clamp(info.height * 0.07, 10, 13)
+  local duration = track.duration_ms or 0
+
+  local icon = 16
+  local volume_width = clamp(w * 0.16, 40, 90)
+  local volume_x = x + w - volume_width
+  local icon_x = volume_x - icon - 8
+  local total = clock(duration)
+  local text_width = painter:text_size(total, size, "medium")
+  local seek_x = x + text_width + 10
+  local seek_end = icon_x - 14 - text_width - 10
+  local timed = seek_end - seek_x >= 30
+  if not timed then seek_x, seek_end = x, icon_x - 12 end
+  local seek_width = max(seek_end - seek_x, 1)
+
+  local seek_hovered, _, seek_down = ui:hit(seek_x - 4, y, seek_width + 8, BAR_HEIGHT)
+  if seek_down and pointer and duration > 0 then
+    seeking = clamp((pointer.x - seek_x) / seek_width, 0, 1) * duration
+  elseif seeking then
+    spotifast.seek(seeking)
+    seeking = nil
+  end
+  local position = seeking or track.position_ms or 0
+  if timed then
+    local colour = white(0.75 * strength)
+    painter:text(seek_x - 10, middle - size * 0.62, clock(position),
+      { size = size, weight = "medium", align = "right", color = colour })
+    painter:text(icon_x - 14, middle - size * 0.62, total,
+      { size = size, weight = "medium", align = "right", color = colour })
+  end
+  bar(painter, seek_x, middle, seek_width, duration > 0 and position / duration or 0,
+    seek_hovered or seeking ~= nil, strength)
+
+  local volume = volume_held
+    or (volume_shown and info.time < volume_shown_until and volume_shown)
+    or track.volume or 0
+  local mute_hovered, mute_clicked = ui:hit(icon_x - 4, y, icon + 8, BAR_HEIGHT)
+  if mute_clicked then
+    if volume > 0 then
+      unmuted = volume
+      set_volume(0, info)
+    else
+      set_volume(unmuted, info)
+    end
+  end
+  speaker(painter, icon_x, middle, icon, volume, white((mute_hovered and 1 or 0.8) * strength))
+
+  local volume_hovered, _, volume_down = ui:hit(volume_x - 4, y, volume_width + 8, BAR_HEIGHT)
+  if volume_down and pointer then
+    volume_held = clamp((pointer.x - volume_x) / volume_width, 0, 1) * 100
+    -- Each change goes to the player, so at most ten a second while dragging.
+    if info.time - volume_sent_at >= 0.1 then
+      spotifast.set_volume(math.floor(volume_held + 0.5))
+      volume_sent_at = info.time
+    end
+  elseif volume_held then
+    set_volume(volume_held, info)
+    volume_held = nil
+  end
+  if (volume_hovered or mute_hovered) and (info.wheel or 0) ~= 0 then
+    wheel_left = wheel_left + info.wheel
+    local steps = 0
+    while wheel_left >= 20 do steps, wheel_left = steps + 1, wheel_left - 20 end
+    while wheel_left <= -20 do steps, wheel_left = steps - 1, wheel_left + 20 end
+    if steps ~= 0 then set_volume(volume + 5 * steps, info) end
+  elseif not (volume_hovered or mute_hovered) then
+    wheel_left = 0
+  end
+  bar(painter, volume_x, middle, volume_width, volume / 100, volume_hovered or volume_held ~= nil, strength)
+end
+
 local function close_button(ui, painter, info, strength)
   if strength < 0.02 then return end
   local size = 18
@@ -96,6 +229,19 @@ local function close_button(ui, painter, info, strength)
   painter:line(x + size / 2 - arm, y + size / 2 - arm, x + size / 2 + arm, y + size / 2 + arm, colour, 1.6)
   painter:line(x + size / 2 - arm, y + size / 2 + arm, x + size / 2 + arm, y + size / 2 - arm, colour, 1.6)
   if clicked then spotifast.pip.close() end
+end
+
+-- Whether the pointer is over the seek and volume bar, so the wheel there
+-- sets the volume instead of scrolling the lyrics.
+local function over_bar(info, x, w)
+  local pointer = info.pointer
+  return reveal > 0.02 and pointer ~= nil and pointer.y >= info.height - BAR_HEIGHT
+    and pointer.x >= x - 8 and pointer.x <= x + w + 8
+end
+
+-- `info` without the wheel.
+local function quiet(info)
+  return setmetatable({ wheel = 0 }, { __index = info })
 end
 
 local function lyrics(ui, painter, info, track, o)
@@ -121,7 +267,6 @@ local function lyrics(ui, painter, info, track, o)
     return
   end
   o.track = track
-  o.passive = true
   if model.kind == "static" then o.size = clamp(o.size * 0.8, 12, 30) end
   local moving, calm, soon = stage:draw(ui, painter, info, o)
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
@@ -168,10 +313,12 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 
     local title = ellipsize(painter, track.title or "", caption, "semibold", side)
     painter:text(inset, inset + side + caption * 0.35, title, { size = caption, weight = "semibold", color = white(0.9) })
     local from = inset + side + inset * 0.9
-    lyrics(ui, painter, info, track, {
+    local bar_width = width - from - inset * 0.6
+    lyrics(ui, painter, over_bar(info, from, bar_width) and quiet(info) or info, track, {
       x = from, y = 0, w = width - from, h = height, left = 0, right = inset * 0.6,
       size = text_size, middle = height * 0.46, soft = soft,
     })
+    transport(ui, painter, info, track, from, bar_width, reveal)
   else
     -- Narrow or tall: the cover and the song in a strip on top, the lyrics
     -- under it.
@@ -190,10 +337,11 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 
       { size = artist_size, weight = "regular", color = white(0.7) })
     local top = inset + strip + inset * 0.5
     local area = height - top
-    lyrics(ui, painter, info, track, {
+    lyrics(ui, painter, over_bar(info, inset, width - 2 * inset) and quiet(info) or info, track, {
       x = 0, y = top, w = width, h = area, left = inset, right = inset * 0.5,
       size = text_size, middle = min(area * 0.4, area / 2), soft = soft,
     })
+    transport(ui, painter, info, track, inset, width - 2 * inset, reveal)
   end
   close_button(ui, painter, info, reveal)
 end)

@@ -1,8 +1,8 @@
 id = "pip-lyrics"
 name = "Lyrics PiP"
-version = "1.0.0"
+version = "1.1.0"
 author = "BoyK07"
-description = "The cover and the animated lyrics in a small window that stays on top of everything, while the main window is away. Open it with the PiP button in the player bar or Ctrl+Shift+P; Esc brings the main window back. Word timing comes from LRCLIB when it has it."
+description = "The cover and the animated lyrics in a small window that stays on top of everything, while the main window is away. Open it with the PiP button in the player bar or Ctrl+Shift+P; Esc brings the main window back. Hover it for play controls, a seek bar and the volume; click a row of the lyrics to jump to it. Word timing comes from LRCLIB when it has it."
 api_version = 1
 entry = "main.lua"
 

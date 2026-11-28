@@ -228,3 +228,112 @@ fn same_library(other: &str) {
         );
     }
 }
+
+/// One frame of a 1400 by 700 window at `time` with `events`.
+fn frame_with(app: &mut crate::app::App, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 700.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        },
+        |ui| app.frame_ui(ui),
+    );
+    output.textures_delta.clear();
+    crate::plugins::tick(app);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+}
+
+fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// Presses at `at` and lets go there, with frames for the pointer to arrive.
+fn click_at(app: &mut crate::app::App, ctx: &egui::Context, time: &mut f64, at: egui::Pos2) {
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(at, true)],
+        vec![button(at, false)],
+        vec![egui::Event::PointerMoved(at)],
+    ] {
+        *time += 0.1;
+        frame_with(app, ctx, *time, events);
+    }
+}
+
+#[test]
+fn the_lyrics_pip_seeks_from_its_bar_and_rows_and_sets_the_volume() {
+    let (mut app, ctx) = app_from(|plugins| {
+        copy_dir(&shipped("pip-lyrics"), &plugins.join("pip-lyrics"));
+    });
+    app.lyrics_uri = app.now_playing().map(|now| now.uri);
+    app.lyrics = crate::model::Loadable::Loaded(Some(sung_lines()));
+    let mut time = 0.5;
+    frame_with(&mut app, &ctx, time, Vec::new());
+    app.plugins.press_button("pip-lyrics", 0);
+    time += 0.3;
+    frame_with(&mut app, &ctx, time, Vec::new());
+    crate::plugins::pip_attached(&mut app, true);
+    // The bar fades in while the pointer is over the window.
+    for step in 0..8 {
+        time += 0.1;
+        let at = egui::pos2(900.0 + step as f32, 400.0);
+        frame_with(&mut app, &ctx, time, vec![egui::Event::PointerMoved(at)]);
+    }
+    let duration = app.now_playing().expect("a song").duration_ms;
+    // The seek bar runs along the bottom of the lyrics, right of the cover.
+    click_at(&mut app, &ctx, &mut time, egui::pos2(960.0, 685.0));
+    let position = app.now_playing().expect("a song").position_ms;
+    assert!(
+        position > duration / 4 && position < duration * 3 / 4,
+        "a click halfway along the bar seeks near the middle: {position} of {duration}"
+    );
+    // The volume bar sits at the right end.
+    click_at(&mut app, &ctx, &mut time, egui::pos2(1340.0, 685.0));
+    let volume = app.now_playing().expect("a song").volume_percent;
+    assert!(
+        (40..=60).contains(&volume),
+        "a click halfway sets about half: {volume}"
+    );
+    // The sung row sits a little above the middle of the lyrics; a click on
+    // it goes back to where it starts.
+    click_at(&mut app, &ctx, &mut time, egui::pos2(900.0, 322.0));
+    let position = app.now_playing().expect("a song").position_ms;
+    assert!(
+        position < 20_000,
+        "a click on a row seeks to it: {position}"
+    );
+    assert_eq!(failure(&app, "pip-lyrics"), None);
+    assert!(crate::plugins::pip_window(&app), "the window stays open");
+}
+
+#[test]
+fn the_mini_player_lyrics_draw_through_a_song_without_failing() {
+    let (mut app, ctx) = app_from(|plugins| {
+        copy_dir(&shipped("mini-lyrics"), &plugins.join("mini-lyrics"));
+    });
+    app.settings.winamp_window = true;
+    app.lyrics_uri = app.now_playing().map(|now| now.uri);
+    app.lyrics = crate::model::Loadable::Loaded(Some(sung_lines()));
+    let mut time = 0.5;
+    for step in 0..12 {
+        time += 0.2;
+        let at = egui::pos2(100.0, 300.0 + step as f32);
+        frame_with(&mut app, &ctx, time, vec![egui::Event::PointerMoved(at)]);
+    }
+    assert_eq!(failure(&app, "mini-lyrics"), None);
+    assert_eq!(
+        app.plugins.mini_windows(),
+        vec![("mini-lyrics".to_string(), 80)],
+        "the strip is open at its height"
+    );
+}
