@@ -4,7 +4,7 @@ local words = require("lib.words")
 
 local M = {}
 
-local WAIT_FOR_WORDS = 1.5
+local WAIT_FOR_WORDS = 2.5
 local WAIT_FOR_LYRICS = 4
 local TRY_AGAIN_AFTER = 30
 local KEPT = 8
