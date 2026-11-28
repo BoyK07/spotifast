@@ -866,10 +866,10 @@ fn soft_button_inner(
 
 /// Asks for the next frame `interval` from now.
 ///
-/// egui takes one predicted frame off every delayed repaint, and egui-winit
-/// leaves that prediction at 1/60 s whatever the display, so asking egui for
-/// 33 ms brought the frame back after 16 ms. The prediction is added back
-/// here, for animations that mean to run slower than the display.
+/// egui takes one predicted frame off every delayed repaint (the display's
+/// frame on Windows, 1/60 s elsewhere, where egui-winit leaves it), so asking
+/// egui for 33 ms brought the frame back a frame early. The prediction is
+/// added back here, for animations that mean to run slower than the display.
 pub fn repaint_after(ctx: &egui::Context, interval: std::time::Duration) {
     let predicted = ctx.input(|input| input.predicted_dt);
     ctx.request_repaint_after(interval + std::time::Duration::from_secs_f32(predicted));

@@ -1,10 +1,11 @@
 //! Fits the pause a plugin asks for between its frames to the display.
 //!
-//! A pause becomes a whole number of the display's frames, so 60 frames a
-//! second on a 165 Hz display is every third frame, evenly, rather than an
-//! uneven mix of every second and every third. egui starts a repaint one
-//! predicted frame before the delay it was given, so the delay asked for
-//! makes up for that, and a frame a little early still counts as due.
+//! A pause becomes a whole number of the display's frames, rounded up so the
+//! frame rate a plugin asks for is the most it gets: 60 frames a second on a
+//! 165 Hz display is every third frame, evenly, rather than an uneven mix of
+//! every second and every third. egui starts a repaint one predicted frame
+//! before the delay it was given, so the delay asked for makes up for that,
+//! and a frame a little early still counts as due.
 
 use std::time::Duration;
 
@@ -32,9 +33,10 @@ impl Pacing {
         Self::new(period, crate::frame_pacing::aligned())
     }
 
-    /// `seconds` as a whole number of display frames, at least one.
+    /// `seconds` as a whole number of display frames, at least one, rounded
+    /// up (a pause within a twentieth of a frame of a whole number is that).
     pub fn round(self, seconds: f64) -> f64 {
-        (seconds / self.period).round().max(1.0) * self.period
+        (seconds / self.period - 0.05).ceil().max(1.0) * self.period
     }
 
     /// How much sooner than asked a frame still counts as the one asked for.
@@ -62,23 +64,26 @@ impl Pacing {
     }
 
     /// [`Pacing::delay`] when `elapsed` seconds of this frame have gone by.
-    /// egui wakes one predicted frame early and counts the delay from the end
-    /// of the frame. Aligned frames then wait for the display's next frame,
-    /// so waking just after the display frame before the target lands on it,
-    /// as long as the rest of this frame takes less than most of a frame.
+    /// egui wakes one predicted frame early, counting from when the repaint
+    /// is asked for. Aligned frames then wait for the display's next frame,
+    /// so waking halfway through the display frame before the target lands
+    /// on it, with room for timer and compositor jitter either way.
     fn delay_after(self, until: f64, elapsed: f64) -> Duration {
         let ask = if self.aligned {
             until + self.period * WAKE_AFTER - elapsed
         } else {
             until
         };
-        Duration::from_secs_f64(ask.max(0.0))
+        // Exactly zero would make egui run two passes.
+        Duration::from_secs_f64(ask.max(MIN_DELAY))
     }
 }
 
 /// How far into the display frame before the target an aligned frame wakes,
 /// in display frames.
-const WAKE_AFTER: f64 = 0.1;
+const WAKE_AFTER: f64 = 0.5;
+/// The shortest delay asked for, in seconds.
+const MIN_DELAY: f64 = 1e-6;
 
 #[cfg(test)]
 mod tests {
@@ -94,6 +99,11 @@ mod tests {
         assert!((pacing.round(0.0) - HZ_165).abs() < 1e-12, "at least one");
         let sixty = Pacing::new(1.0 / 60.0, false);
         assert!((sixty.round(1.0 / 60.0) - 1.0 / 60.0).abs() < 1e-12);
+        let fast = Pacing::new(1.0 / 144.0, true);
+        assert!(
+            (fast.round(1.0 / 60.0) - 3.0 / 144.0).abs() < 1e-12,
+            "60 a second on 144 Hz is 48, not 72"
+        );
     }
 
     #[test]
@@ -111,10 +121,13 @@ mod tests {
     fn the_asked_delay_wakes_egui_inside_the_frame_before_the_target() {
         let pacing = Pacing::new(HZ_165, true);
         let target = pacing.round(1.0 / 60.0);
-        for (elapsed, rest) in [(0.0, 0.0), (0.002, 0.003), (0.004, 0.004)] {
+        for elapsed in [0.0, 0.002, 0.005] {
             let asked = pacing.delay_after(target, elapsed).as_secs_f64();
-            let wake = elapsed + rest + asked - HZ_165;
-            assert!(wake > target - HZ_165 && wake < target, "{wake} {target}");
+            let wake = elapsed + asked - HZ_165;
+            assert!(
+                (wake - (target - HZ_165 / 2.0)).abs() < 1e-9,
+                "{wake} {target}"
+            );
         }
 
         let unaligned = Pacing::new(1.0 / 60.0, false);
@@ -131,7 +144,7 @@ mod tests {
         assert_eq!(Pacing::new(f64::NAN, false).period, 1.0 / 60.0);
         assert_eq!(
             Pacing::new(1.0, false).delay_after(-1.0, 0.0),
-            Duration::ZERO
+            Duration::from_secs_f64(MIN_DELAY)
         );
     }
 }
