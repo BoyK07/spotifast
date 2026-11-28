@@ -10,6 +10,7 @@ visible), and hands it two objects to draw with.
 | Panel | `spotifast.panel.set(title, fn)` | Right-hand panel, shared with Queue, Lyrics and Activity |
 | Page | `spotifast.page.set(title, fn)` | A page in the sidebar |
 | Mini window | `spotifast.mini.set(height, fn)` | Extra window in the Winamp-style mini player |
+| Picture-in-picture | `spotifast.pip.set(options, fn)` | A small always-on-top window that replaces the app window while it is open |
 
 Replacing parts of the built-in interface is covered in
 [Slots and animation](slots.md).
@@ -42,6 +43,7 @@ in one stops the plugin.
 | `scale` | Screen scale (pixels per point) |
 | `pointer` | `{ x, y, down }` relative to the surface's top-left, or nil when the pointer is outside the window |
 | `wheel` | How far the mouse wheel or touchpad scrolled this frame, in points; positive when the content should move down |
+| `hovered` | `true` while the pointer is inside the surface's area (for showing controls only on hover) |
 
 ### Coordinates
 
@@ -162,6 +164,65 @@ spotifast.shortcut("ctrl+shift+m", function() spotifast.mini.toggle() end)
 spotifast.shortcut("ctrl+shift+o", function() spotifast.mini.open() end)
 spotifast.shortcut("ctrl+shift+x", function()
   if spotifast.mini.is_open() then spotifast.mini.close() end
+end)
+```
+
+## Picture-in-picture window
+
+```lua
+spotifast.pip.set(options, fn)
+spotifast.pip.open()
+spotifast.pip.close()
+spotifast.pip.toggle()
+spotifast.pip.is_open()  --> boolean
+```
+
+A small window that shows only what your callback draws, for example the
+cover and the current lyric. While it is open it replaces the app window
+(the main window, or the mini player if that was showing), so only one
+window is ever drawn. Closing it brings the previous window back. Playback,
+events and shortcuts keep working.
+
+`options` is a table, or `nil`; every key is optional and in points:
+
+| Key | Default | Range |
+|---|---|---|
+| `width` | 380 | 160 to 1600 |
+| `height` | 150 | 80 to 1200 |
+| `min_width` | 200 | 120 up to `width` |
+| `min_height` | 90 | 60 up to `height` |
+
+- The callback fills the whole window. `info.width` and `info.height` are the
+  window's current size, which the person can change; `info.hovered` is true
+  while the pointer is over it.
+- The window has no title bar, stays on top of other windows and has a taskbar
+  button. Dragging an edge or corner resizes it. Dragging anywhere your
+  callback did not claim with `ui:hit(...)` or a button moves it.
+- The window opens where and how big the person left it, also after a
+  restart. `width` and `height` are the first size.
+- Only one picture-in-picture window exists in the app. Opening yours while
+  another plugin's is open replaces it.
+- It closes when the plugin calls `close()` or `toggle()`, when the plugin is
+  disabled, reloaded without registering one again, or stops with an error,
+  when the person presses Esc in it, or closes the window.
+- It is never open at start: the app always starts in its normal window. Call
+  `open()` from a shortcut, button or event.
+- `open` raises an error when no picture-in-picture window is registered.
+- Redraws happen on input and when you call `spotifast.request_repaint()` or
+  animate; an idle window costs nothing. Space plays or pauses.
+
+```lua
+spotifast.pip.set({ width = 360, height = 140, min_width = 240 },
+  function(ui, painter, info)
+    local track = spotifast.now_playing()
+    painter:text(12, 12, track and track.title or "-", { size = 16 })
+    if info.hovered and ui:button("Pause") then spotifast.toggle_play() end
+  end)
+
+spotifast.shortcut("ctrl+shift+p", function() spotifast.pip.toggle() end)
+spotifast.shortcut("ctrl+shift+o", function() spotifast.pip.open() end)
+spotifast.shortcut("ctrl+shift+w", function()
+  if spotifast.pip.is_open() then spotifast.pip.close() end
 end)
 ```
 

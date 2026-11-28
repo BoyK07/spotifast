@@ -292,6 +292,10 @@ impl Runtime {
         self.draw.mini_height()
     }
 
+    pub fn pip_options(&self) -> Option<draw::PipOptions> {
+        self.draw.pip_options()
+    }
+
     /// Runs the plugin's draw callback for `surface` under a fresh budget.
     pub fn draw(&self, surface: Surface, target: Target<'_>) -> Result<(), String> {
         let Some(function) = self.draw.function(surface) else {
