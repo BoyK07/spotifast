@@ -11,6 +11,7 @@ use crate::plugins::{Status, tick};
 use crate::settings::Settings;
 
 mod shaped;
+mod shipped;
 mod windows;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);

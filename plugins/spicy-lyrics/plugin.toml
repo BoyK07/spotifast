@@ -1,7 +1,10 @@
 id = "spicy-lyrics"
 name = "Spicy Lyrics"
-version = "0.1.0"
+version = "1.0.0"
 author = "BoyK07"
-description = "Animated word-by-word lyrics for the lyrics panel and full-screen lyrics: sweeping fill, glow, smooth scrolling, instrumental dots and cover-colour background. An independent plugin inspired by the Spicetify extension Spicy Lyrics."
+description = "Lyrics in the look of the Spicetify extension Spicy Lyrics, for the lyrics panel and full-screen lyrics: words that fill as they are sung, blurred rows around the one being sung, bouncing letters on held notes, dots in instrumental gaps and a flowing background from the cover. Word timing comes from LRCLIB when it has it."
 api_version = 1
 entry = "main.lua"
+
+[permissions]
+network = ["lrclib.net"]
