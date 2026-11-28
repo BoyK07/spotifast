@@ -13,6 +13,9 @@ pub mod file_storage;
 pub(crate) mod winit_integration;
 
 #[cfg(feature = "glow")]
+mod frame_profile;
+
+#[cfg(feature = "glow")]
 mod glow_integration;
 
 #[cfg(feature = "wgpu_no_default_features")]

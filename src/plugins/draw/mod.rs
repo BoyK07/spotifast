@@ -12,6 +12,7 @@ mod canvas;
 mod glyphs;
 mod hold;
 mod hook;
+mod pacing;
 mod pip;
 mod slots;
 mod surfaces;
@@ -142,11 +143,14 @@ impl Registry {
     ) -> Result<bool, E> {
         let generation = self.generation.get();
         if let Some(answer) = self.held.borrow().reuse(key, ui, generation) {
+            crate::profile::reused(key);
             return Ok(answer);
         }
         self.record.borrow_mut().start();
         let pending = hold::Held::begin(ui);
+        let started = std::time::Instant::now();
         let outcome = draw(ui);
+        crate::profile::drawn(key, started.elapsed());
         let mut held = self.held.borrow_mut();
         match &outcome {
             Ok(answer) => held.keep(

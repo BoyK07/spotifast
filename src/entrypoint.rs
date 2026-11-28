@@ -1667,8 +1667,9 @@ impl eframe::App for Shell {
         false
     }
 
-    #[cfg(feature = "demo")]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        spotifast::frame_pacing::begin_pass(raw_input);
+        #[cfg(feature = "demo")]
         if let Some(drag) = self.drag.as_mut() {
             // The script owns the pointer: drop whatever the real one did.
             raw_input.events.retain(|event| {
@@ -1684,7 +1685,6 @@ impl eframe::App for Shell {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        spotifast::frame_pacing::wait_for_compositor();
         spotifast::fullscreen_frame::sync(
             ctx,
             fastframe_titlebar::enabled(),

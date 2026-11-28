@@ -12,6 +12,7 @@ use crate::settings::Settings;
 
 mod controls;
 mod held;
+mod pacing;
 mod shaped;
 mod shipped;
 mod windows;

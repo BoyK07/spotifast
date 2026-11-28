@@ -27,7 +27,8 @@ pub(super) fn schedule_repaint(ctx: &egui::Context, plugins: &PluginHost) {
     if let Some(seconds) = plugins.take_repaint()
         && !minimized(ctx)
     {
-        ctx.request_repaint_after(Duration::from_secs_f64(seconds));
+        let pacing = super::pacing::Pacing::of(ctx);
+        ctx.request_repaint_after(pacing.delay(pacing.round(seconds)));
     }
 }
 

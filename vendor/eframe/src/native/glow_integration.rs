@@ -767,9 +767,11 @@ impl GlowWinitRunning<'_> {
         // The update function, which could call immediate viewports,
         // so make sure we don't hold any locks here required by the immediate viewports rendeer.
 
+        let update_started = std::time::Instant::now();
         let full_output =
             self.integration
                 .update(self.app.as_mut(), viewport_ui_cb.as_deref(), raw_input);
+        super::frame_profile::phase(super::frame_profile::Phase::Update, update_started.elapsed());
 
         // ------------------------------------------------------------
 
@@ -814,6 +816,7 @@ impl GlowWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
+        let compare_started = std::time::Instant::now();
         let unchanged = is_visible
             && pending_deltas.is_empty()
             && viewport.actions_requested.is_empty()
@@ -823,6 +826,8 @@ impl GlowWinitRunning<'_> {
                     && painted.clear_color == clear_color
                     && painted.shapes == shapes
             });
+        super::frame_profile::phase(super::frame_profile::Phase::Compare, compare_started.elapsed());
+        let painted = is_visible && !unchanged;
 
         if is_visible && !unchanged {
             // Only known to be on screen once the swap below succeeded.
@@ -833,7 +838,13 @@ impl GlowWinitRunning<'_> {
                 size: window.inner_size().into(),
                 clear_color,
             };
+            let tessellate_started = std::time::Instant::now();
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
+            super::frame_profile::phase(
+                super::frame_profile::Phase::Tessellate,
+                tessellate_started.elapsed(),
+            );
+            let paint_started = std::time::Instant::now();
 
             {
                 // We may need to switch contexts again, because of immediate viewports:
@@ -891,6 +902,7 @@ impl GlowWinitRunning<'_> {
 
                 integration.post_rendering(&window);
             }
+            super::frame_profile::phase(super::frame_profile::Phase::Paint, paint_started.elapsed());
 
             {
                 // vsync - don't count as frame-time:
@@ -905,7 +917,9 @@ impl GlowWinitRunning<'_> {
                 // On Wayland this makes winit wait for the compositor's frame callback before
                 // the next `RedrawRequested`, so we don't block in a vsync swap while hidden:
                 window.pre_present_notify();
+                let swap_started = std::time::Instant::now();
                 gl_surface.swap_buffers(context)?;
+                super::frame_profile::phase(super::frame_profile::Phase::Swap, swap_started.elapsed());
                 frame_timer.resume();
             }
             viewport.painted = Some(painting);
@@ -922,6 +936,7 @@ impl GlowWinitRunning<'_> {
         glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
 
         integration.report_frame_time(frame_timer.total_time_sec()); // don't count auto-save time as part of regular frame time
+        super::frame_profile::pass(painted);
 
         integration.maybe_autosave(app.as_mut(), Some(&window));
 

@@ -50,6 +50,7 @@ pub mod playlist_cover;
 pub mod plugins;
 pub mod power;
 pub mod prerelease;
+pub mod profile;
 pub mod resample;
 pub mod session_reads;
 pub mod settings;

@@ -8,10 +8,11 @@
 //! last run are put back as they were.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use egui::epaint::ClippedShape;
 use egui::{Event, Id, LayerId, Pos2, Rect, Sense, Ui, Vec2};
+
+use super::pacing::Pacing;
 
 /// The longest a drawing is reused, whatever the plugin asked for.
 const MAX_HOLD: f64 = 0.5;
@@ -139,6 +140,7 @@ impl Held {
         // A plugin that asked for no frame may read anything as it draws, so
         // only one animating at its own pace is held to that pace.
         let due = drawing.due? - drawing.drawn_at;
+        let pacing = Pacing::of(ui.ctx());
         let pointer_over = |at: Option<Pos2>| at.is_some_and(|at| drawing.place.clip.contains(at));
         let pointer_moved =
             pointer != drawing.pointer && (pointer_over(pointer) || pointer_over(drawing.pointer));
@@ -146,7 +148,8 @@ impl Held {
             && drawing.generation == generation
             && shows_plainly(ui)
             && drawing.place.holds_at(&Place::of(ui))
-            && now - drawing.drawn_at < due.min(MAX_HOLD)
+            && !pacing.due(drawing.drawn_at, due, now)
+            && now - drawing.drawn_at < MAX_HOLD
             && !(pointer_moved && now - drawing.drawn_at >= POINTER_PACE);
         if !reusable {
             return None;
@@ -168,9 +171,8 @@ impl Held {
                 list.add(shape.clip_rect, shape.shape.clone());
             }
         });
-        ui.ctx().request_repaint_after(Duration::from_secs_f64(
-            (drawing.drawn_at + due - now).max(0.0),
-        ));
+        ui.ctx()
+            .request_repaint_after(pacing.delay(drawing.drawn_at + pacing.round(due) - now));
         Some(drawing.answer)
     }
 
