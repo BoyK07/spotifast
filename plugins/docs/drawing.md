@@ -41,6 +41,7 @@ in one stops the plugin.
 | `dt` | Seconds since the previous frame |
 | `scale` | Screen scale (pixels per point) |
 | `pointer` | `{ x, y, down }` relative to the surface's top-left, or nil when the pointer is outside the window |
+| `wheel` | How far the mouse wheel or touchpad scrolled this frame, in points; positive when the content should move down |
 
 ### Coordinates
 
@@ -260,8 +261,11 @@ corners (0 to 255).
 | `painter:circle_stroke(x, y, radius, color [, width])` | Circle outline |
 | `painter:line(x1, y1, x2, y2, color [, width])` | |
 | `painter:gradient(x, y, w, h, top, bottom)` | Vertical gradient between two colours |
-| `painter:text(x, y, text [, opts])` | Returns `width, height` of the drawn text. `opts`: `size` (default 14), `bold`, `align` (`"left"`, `"center"` or `"right"` of `x`), `color` (default: the theme's text colour) |
-| `painter:text_size(text [, size, bold])` | Returns `width, height` without drawing |
+| `painter:text(x, y, text [, opts])` | Returns `width, height` of the drawn text. `opts`: `size` (default 14), `bold`, `weight`, `align` (`"left"`, `"center"` or `"right"` of `x`), `color` (default: the theme's text colour), and the effects under [Shaped text](#shaped-text) |
+| `painter:text_size(text [, size, weight])` | Returns `width, height` without drawing. `weight` is a weight name, or `true` for bold |
+| `painter:fade(clear_above, solid_from, solid_to, clear_below, fn)` | Runs `fn()` with text fading out towards the top and bottom; see [Shaped text](#shaped-text) |
+| `painter:shadow(x, y, w, h [, opts])` | A soft shadow of a rectangle, to draw before what casts it. `opts`: `radius`, `blur` (default 16), `spread`, `x`, `y` (offset), `color` |
+| `painter:wash(x, y, w, h [, opts])` | The current cover as a soft, slowly flowing wash of its colours; see [Cover wash](#cover-wash) |
 | `painter:image(url, x, y, w, h [, opts])` | `opts.radius` rounds the corners; see images below |
 | `painter:clip(x, y, w, h, fn)` | Runs `fn()` with drawing clipped to the rectangle |
 | `painter:opacity(alpha, fn)` | Runs `fn()` with everything drawn at `alpha` (0 to 1, multiplied with any outer opacity) |
@@ -280,6 +284,63 @@ spotifast.overlay(function(ui, painter, info)
   painter:rect_stroke(8, 8, 120, 40, "#ffffff80", 1, 6)
   local w = painter:text_size("Hello", 14, true)
   painter:text(info.width - w - 8, 8, "Hello", { bold = true, align = "left" })
+end)
+```
+
+### Shaped text
+
+`painter:text` takes more options for text that moves and glows, such as
+lyrics that fill while they are sung:
+
+| Option | Meaning |
+|---|---|
+| `weight` | `"regular"`, `"medium"`, `"semibold"` or `"bold"`; wins over `bold` |
+| `sweep` | `{ from, to, color [, vertical] }`: the text has `color` up to `from` points from its left edge and its own colour after `to`, changing evenly in between. With `vertical = true` the distances are from its top |
+| `blur` | Blurs the text, as a CSS text shadow of that radius would look (0 to 64) |
+| `glow` | `{ radius, color }`: a soft halo behind the text |
+| `scale` | Size about a point of the text block (0 to 8, default 1) |
+| `origin_x`, `origin_y` | That point, as fractions of the block; the default 0.5, 0.5 is its middle |
+
+`painter:fade(clear_above, solid_from, solid_to, clear_below, fn)` fades all
+text drawn inside `fn()` by height: invisible above `clear_above` and below
+`clear_below`, untouched between `solid_from` and `solid_to`.
+
+```lua
+spotifast.overlay(function(ui, painter, info)
+  local filled = (info.time % 2) / 2 * 260
+  painter:fade(0, 40, info.height - 40, info.height, function()
+    painter:text(40, 60, "Sing along", {
+      size = 40, weight = "bold", color = "#ffffff80",
+      sweep = { from = filled, to = filled + 30, color = "#ffffffd9" },
+      glow = { radius = 6, color = "#ffffff59" },
+      scale = 1.05,
+    })
+    painter:text(40, 120, "The next line", { size = 40, weight = "bold", color = "#ffffff42", blur = 2.5 })
+  end)
+  spotifast.request_repaint()
+end)
+```
+
+### Cover wash
+
+`painter:wash(x, y, w, h [, opts])` fills the rectangle with the colours of
+the current cover, blurred beyond recognition and flowing slowly. It costs
+about as much as one image of that size. Nothing is drawn until the cover
+has loaded, so paint a plain colour first.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `time` | `info.time` | Seconds on the clock the flow follows; keep your own and stop adding to it to hold the wash still |
+| `warp` | 1 | How far the colours wander (0 to 4) |
+| `brightness` | 0.65 | 0 to 1 |
+| `vignette` | 0.3 | How much darker the corners are (0 to 2) |
+
+```lua
+spotifast.panel.set("Colours", function(ui, painter, info)
+  painter:rect(0, 0, info.width, info.height, "#101014")
+  painter:wash(0, 0, info.width, info.height, { brightness = 0.6 })
+  painter:shadow(20, 20, 120, 120, { radius = 8, blur = 20, y = 9, color = "#00000045" })
+  painter:rect(20, 20, 120, 120, "#ffffff", 8)
 end)
 ```
 
@@ -322,9 +383,12 @@ end)
 The app draws on demand. A plugin that draws something static costs no extra
 frames. When it animates, it says so (see
 [`spotifast.anim`](slots.md#animation) and `spotifast.request_repaint`);
-repaints are then requested at most about every 33 ms, and never while the
-window is minimized. Plain `info.time` animation therefore only moves while
-something else repaints the window; ask for frames explicitly:
+a repaint then follows about 33 ms later, and never while the window is
+minimized. `spotifast.request_repaint(seconds)` asks for the next frame
+after that many seconds instead: no sooner than 1/60, so 60 frames a second
+is the most a plugin can ask for, and a longer wait for something that
+changes rarely. Plain `info.time` animation only moves while something else
+repaints the window; ask for frames explicitly:
 
 ```lua
 spotifast.overlay(function(ui, painter, info)

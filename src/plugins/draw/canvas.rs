@@ -8,13 +8,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
+use egui::emath::GuiRounding as _;
 use egui::{
-    Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
+    Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, vec2,
 };
 use mlua::{AnyUserData, FromLua, Function, Lua, Table, UserDataMethods, UserDataRegistry, Value};
 
 use super::Registry;
+use super::glyphs::{self, Fade, Sweep};
 use super::value::{self, color_or, font_size, number, numbers};
+use super::wash::{self, Wash};
 use crate::images::ArtLoader;
 use crate::theme::{self, Icon, Palette};
 
@@ -22,6 +25,9 @@ use crate::theme::{self, Icon, Palette};
 const MAX_CALLS: u32 = 10_000;
 const MAX_INPUT_CHARS: usize = 2_000;
 const MAX_STROKE: f32 = 64.0;
+/// The widest blur or glow a piece of text gets, and the most it is scaled.
+const MAX_BLUR: f32 = 64.0;
+const MAX_TEXT_SCALE: f32 = 8.0;
 /// Layouts one callback may nest inside each other.
 const MAX_NESTING: u32 = 32;
 /// Limits on the images one plugin draws. Every image the app has not seen
@@ -96,6 +102,9 @@ struct Canvas<'a> {
     origin: Pos2,
     calls: Rc<Cell<u32>>,
     images: Rc<RefCell<Images>>,
+    wash: Rc<RefCell<Wash>>,
+    /// Text drawn now fades out towards the edges of this band.
+    fade: Option<Fade>,
     depth: u32,
     hits: u32,
 }
@@ -134,6 +143,8 @@ pub fn call(
         origin,
         calls: Rc::new(Cell::new(MAX_CALLS)),
         images: registry.images(),
+        wash: registry.wash(),
+        fade: None,
         depth: 0,
         hits: 0,
     };
@@ -176,6 +187,7 @@ fn info_table(lua: &Lua, ui: &Ui, origin: Pos2) -> mlua::Result<Table> {
         pointer.set("down", ui.input(|input| input.pointer.primary_down()))?;
         info.set("pointer", pointer)?;
     }
+    info.set("wheel", ui.input(|input| input.smooth_scroll_delta.y))?;
     Ok(info)
 }
 
@@ -233,11 +245,77 @@ fn stroke_width(width: Option<f32>) -> mlua::Result<f32> {
     Ok(number(width.unwrap_or(1.0))?.clamp(0.0, MAX_STROKE))
 }
 
-fn font(size: f32, bold: bool) -> egui::FontId {
-    if bold {
-        theme::bold(size)
-    } else {
-        theme::regular(size)
+/// The font for the weight a plugin named, or for its `bold` flag when it
+/// named none.
+fn font(size: f32, bold: Option<bool>, weight: Option<&str>) -> mlua::Result<egui::FontId> {
+    Ok(match (weight, bold) {
+        (Some("regular"), _) | (None, None | Some(false)) => theme::regular(size),
+        (Some("medium"), _) => theme::medium(size),
+        (Some("semibold"), _) => theme::semibold(size),
+        (Some("bold"), _) | (None, Some(true)) => theme::bold(size),
+        (Some(other), _) => {
+            return Err(mlua::Error::runtime(format!(
+                "text: weight must be \"regular\", \"medium\", \"semibold\" or \"bold\", got {other:?}"
+            )));
+        }
+    })
+}
+
+/// What `painter:text` does to the text beyond drawing it.
+struct Effects {
+    blur: f32,
+    glow: Option<(f32, Color32)>,
+    sweep: Option<Sweep>,
+    scale: f32,
+    origin: egui::Vec2,
+}
+
+impl Effects {
+    fn read(options: &Option<Table>) -> mlua::Result<Self> {
+        let blur: Option<f32> = option(options, "blur")?;
+        let scale: Option<f32> = option(options, "scale")?;
+        let origin_x: Option<f32> = option(options, "origin_x")?;
+        let origin_y: Option<f32> = option(options, "origin_y")?;
+        let glow: Option<Table> = option(options, "glow")?;
+        let sweep: Option<Table> = option(options, "sweep")?;
+        let glow = match glow {
+            Some(glow) => {
+                let radius: Option<f32> = glow.get("radius")?;
+                let tint: Option<Value> = glow.get("color")?;
+                let radius = number(radius.unwrap_or(6.0))?.clamp(0.0, MAX_BLUR);
+                Some((radius, color_or(tint, Color32::WHITE)?))
+            }
+            None => None,
+        };
+        let sweep = match sweep {
+            Some(sweep) => {
+                let from: f32 = sweep.get("from")?;
+                let to: f32 = sweep.get("to")?;
+                let vertical: Option<bool> = sweep.get("vertical")?;
+                let [from, to] = numbers([from, to])?;
+                Some(Sweep {
+                    from,
+                    to: to.max(from),
+                    color: value::color(&sweep.get("color")?)?,
+                    vertical: vertical.unwrap_or(false),
+                })
+            }
+            None => None,
+        };
+        Ok(Self {
+            blur: number(blur.unwrap_or(0.0))?.clamp(0.0, MAX_BLUR),
+            glow: glow.filter(|(_, tint)| tint.a() > 0),
+            sweep,
+            scale: number(scale.unwrap_or(1.0))?.clamp(0.0, MAX_TEXT_SCALE),
+            origin: vec2(
+                number(origin_x.unwrap_or(0.5))?,
+                number(origin_y.unwrap_or(0.5))?,
+            ),
+        })
+    }
+
+    fn none(&self) -> bool {
+        self.blur < 0.3 && self.glow.is_none() && self.sweep.is_none() && self.scale == 1.0
     }
 }
 
@@ -277,6 +355,8 @@ fn nest(
     let depth = parent.depth + 1;
     let (palette, art, calls) = (parent.palette, parent.art, Rc::clone(&parent.calls));
     let images = Rc::clone(&parent.images);
+    let wash = Rc::clone(&parent.wash);
+    let fade = parent.fade;
     let now_art = parent.now_art.clone();
     let mut outcome = Ok(());
     layout(&mut *parent.ui, &mut |child: &mut Ui| {
@@ -288,6 +368,8 @@ fn nest(
             now_art: now_art.clone(),
             calls: Rc::clone(&calls),
             images: Rc::clone(&images),
+            wash: Rc::clone(&wash),
+            fade,
             depth,
             hits: 0,
         };
@@ -305,7 +387,7 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             let tint: Option<Value> = option(&options, "color")?;
             with(&this.0, |canvas| {
                 let color = color_or(tint, canvas.palette.text)?;
-                let font = font(font_size(size, 13.0)?, bold.unwrap_or(false));
+                let font = font(font_size(size, 13.0)?, bold, None)?;
                 canvas
                     .ui
                     .label(RichText::new(value::text(text)).font(font).color(color));
@@ -523,8 +605,10 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
         |_, this, (x, y, text, options): (f32, f32, String, Option<Table>)| {
             let size: Option<f32> = option(&options, "size")?;
             let bold: Option<bool> = option(&options, "bold")?;
+            let weight: Option<String> = option(&options, "weight")?;
             let align: Option<String> = option(&options, "align")?;
             let tint: Option<Value> = option(&options, "color")?;
+            let effects = Effects::read(&options)?;
             with(&this.0, |canvas| {
                 let anchor = match align.as_deref() {
                     None | Some("left") => Align2::LEFT_TOP,
@@ -537,21 +621,50 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                     }
                 };
                 let color = color_or(tint, canvas.palette.text)?;
-                let font = font(font_size(size, 14.0)?, bold.unwrap_or(false));
+                let font = font(font_size(size, 14.0)?, bold, weight.as_deref())?;
                 let pos = canvas.point(x, y)?;
-                let shown = canvas
-                    .ui
-                    .painter()
-                    .text(pos, anchor, value::text(text), font, color);
-                Ok((shown.width(), shown.height()))
+                let painter = canvas.ui.painter();
+                if effects.none() && canvas.fade.is_none() {
+                    let shown = painter.text(pos, anchor, value::text(text), font, color);
+                    return Ok((shown.width(), shown.height()));
+                }
+                let galley = painter.layout_no_wrap(value::text(text), font, Color32::WHITE);
+                let size = galley.size();
+                let mut at = anchor.anchor_size(pos, size).min;
+                if effects.scale == 1.0 {
+                    at = at.round_to_pixels(painter.pixels_per_point());
+                }
+                let texture = canvas.ui.ctx().fonts(|fonts| fonts.font_image_size());
+                let look = glyphs::Look {
+                    color,
+                    sweep: effects.sweep,
+                    fade: canvas.fade,
+                    scale: effects.scale,
+                    pivot: glyphs::pivot(at, size, effects.origin),
+                };
+                let mesh = glyphs::mesh(&galley, at, texture, &look);
+                if let Some((radius, tint)) = effects.glow {
+                    painter.add(Shape::mesh(glyphs::soften(&mesh, radius, Some(tint))));
+                }
+                if effects.blur < 0.3 {
+                    painter.add(Shape::mesh(mesh));
+                } else {
+                    painter.add(Shape::mesh(glyphs::soften(&mesh, effects.blur, None)));
+                }
+                Ok((size.x, size.y))
             })
         },
     );
     reg.add_method(
         "text_size",
-        |_, this, (text, size, bold): (String, Option<f32>, Option<bool>)| {
+        |_, this, (text, size, weight): (String, Option<f32>, Option<Value>)| {
             with(&this.0, |canvas| {
-                let font = font(font_size(size, 14.0)?, bold.unwrap_or(false));
+                let (bold, weight) = match &weight {
+                    Some(Value::Boolean(bold)) => (Some(*bold), None),
+                    Some(Value::String(name)) => (None, Some(name.to_str()?.to_owned())),
+                    _ => (None, None),
+                };
+                let font = font(font_size(size, 14.0)?, bold, weight.as_deref())?;
                 let galley =
                     canvas
                         .ui
@@ -559,6 +672,67 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                         .layout_no_wrap(value::text(text), font, Color32::WHITE);
                 let size = galley.size();
                 Ok((size.x, size.y))
+            })
+        },
+    );
+    reg.add_method(
+        "shadow",
+        |_, this, (x, y, w, h, options): (f32, f32, f32, f32, Option<Table>)| {
+            let radius: Option<f32> = option(&options, "radius")?;
+            let blur: Option<f32> = option(&options, "blur")?;
+            let spread: Option<f32> = option(&options, "spread")?;
+            let dx: Option<f32> = option(&options, "x")?;
+            let dy: Option<f32> = option(&options, "y")?;
+            let tint: Option<Value> = option(&options, "color")?;
+            with(&this.0, |canvas| {
+                let rect = canvas.rect(x, y, w, h)?;
+                let byte = |value: Option<f32>, default: f32| -> mlua::Result<u8> {
+                    Ok(number(value.unwrap_or(default))?.clamp(0.0, 255.0).round() as u8)
+                };
+                let shift = |value: Option<f32>| -> mlua::Result<i8> {
+                    Ok(number(value.unwrap_or(0.0))?.clamp(-127.0, 127.0).round() as i8)
+                };
+                let shadow = egui::epaint::Shadow {
+                    offset: [shift(dx)?, shift(dy)?],
+                    blur: byte(blur, 16.0)?,
+                    spread: byte(spread, 0.0)?,
+                    color: color_or(tint, Color32::from_black_alpha(96))?,
+                };
+                canvas
+                    .ui
+                    .painter()
+                    .add(shadow.as_shape(rect, corner(radius)?));
+                Ok(())
+            })
+        },
+    );
+    reg.add_method(
+        "wash",
+        |_, this, (x, y, w, h, options): (f32, f32, f32, f32, Option<Table>)| {
+            let time: Option<f64> = option(&options, "time")?;
+            let warp: Option<f32> = option(&options, "warp")?;
+            let brightness: Option<f32> = option(&options, "brightness")?;
+            let vignette: Option<f32> = option(&options, "vignette")?;
+            with(&this.0, |canvas| {
+                let rect = canvas.rect(x, y, w, h)?;
+                let default = wash::Options::default();
+                let time = match time {
+                    Some(time) if time.is_finite() => time,
+                    Some(_) => return Err(mlua::Error::runtime("wash: time must be a number")),
+                    None => canvas.ui.input(|input| input.time),
+                };
+                let look = wash::Options {
+                    time,
+                    warp: number(warp.unwrap_or(default.warp))?.clamp(0.0, 4.0),
+                    brightness: number(brightness.unwrap_or(default.brightness))?.clamp(0.0, 1.0),
+                    vignette: number(vignette.unwrap_or(default.vignette))?.clamp(0.0, 2.0),
+                };
+                let cover = canvas.now_art.clone();
+                canvas
+                    .wash
+                    .borrow_mut()
+                    .paint(canvas.ui, canvas.art, cover.as_deref(), rect, look);
+                Ok(())
             })
         },
     );
@@ -607,6 +781,29 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                 |ui, before| ui.set_clip_rect(before),
                 &body,
             )
+        },
+    );
+    reg.add_method(
+        "fade",
+        |_,
+         this,
+         (clear_above, solid_from, solid_to, clear_below, body): (f32, f32, f32, f32, Function)| {
+            let before = with(&this.0, |canvas| {
+                let [clear_above, solid_from, solid_to, clear_below] =
+                    numbers([clear_above, solid_from, solid_to, clear_below])?;
+                let top = canvas.origin.y;
+                Ok(canvas.fade.replace(Fade {
+                    clear_above: top + clear_above,
+                    solid_from: top + solid_from,
+                    solid_to: top + solid_to,
+                    clear_below: top + clear_below,
+                }))
+            })?;
+            let outcome = body.call::<()>(());
+            if let Ok(mut canvas) = this.0.try_borrow_mut() {
+                canvas.fade = before;
+            }
+            outcome
         },
     );
     reg.add_method("opacity", |_, this, (alpha, body): (f32, Function)| {

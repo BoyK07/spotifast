@@ -221,13 +221,15 @@ impl PluginHost {
         self.replaced_slots.get() & slot.bit() != 0
     }
 
-    /// Whether a plugin is animating or asked for a frame since the last
-    /// call. The caller then schedules the repaint.
-    pub fn take_repaint(&self) -> bool {
+    /// In how many seconds the next frame is wanted, when a plugin is
+    /// animating or asked for one since the last call: the soonest any of
+    /// them asked for. The caller then schedules the repaint.
+    pub fn take_repaint(&self) -> Option<f64> {
         self.plugins
             .iter()
             .filter_map(|plugin| plugin.runtime.as_ref())
-            .fold(false, |wanted, runtime| runtime.take_repaint() | wanted)
+            .filter_map(|runtime| runtime.take_repaint())
+            .reduce(f64::min)
     }
 
     /// What the plugins wrapping `slot` ask for, combined. A plugin whose

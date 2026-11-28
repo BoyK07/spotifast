@@ -10,6 +10,7 @@ use crate::paths::AppDirs;
 use crate::plugins::{Status, tick};
 use crate::settings::Settings;
 
+mod shaped;
 mod windows;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -35,11 +36,18 @@ fn write_plugin(plugins: &Path, id: &str, lua: &str) {
 }
 
 fn app_with(plugins: &[(&str, &str)]) -> (App, egui::Context) {
+    app_from(|folder| {
+        for (id, lua) in plugins {
+            write_plugin(folder, id, lua);
+        }
+    })
+}
+
+/// An app whose plugins folder `fill` filled before it started.
+fn app_from(fill: impl FnOnce(&Path)) -> (App, egui::Context) {
     let root = temp_root();
     let config = root.join("config");
-    for (id, lua) in plugins {
-        write_plugin(&config.join("plugins"), id, lua);
-    }
+    fill(&config.join("plugins"));
     let mut app = App::new(
         &crate::backend::Waker::default(),
         AppDirs {

@@ -389,6 +389,21 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
         pos2(outer.left(), header.min_rect().bottom() + 24.0),
         outer.max,
     );
+    if !app.show_queue_panel {
+        let page = Rect::from_min_max(pos2(rect.left(), header.min_rect().bottom()), rect.max);
+        let slot = crate::plugins::slot_begin(
+            app,
+            ui,
+            crate::plugins::Slot::LyricsPage,
+            page,
+            "fullscreen",
+        );
+        let drawn = slot.replaced();
+        crate::plugins::slot_end(ui, slot);
+        if drawn {
+            return;
+        }
+    }
     // The cover moves aside only for words to read. While they load it
     // stays in the middle, so a song that turns out to have none never
     // moves at all.

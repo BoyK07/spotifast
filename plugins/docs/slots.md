@@ -14,6 +14,7 @@ There are two ways:
 | `"cover"` | Every place the current cover is drawn | `"player_bar"`, `"sidebar"` (the docked cover), `"fullscreen"` (the big cover in full-screen lyrics), `"heading"` (the small cover in the lyrics heading) |
 | `"now_playing"` | The title, artist and cover block on the left of the player bar | `""` |
 | `"lyrics"` | The lyrics view | `"panel"` (side panel), `"fullscreen"` (full-screen lyrics) and `"backdrop"` (the full-screen background) |
+| `"lyrics_page"` | Everything under the heading of full-screen lyrics in a wide window: the cover, the song and the lyrics. Replace only; while it is replaced the `"cover"` and `"lyrics"` slots are not asked for their `"fullscreen"` part. It is not offered while the queue is docked there or in a window too narrow for the cover beside the words | `"fullscreen"` |
 | `"playbar"` | The whole player bar | `""` |
 
 A slot that appears in several places (the cover) is asked once per place;

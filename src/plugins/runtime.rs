@@ -384,9 +384,9 @@ impl Runtime {
         Placement::from_lua(function.call::<Option<Table>>(info)?)
     }
 
-    /// Whether the plugin is animating or asked for a frame since the last
-    /// call.
-    pub fn take_repaint(&self) -> bool {
+    /// In how many seconds the plugin wants its next frame, when it is
+    /// animating or asked for one since the last call.
+    pub fn take_repaint(&self) -> Option<f64> {
         self.draw.take_repaint()
     }
 

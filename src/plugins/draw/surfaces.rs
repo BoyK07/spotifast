@@ -16,8 +16,6 @@ use super::Surface;
 const PANEL_ID: &str = "plugin-panel";
 const PANEL_MAX_WIDTH: f32 = 560.0;
 const PANEL_DEFAULT_WIDTH: f32 = 360.0;
-/// A plugin that animates repaints at about this pace, never faster.
-const REPAINT_EVERY: Duration = Duration::from_millis(33);
 /// A page follows the song at this pace while it plays; animations ask for
 /// their own repaints.
 const PLAYING_REPAINT: Duration = Duration::from_millis(250);
@@ -26,9 +24,10 @@ const PLAYING_REPAINT: Duration = Duration::from_millis(250);
 /// plugin that draws something static costs no repaints, and a minimized
 /// window gets none.
 pub(super) fn schedule_repaint(ctx: &egui::Context, plugins: &PluginHost) {
-    let wanted = plugins.take_repaint();
-    if wanted && !minimized(ctx) {
-        ctx.request_repaint_after(REPAINT_EVERY);
+    if let Some(seconds) = plugins.take_repaint()
+        && !minimized(ctx)
+    {
+        ctx.request_repaint_after(Duration::from_secs_f64(seconds));
     }
 }
 

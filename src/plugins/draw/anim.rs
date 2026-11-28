@@ -16,6 +16,11 @@ const MAX_TWEENS: usize = 64;
 const MAX_KEY_CHARS: usize = 64;
 const MAX_DURATION: f64 = 10.0;
 const DEFAULT_DURATION: f64 = 0.25;
+/// Seconds between the frames of a plugin that animates, unless it asks for
+/// another pace, and the quickest and slowest pace it can ask for.
+const DEFAULT_PACE: f64 = 0.033;
+const QUICKEST_PACE: f64 = 1.0 / 60.0;
+const SLOWEST_PACE: f64 = 60.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Ease {
@@ -67,7 +72,15 @@ struct State {
     /// run between frames, when it may be long out of date.
     in_frame: bool,
     tweens: HashMap<String, Tween>,
-    wanted: bool,
+    /// Seconds until the next frame that was asked for, if any was.
+    wanted: Option<f64>,
+}
+
+impl State {
+    fn want(&mut self, seconds: f64) {
+        let seconds = seconds.clamp(QUICKEST_PACE, SLOWEST_PACE);
+        self.wanted = Some(self.wanted.map_or(seconds, |soonest| soonest.min(seconds)));
+    }
 }
 
 /// One plugin's tweens and its request for the next frame.
@@ -144,7 +157,9 @@ impl Anim {
             tween.from + (tween.to - tween.from) * tween.ease.apply(progress)
         };
         let value = tween.value;
-        state.wanted |= value != target;
+        if value != target {
+            state.want(DEFAULT_PACE);
+        }
         Ok(value)
     }
 
@@ -169,14 +184,16 @@ impl Anim {
         Ok(())
     }
 
-    /// Asks for one more frame after this one.
-    pub fn request_repaint(&self) {
-        self.0.borrow_mut().wanted = true;
+    /// Asks for one more frame, `after` seconds from this one or at the
+    /// usual pace of an animation.
+    pub fn request_repaint(&self, after: Option<f64>) {
+        self.0.borrow_mut().want(after.unwrap_or(DEFAULT_PACE));
     }
 
-    /// Whether a frame was asked for since the last call.
-    pub fn take_wanted(&self) -> bool {
-        std::mem::take(&mut self.0.borrow_mut().wanted)
+    /// In how many seconds the next frame is wanted, if one was asked for
+    /// since the last call.
+    pub fn take_wanted(&self) -> Option<f64> {
+        self.0.borrow_mut().wanted.take()
     }
 }
 
@@ -233,8 +250,13 @@ pub fn install(lua: &Lua, anim: &Anim) -> mlua::Result<()> {
     let frames = anim.clone();
     api.set(
         "request_repaint",
-        lua.create_function(move |_, ()| {
-            frames.request_repaint();
+        lua.create_function(move |_, after: Option<f64>| {
+            if after.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
+                return Err(mlua::Error::runtime(
+                    "request_repaint: seconds must be a number, 0 or more",
+                ));
+            }
+            frames.request_repaint(after);
             Ok(())
         })?,
     )
@@ -254,15 +276,18 @@ mod tests {
     fn tween_moves_to_a_new_target_over_its_duration_and_asks_for_frames_only_meanwhile() {
         let anim = Anim::default();
         assert_eq!(at(&anim, 0.0, "x", 10.0), 10.0);
-        assert!(!anim.take_wanted(), "an idle value needs no frame");
+        assert!(anim.take_wanted().is_none(), "an idle value needs no frame");
         assert_eq!(at(&anim, 1.0, "x", 0.0), 10.0);
-        assert!(anim.take_wanted());
+        assert!(anim.take_wanted().is_some());
         assert_eq!(at(&anim, 1.5, "x", 0.0), 5.0);
-        assert!(anim.take_wanted());
+        assert!(anim.take_wanted().is_some());
         assert_eq!(at(&anim, 2.0, "x", 0.0), 0.0);
-        assert!(!anim.take_wanted(), "a finished tween needs no more frames");
+        assert!(
+            anim.take_wanted().is_none(),
+            "a finished tween needs no more frames"
+        );
         assert_eq!(at(&anim, 3.0, "x", 0.0), 0.0);
-        assert!(!anim.take_wanted());
+        assert!(anim.take_wanted().is_none());
     }
 
     #[test]
@@ -272,7 +297,10 @@ mod tests {
         anim.begin_frame(1.0, true);
         let value = anim.to("x", 0.0, Some(1.0), Some(Ease::Linear));
         assert_eq!(value, Ok(0.0));
-        assert!(!anim.take_wanted(), "reduced motion never animates");
+        assert!(
+            anim.take_wanted().is_none(),
+            "reduced motion never animates"
+        );
     }
 
     #[test]

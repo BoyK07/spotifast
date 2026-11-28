@@ -16,17 +16,28 @@ pub enum Slot {
     /// The lyrics view and the full screen lyrics backdrop (`info.part`
     /// tells `"panel"`, `"fullscreen"` and `"backdrop"` apart).
     Lyrics,
+    /// Everything under the heading of full screen lyrics, when the window
+    /// is wide enough for the cover beside the words: the cover, the song
+    /// and the lyrics. Only replacing it does anything.
+    LyricsPage,
     Playbar,
 }
 
 impl Slot {
-    pub const ALL: [Self; 4] = [Self::Cover, Self::NowPlaying, Self::Lyrics, Self::Playbar];
+    pub const ALL: [Self; 5] = [
+        Self::Cover,
+        Self::NowPlaying,
+        Self::Lyrics,
+        Self::LyricsPage,
+        Self::Playbar,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Cover => "cover",
             Self::NowPlaying => "now_playing",
             Self::Lyrics => "lyrics",
+            Self::LyricsPage => "lyrics_page",
             Self::Playbar => "playbar",
         }
     }
@@ -36,6 +47,7 @@ impl Slot {
             Self::Cover => 1,
             Self::NowPlaying => 2,
             Self::Lyrics => 4,
+            Self::LyricsPage => 16,
             Self::Playbar => 8,
         }
     }
@@ -115,7 +127,7 @@ fn register(lua: &Lua, registry: &Rc<Registry>, mode: Mode) -> mlua::Result<Func
     lua.create_function(move |_, (name, function): (String, Function)| {
         let Some(slot) = Slot::parse(&name) else {
             return Err(mlua::Error::runtime(format!(
-                "slot: unknown slot {name:?}; use \"cover\", \"now_playing\", \"lyrics\" or \"playbar\""
+                "slot: unknown slot {name:?}; use \"cover\", \"now_playing\", \"lyrics\", \"lyrics_page\" or \"playbar\""
             )));
         };
         store.set_slot(slot, mode, function);

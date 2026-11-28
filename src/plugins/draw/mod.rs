@@ -9,10 +9,12 @@
 
 mod anim;
 mod canvas;
+mod glyphs;
 mod hook;
 mod slots;
 mod surfaces;
 mod value;
+mod wash;
 mod windows;
 
 #[cfg(test)]
@@ -62,6 +64,7 @@ pub struct Registry {
     slots: RefCell<HashMap<(Slot, Mode), Function>>,
     anim: anim::Anim,
     images: Rc<RefCell<Images>>,
+    wash: Rc<RefCell<wash::Wash>>,
     page: RefCell<Option<PanelSlot>>,
     mini: RefCell<Option<MiniSlot>>,
 }
@@ -113,14 +116,18 @@ impl Registry {
         self.anim.leave_frame();
     }
 
-    /// Whether the plugin is animating or asked for a frame since the last
-    /// call.
-    pub fn take_repaint(&self) -> bool {
+    /// In how many seconds the plugin wants its next frame, when it is
+    /// animating or asked for one since the last call.
+    pub fn take_repaint(&self) -> Option<f64> {
         self.anim.take_wanted()
     }
 
     pub(super) fn images(&self) -> Rc<RefCell<Images>> {
         Rc::clone(&self.images)
+    }
+
+    pub(super) fn wash(&self) -> Rc<RefCell<wash::Wash>> {
+        Rc::clone(&self.wash)
     }
 
     pub fn page_title(&self) -> Option<String> {
