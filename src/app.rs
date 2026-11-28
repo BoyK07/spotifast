@@ -14994,6 +14994,7 @@ impl App {
         } else {
             crate::ui::show(self, ui);
         }
+        crate::plugins::queue_controls(self);
         self.apply_actions(ctx);
         let autoscroll = self.autoscroll.finish(
             ctx,

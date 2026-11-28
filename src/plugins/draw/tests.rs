@@ -10,6 +10,7 @@ use crate::paths::AppDirs;
 use crate::plugins::{Status, tick};
 use crate::settings::Settings;
 
+mod controls;
 mod held;
 mod shaped;
 mod shipped;

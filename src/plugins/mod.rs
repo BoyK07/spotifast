@@ -321,6 +321,14 @@ fn settle(app: &mut App, notices: Vec<Notice>) {
             }
         }
     }
+    queue_controls(app);
+}
+
+/// Queues the player actions plugins asked for since the last call. The app
+/// runs this after drawing too, so a control asked for in a draw callback is
+/// carried out in the same frame, before the next tick observes the player
+/// and would show the state from before it.
+pub fn queue_controls(app: &mut App) {
     for control in app.plugins.take_controls() {
         app.actions.push(control_action(control));
     }
