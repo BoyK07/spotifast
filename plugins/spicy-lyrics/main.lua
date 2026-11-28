@@ -131,6 +131,8 @@ end
 spotifast.slot.replace("lyrics", function(ui, painter, info)
   local part = info.part
   local track = spotifast.now_playing()
+  -- With nothing playing the app's own view is the better one to show.
+  if not track then return false end
   if part == "backdrop" then
     backdrop(painter, info, track, 0.65)
     return
@@ -138,10 +140,6 @@ spotifast.slot.replace("lyrics", function(ui, painter, info)
   local panel = part == "panel"
   if panel then backdrop(painter, info, track, 0.6) end
   ui:allocate(info.width, info.height)
-  if not track then
-    notice(painter, 0, info.height * 0.42, info.width, "Nothing playing")
-    return
-  end
   local edge = panel and clamp(info.width * 0.06, 12, 28) or 0
   lyrics(ui, painter, info, track, {
     x = 0,
