@@ -691,3 +691,17 @@ fn a_hidden_window_does_not_keep_a_pip_waiting() {
     assert!(!sync_commands(&mut app, &ctx).contains(&egui::ViewportCommand::Close));
     assert_eq!(pip_owner(&app), None);
 }
+
+#[test]
+fn hiding_to_the_tray_from_the_pip_is_not_taken_for_closing_the_pip_window() {
+    let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    pip_window_open(&mut app, &ctx);
+    app.hide_intent = true;
+    let closing = egui::ViewportInfo {
+        events: vec![egui::ViewportEvent::Close],
+        ..Default::default()
+    };
+    sync_with(&mut app, &ctx, closing);
+    assert!(!app.switch_intent, "the window hides instead of reopening");
+}

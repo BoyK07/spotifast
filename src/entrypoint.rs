@@ -995,7 +995,11 @@ fn pip_options(pip: spotifast::plugins::PipWindow) -> eframe::NativeOptions {
         .with_title("Spotifast")
         .with_app_id(app_id)
         .with_taskbar(true)
-        .with_icon(app_icon())
+        .with_icon(if cfg!(target_os = "macos") {
+            egui::IconData::default()
+        } else {
+            app_icon()
+        })
         .with_decorations(false)
         .with_transparent(false)
         .with_resizable(true)

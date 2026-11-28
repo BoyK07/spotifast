@@ -215,6 +215,8 @@ pub fn pip_sync(app: &mut App, ctx: &Context) {
     let shown = app.plugins.pip.native.clone();
     if shown.is_some()
         && !app.switch_intent
+        && !app.hide_intent
+        && !app.quit_requested
         && ctx.input(|input| input.viewport().close_requested())
     {
         // The window is closing by itself: come back as the previous one
