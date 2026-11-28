@@ -9,13 +9,16 @@ local white = stages.white
 local min, max = math.min, math.max
 
 -- Frames a second. Every frame redraws the whole window, so the pace is what
--- the lyrics cost: smooth while words fill or rows scroll, far less while only
--- dots or the background move.
-local FULL_PACE, PANEL_PACE, CALM_PACE, DRIFT_PACE = 1 / 60, 1 / 60, 1 / 15, 1 / 10
+-- the lyrics cost: the owner's choice while words fill or rows scroll, far less
+-- while only the dots of a gap move.
+local CALM_PACE = 1 / 15
+local fps = tonumber(spotifast.settings.get("frame_rate")) or 60
+spotifast.on("settings_changed", function(change)
+  if change.key == "frame_rate" then fps = tonumber(change.value) or 60 end
+end)
 
 local stage = stages.new()
 local shown = nil
-local drift = 0
 
 source.follow()
 
@@ -46,12 +49,8 @@ local function loader(painter, x, y, time)
 end
 
 local function backdrop(painter, info, track, brightness)
-  if track and track.playing then
-    drift = drift + clamp(info.dt or 0, 0, 0.25)
-    spotifast.request_repaint(DRIFT_PACE)
-  end
   if track and track.art_url then
-    painter:wash(0, 0, info.width, info.height, { time = drift, brightness = brightness, base = "#0d0d10" })
+    painter:wash(0, 0, info.width, info.height, { time = 0, brightness = brightness, base = "#0d0d10" })
   else
     painter:rect(0, 0, info.width, info.height, "#0d0d10")
   end
@@ -85,7 +84,7 @@ local function lyrics(ui, painter, info, track, o)
   local moving, calm, soon = stage:draw(ui, painter, info, o)
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
-    spotifast.request_repaint(o.pace or FULL_PACE)
+    spotifast.request_repaint(1 / fps)
   elseif calm then
     spotifast.request_repaint(CALM_PACE)
   end
@@ -150,7 +149,6 @@ spotifast.slot.replace("lyrics", function(ui, painter, info)
     right = edge,
     size = panel and clamp(info.width * 0.075, 22, 44.8) or clamp(info.width * 0.07, 29.6, 56),
     soft = panel and { 8, 28 } or nil,
-    pace = panel and PANEL_PACE or FULL_PACE,
   })
 end)
 

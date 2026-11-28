@@ -7,14 +7,16 @@ local clamp, approach = motion.clamp, motion.approach
 local white = stages.white
 local min, max = math.min, math.max
 
--- Frames a second: while words fill, while only dots move, while only the
--- background moves. The window is small, so even 60 a second costs about
--- 1% of the GPU while the words move.
-local PACE, CALM_PACE, DRIFT_PACE = 1 / 60, 1 / 12, 1 / 8
+-- Frames a second while only the dots of a gap move; while words fill or
+-- rows scroll it is the owner's choice in the plugin's settings.
+local CALM_PACE = 1 / 12
+local fps = tonumber(spotifast.settings.get("frame_rate")) or 60
+spotifast.on("settings_changed", function(change)
+  if change.key == "frame_rate" then fps = tonumber(change.value) or 60 end
+end)
 
 local stage = stages.new()
 local shown = nil
-local drift = 0
 local reveal = 0
 
 source.follow()
@@ -277,7 +279,7 @@ local function lyrics(ui, painter, info, track, o)
   local moving, calm, soon = stage:draw(ui, painter, info, o)
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
-    spotifast.request_repaint(PACE)
+    spotifast.request_repaint(1 / fps)
   elseif calm then
     spotifast.request_repaint(CALM_PACE)
   end
@@ -287,18 +289,14 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 
   local width, height = info.width, info.height
   local track = spotifast.now_playing()
   ui:allocate(width, height)
-  if track and track.playing then
-    drift = drift + clamp(info.dt or 0, 0, 0.25)
-    spotifast.request_repaint(DRIFT_PACE)
-  end
   if track and track.art_url then
-    painter:wash(0, 0, width, height, { time = drift, brightness = 0.6, base = "#0d0d10" })
+    painter:wash(0, 0, width, height, { time = 0, brightness = 0.6, base = "#0d0d10" })
   else
     painter:rect(0, 0, width, height, "#0d0d10")
   end
   local goal = info.hovered and 1 or 0
   reveal = approach(reveal, goal, clamp(info.dt or 0, 0, 0.1), 0.2)
-  if reveal ~= goal then spotifast.request_repaint(PACE) end
+  if reveal ~= goal then spotifast.request_repaint(1 / fps) end
   if not track then
     painter:text(width / 2, height / 2 - 8, "Nothing playing",
       { size = 14, weight = "bold", align = "center", color = white(0.8) })

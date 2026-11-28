@@ -8,13 +8,16 @@ local white = stages.white
 local max = math.max
 
 local HEIGHT = 80
--- Frames a second: while words fill or rows scroll, while only dots move,
--- while only the background moves.
-local PACE, CALM_PACE, DRIFT_PACE = 1 / 60, 1 / 12, 1 / 8
+-- Frames a second while only the dots of a gap move; while words fill or
+-- rows scroll it is the owner's choice in the plugin's settings.
+local CALM_PACE = 1 / 12
+local fps = tonumber(spotifast.settings.get("frame_rate")) or 60
+spotifast.on("settings_changed", function(change)
+  if change.key == "frame_rate" then fps = tonumber(change.value) or 60 end
+end)
 
 local stage = stages.new()
 local shown = nil
-local drift = 0
 
 source.follow()
 
@@ -46,12 +49,8 @@ spotifast.mini.set(HEIGHT, function(ui, painter, info)
   local u = info.width / 275
   local track = spotifast.now_playing()
   ui:allocate(info.width, info.height)
-  if track and track.playing then
-    drift = drift + clamp(info.dt or 0, 0, 0.25)
-    spotifast.request_repaint(DRIFT_PACE)
-  end
   if track and track.art_url then
-    painter:wash(0, 0, info.width, info.height, { time = drift, brightness = 0.5, base = "#0d0d10" })
+    painter:wash(0, 0, info.width, info.height, { time = 0, brightness = 0.5, base = "#0d0d10" })
   else
     painter:rect(0, 0, info.width, info.height, "#0d0d10")
   end
@@ -78,7 +77,7 @@ spotifast.mini.set(HEIGHT, function(ui, painter, info)
   })
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
-    spotifast.request_repaint(PACE)
+    spotifast.request_repaint(1 / fps)
   elseif calm then
     spotifast.request_repaint(CALM_PACE)
   end
