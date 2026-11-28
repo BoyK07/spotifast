@@ -50,6 +50,7 @@ current host (plugin API version 1) provides.
 | [Buttons, menus, shortcuts, dialogs](docs/interface.md) | Everything that adds controls to the app, plus toasts |
 | [Storage and settings](docs/storage-settings.md) | `spotifast.storage` and `spotifast.settings` |
 | [Network](docs/network.md) | `spotifast.http` and the network permission |
+| [Graphics driver](docs/gpu-driver.md) | `spotifast.gpu` and the `gpu_driver` permission |
 | [Utilities](docs/utilities.md) | `log`, `json`, `text`, `require` |
 | [Sandbox](docs/sandbox.md) | What Lua can and cannot do, every limit |
 | [Publishing](docs/publishing.md) | Packaging and the plugin catalog |
@@ -58,7 +59,9 @@ current host (plugin API version 1) provides.
 The plugin catalog format is described in [CATALOG.md](CATALOG.md). Working
 plugins to read: [`spicy-lyrics`](spicy-lyrics), [`pip-lyrics`](pip-lyrics)
 and [`mini-lyrics`](mini-lyrics), the plugins that ship with Spotifast. They
-share the files in their `lib` folders, which a test keeps identical. The
+share the files in their `lib` folders, which a test keeps identical.
+[`nvidia-resize-fix`](nvidia-resize-fix), also shipped, is the one that uses
+the [graphics driver](docs/gpu-driver.md) permission. The
 smallest possible plugin is in [Getting started](docs/getting-started.md) and
 a complete one in the [worked example](docs/example.md).
 

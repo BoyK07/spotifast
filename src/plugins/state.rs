@@ -1,5 +1,7 @@
 use serde_json::{Map, Value};
 
+use super::gpu_driver::Undo;
+
 /// The contents of `plugins.json`. Only the keys this build knows are read;
 /// everything else is kept as found so a newer or hand-edited file survives a
 /// rewrite.
@@ -181,6 +183,59 @@ impl State {
                     entry.insert("mini_open".to_owned(), Value::Bool(open));
                 });
             });
+        }
+        changed
+    }
+
+    /// The owner's decision about `id` changing the graphics driver setting.
+    pub fn gpu_driver_grant(&self, id: &str) -> Option<bool> {
+        self.root
+            .get("plugins")?
+            .get(id)?
+            .get("permissions")?
+            .get("gpu_driver")?
+            .as_bool()
+    }
+
+    /// Returns whether the stored decision changed.
+    pub fn set_gpu_driver_grant(&mut self, id: &str, granted: bool) -> bool {
+        let changed = self.gpu_driver_grant(id) != Some(granted);
+        with_object(&mut self.root, "plugins", |plugins| {
+            with_object(plugins, id, |entry| {
+                with_object(entry, "permissions", |permissions| {
+                    permissions.insert("gpu_driver".to_owned(), Value::Bool(granted));
+                });
+            });
+        });
+        changed
+    }
+
+    /// Forgets the graphics driver decision, so the plugin asks again.
+    pub fn clear_gpu_driver_grant(&mut self, id: &str) -> bool {
+        self.root
+            .get_mut("plugins")
+            .and_then(|plugins| plugins.get_mut(id))
+            .and_then(|entry| entry.get_mut("permissions"))
+            .and_then(Value::as_object_mut)
+            .is_some_and(|permissions| permissions.remove("gpu_driver").is_some())
+    }
+
+    /// How to put back the graphics driver setting a plugin changed.
+    pub fn gpu_driver_undo(&self) -> Option<Undo> {
+        Undo::from_json(self.root.get("gpu_driver_undo")?)
+    }
+
+    /// Returns whether the stored record changed.
+    pub fn set_gpu_driver_undo(&mut self, undo: Option<&Undo>) -> bool {
+        let changed = self.gpu_driver_undo().as_ref() != undo;
+        match undo {
+            Some(undo) => {
+                self.root
+                    .insert("gpu_driver_undo".to_owned(), undo.to_json());
+            }
+            None => {
+                self.root.remove("gpu_driver_undo");
+            }
         }
         changed
     }

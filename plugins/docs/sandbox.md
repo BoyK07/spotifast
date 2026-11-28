@@ -88,6 +88,8 @@ local lines = spotifast.text.split(big_text, "\n")
   and keeping data with `spotifast.storage`.
 - Open network connections other than `spotifast.http` to hosts the owner
   approved ([Network](network.md)).
+- Change graphics driver settings, other than the one present method the
+  owner allowed ([Graphics driver](gpu-driver.md)).
 - Draw images from arbitrary URLs ([Drawing](drawing.md#images)).
 - Press the app's own keyboard shortcuts, or listen to keys other than the
   ones it registers ([Interface](interface.md#shortcuts)).

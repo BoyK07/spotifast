@@ -13,6 +13,7 @@ mod catalog;
 mod draw;
 mod events;
 mod extend;
+mod gpu_driver;
 mod host;
 mod icons;
 mod install;
@@ -31,6 +32,8 @@ mod transport;
 
 #[cfg(test)]
 mod catalog_tests;
+#[cfg(test)]
+mod gpu_driver_tests;
 #[cfg(test)]
 mod market_tests;
 #[cfg(test)]

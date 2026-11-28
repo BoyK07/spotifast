@@ -254,6 +254,9 @@ pub struct Permissions {
     /// Hosts it may send HTTP requests to.
     #[serde(default)]
     pub network: Vec<String>,
+    /// Setting the graphics driver's present method for Spotifast.
+    #[serde(default)]
+    pub gpu_driver: bool,
 }
 
 /// Plugin ids are folder names: lowercase letters, digits, `-` and `_`.

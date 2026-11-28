@@ -25,6 +25,17 @@ pub fn approval(declared: &[String], stored: Option<&[String]>) -> Approval {
     }
 }
 
+/// The same for a yes-or-no permission: `stored` is `None` before any
+/// decision.
+pub fn flag_approval(declared: bool, stored: Option<bool>) -> Approval {
+    match (declared, stored) {
+        (false, _) => Approval::NotNeeded,
+        (true, None) => Approval::Pending,
+        (true, Some(true)) => Approval::Granted,
+        (true, Some(false)) => Approval::Denied,
+    }
+}
+
 /// The hosts a plugin may reach right now.
 pub fn allowed_hosts(declared: &[String], stored: Option<&[String]>) -> Vec<String> {
     match approval(declared, stored) {

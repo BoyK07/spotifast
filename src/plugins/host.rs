@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::catalog::{CatalogEntry, Installed, Market, is_newer};
 use super::events::{Event, EventTracker, replay};
+use super::gpu_driver::{Answer, Applied, Finished, Worker};
 use super::icons;
 use super::install;
 use super::local::Local;
@@ -80,6 +81,9 @@ pub enum Request {
     ReloadAll,
     /// Allow (true) or deny (false) the network access a plugin asks for.
     Network(String, bool),
+    /// Allow (true) or deny (false) the graphics driver setting a plugin
+    /// asks to change.
+    GpuDriver(String, bool),
     Setting {
         id: String,
         key: String,
@@ -129,6 +133,8 @@ pub struct PluginHost {
     storage_dir: Option<PathBuf>,
     storages: HashMap<String, Storage>,
     pub(super) net: Dispatcher,
+    /// Changes the graphics driver setting, off the UI thread.
+    pub(super) gpu: Worker,
     pub(super) market: Market,
     pub(super) icons: icons::Store,
     /// The Plugins page wants the catalog; the next tick fetches it when
@@ -218,6 +224,75 @@ impl PluginHost {
         if changed && !granted {
             self.reload(id);
         }
+    }
+
+    /// What the owner decided about `id` changing the graphics driver
+    /// setting.
+    pub fn gpu_driver_approval(&self, id: &str) -> Approval {
+        permissions::flag_approval(
+            self.declares_gpu_driver(id),
+            self.state.gpu_driver_grant(id),
+        )
+    }
+
+    fn declares_gpu_driver(&self, id: &str) -> bool {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.info.id == id)
+            .and_then(|plugin| plugin.info.manifest.as_ref())
+            .is_some_and(|manifest| manifest.permissions.gpu_driver)
+    }
+
+    /// Records the owner's decision and restarts the plugin, so it can ask
+    /// again with it; a revoked change is put back.
+    pub fn set_gpu_driver_approval(&mut self, id: &str, granted: bool) {
+        if !self.declares_gpu_driver(id) {
+            return;
+        }
+        let changed = self.state.set_gpu_driver_grant(id, granted);
+        self.state_changed(changed);
+        if changed {
+            self.reload(id);
+        }
+    }
+
+    /// Puts the graphics driver setting back once no plugin that is switched
+    /// on and allowed to may keep it changed.
+    fn reconcile_gpu_driver(&mut self) {
+        if self.gpu.restoring() {
+            return;
+        }
+        let Some(undo) = self.state.gpu_driver_undo() else {
+            return;
+        };
+        let wanted = self.plugins.iter().any(|plugin| {
+            let id = plugin.info.id.as_str();
+            plugin
+                .info
+                .manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.permissions.gpu_driver)
+                && self.state.enabled(id)
+                && self.state.gpu_driver_grant(id) == Some(true)
+        });
+        if !wanted {
+            self.gpu.restore(undo);
+        }
+    }
+
+    /// Whether a graphics driver change runs in the background.
+    pub fn gpu_busy(&self) -> bool {
+        self.gpu.busy()
+    }
+
+    #[cfg(test)]
+    pub(super) fn gpu_driver_undo(&self) -> Option<super::gpu_driver::Undo> {
+        self.state.gpu_driver_undo()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_gpu_driver(&mut self, driver: std::sync::Arc<dyn super::gpu_driver::Driver>) {
+        self.gpu = Worker::new(driver);
     }
 
     /// Plugin requests follow the app's proxy settings.
@@ -367,8 +442,9 @@ impl PluginHost {
                     changed |= self.state.forget(&done.id);
                     self.forget_storage(&done.id);
                 }
-                // New code asks for its network access afresh.
+                // New code asks for its permissions afresh.
                 changed |= self.state.clear_network_grant(&done.id);
+                changed |= self.state.clear_gpu_driver_grant(&done.id);
                 changed |= self.state.set_origin(&done.id, self.market.index_url());
                 self.state_changed(changed);
                 self.reload(&done.id);
@@ -451,6 +527,7 @@ impl PluginHost {
             Request::Reload(id) => self.reload(&id),
             Request::ReloadAll => self.reload_all(),
             Request::Network(id, granted) => self.set_network_approval(&id, granted),
+            Request::GpuDriver(id, granted) => self.set_gpu_driver_approval(&id, granted),
             Request::Setting { id, key, value } => self.set_setting(&id, &key, &value),
             Request::RefreshCatalog => self.refresh_catalog(),
             Request::Install(id) => self.install_from_catalog(&id),
@@ -587,11 +664,17 @@ impl PluginHost {
             let plugin = self.load_plugin(&dir, &folder, enabled, &mut seen);
             self.adopt(plugin);
         }
+        self.reconcile_gpu_driver();
     }
 
     /// Reads one plugin's files from disk again. A plugin whose folder is
     /// gone drops off the list; a folder that appeared (an install) joins it.
     pub fn reload(&mut self, id: &str) {
+        self.reload_one(id);
+        self.reconcile_gpu_driver();
+    }
+
+    fn reload_one(&mut self, id: &str) {
         self.sync_mini_state();
         self.icons.forget(&format!("local:{id}:"));
         let at = self.plugins.iter().position(|plugin| plugin.info.id == id);
@@ -645,6 +728,7 @@ impl PluginHost {
     pub fn needs_tick(&self) -> bool {
         !self.notices.is_empty()
             || self.net_busy()
+            || self.gpu_busy()
             || self.plugins.iter().any(|plugin| plugin.runtime.is_some())
     }
 
@@ -699,6 +783,7 @@ impl PluginHost {
         self.last_tick = Some(at);
         self.sync_mini_state();
         self.deliver_net_results();
+        self.deliver_gpu_results();
         let events = self.tracker.update(&observation, at);
         self.link.observe(observation);
         for plugin in &mut self.plugins {
@@ -706,7 +791,80 @@ impl PluginHost {
             Self::deliver(plugin, events.iter().chain(&inbox), &mut self.notices);
         }
         self.start_net_requests();
+        self.start_gpu_requests();
         std::mem::take(&mut self.notices)
+    }
+
+    /// Hands finished graphics driver changes to their plugins and keeps the
+    /// record of how to undo them.
+    fn deliver_gpu_results(&mut self) {
+        let mut changed = false;
+        for finished in self.gpu.finished() {
+            match finished {
+                Finished::Applied {
+                    plugin,
+                    call,
+                    result,
+                } => {
+                    let answer = match result {
+                        Ok(Applied::Active) => Answer::Active,
+                        Ok(Applied::Changed(undo)) => {
+                            // The first record holds how it was before any
+                            // change; a later one would only undo to native.
+                            if self.state.gpu_driver_undo().is_none() {
+                                changed |= self.state.set_gpu_driver_undo(Some(&undo));
+                            }
+                            Answer::Applied
+                        }
+                        Err(reason) => Answer::Unsupported(reason),
+                    };
+                    let Some(target) = self.plugins.iter_mut().find(|p| p.info.id == plugin) else {
+                        continue;
+                    };
+                    Self::run_on(target, &mut self.notices, |runtime| {
+                        runtime.deliver_gpu(call, &answer)
+                    });
+                }
+                Finished::Restored { undo, result } => match result {
+                    Ok(()) => {
+                        if self.state.gpu_driver_undo().as_ref() == Some(&undo) {
+                            changed |= self.state.set_gpu_driver_undo(None);
+                        }
+                    }
+                    Err(error) => self.notices.push(Notice::Toast {
+                        plugin: String::new(),
+                        message: format!("Couldn't put the NVIDIA setting back: {error}"),
+                    }),
+                },
+            }
+        }
+        self.state_changed(changed);
+        if changed {
+            self.reconcile_gpu_driver();
+        }
+    }
+
+    /// Starts the graphics driver calls plugins queued, or answers them with
+    /// a refusal when the owner has not allowed them.
+    fn start_gpu_requests(&mut self) {
+        for index in 0..self.plugins.len() {
+            let id = self.plugins[index].info.id.clone();
+            let Some(runtime) = &self.plugins[index].runtime else {
+                continue;
+            };
+            let calls = runtime.take_gpu_requests();
+            if self.gpu_driver_approval(&id) == Approval::Granted {
+                for call in calls {
+                    self.gpu.apply(&id, call);
+                }
+                continue;
+            }
+            for call in calls {
+                Self::run_on(&mut self.plugins[index], &mut self.notices, |runtime| {
+                    runtime.deliver_gpu(call, &Answer::Denied)
+                });
+            }
+        }
     }
 
     /// Hands the results of finished requests to their plugins and takes in

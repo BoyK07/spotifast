@@ -34,6 +34,9 @@ const CANCEL: &str = "Cancel";
 const ALLOW: &str = "Allow";
 const DENY: &str = "Deny";
 const REVOKE: &str = "Revoke";
+const GPU_DRIVER_NOTE: &str = "Change one NVIDIA driver setting for Spotifast only (OpenGL present \
+     method: native). Stops GPU memory from growing each time the window is resized. Takes effect \
+     at the next start; turning the plugin off puts the setting back.";
 const BACK: &str = "Back";
 const SEARCH_HINT: &str = "Search plugins";
 const OPEN_MINI: &str = "Open mini player";
@@ -1337,18 +1340,25 @@ fn problem(ui: &mut Ui, palette: &Palette, item: &Listed) {
 
 fn permissions(app: &mut App, ui: &mut Ui, item: &Listed, requests: &mut Vec<Request>) {
     let palette = app.palette;
-    let approval = app.plugins.network_approval(&item.id);
-    let asks = match approval {
+    let asks = |approval| match approval {
         Approval::NotNeeded => false,
         Approval::Pending => item.enabled,
         Approval::Granted | Approval::Denied => true,
     };
-    if asks {
-        let hosts = app.plugins.declared_hosts(&item.id).join(", ");
-        section(ui, &palette, "Permissions", |ui| {
-            network_row(ui, &palette, item, &hosts, approval, requests);
-        });
+    let network = app.plugins.network_approval(&item.id);
+    let gpu_driver = app.plugins.gpu_driver_approval(&item.id);
+    if !asks(network) && !asks(gpu_driver) {
+        return;
     }
+    let hosts = app.plugins.declared_hosts(&item.id).join(", ");
+    section(ui, &palette, "Permissions", |ui| {
+        if asks(network) {
+            network_row(ui, &palette, item, &hosts, network, requests);
+        }
+        if asks(gpu_driver) {
+            gpu_driver_row(ui, &palette, item, gpu_driver, requests);
+        }
+    });
 }
 
 fn settings(app: &mut App, ui: &mut Ui, item: &Listed, requests: &mut Vec<Request>) {
@@ -1556,6 +1566,39 @@ fn network_row(
         for (label, grant, tone) in buttons {
             if button(ui, palette, None, label, *tone, false).clicked() {
                 requests.push(Request::Network(item.id.clone(), *grant));
+            }
+        }
+    });
+}
+
+/// The graphics driver setting a plugin asks to change, as
+/// [`network_row`] shows network access.
+fn gpu_driver_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    item: &Listed,
+    approval: Approval,
+    requests: &mut Vec<Request>,
+) {
+    let (title, buttons): (&str, &[(&str, bool, Tone)]) = match approval {
+        Approval::NotNeeded => return,
+        Approval::Pending => (
+            "NVIDIA driver setting requested",
+            &[(ALLOW, true, Tone::Primary), (DENY, false, Tone::Neutral)],
+        ),
+        Approval::Granted => (
+            "NVIDIA driver setting allowed",
+            &[(REVOKE, false, Tone::Danger)],
+        ),
+        Approval::Denied => (
+            "NVIDIA driver setting denied",
+            &[(ALLOW, true, Tone::Primary)],
+        ),
+    };
+    widgets::setting_row(ui, palette, title, GPU_DRIVER_NOTE, |ui| {
+        for (label, grant, tone) in buttons {
+            if button(ui, palette, None, label, *tone, false).clicked() {
+                requests.push(Request::GpuDriver(item.id.clone(), *grant));
             }
         }
     });

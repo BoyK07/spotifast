@@ -51,6 +51,16 @@ dot (or `localhost`, which cannot be reached over https), without scheme, port, 
 Nothing is allowed until the owner approves the list. See
 [Network](network.md).
 
+```toml
+[permissions]
+gpu_driver = true
+```
+
+`gpu_driver` (default `false`) asks to set NVIDIA's OpenGL present method to
+native for Spotifast, which stops GPU memory from growing on every window
+resize. Nothing changes until the owner allows it. See
+[Graphics driver](gpu-driver.md).
+
 ## `[[settings]]`
 
 Each `[[settings]]` table declares one setting the owner can change in

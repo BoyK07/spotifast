@@ -16,6 +16,7 @@ use super::api::{self, Toasts};
 use super::draw::{self, Mode, Placement, Slot, Surface, Target};
 use super::events::Event;
 use super::extend;
+use super::gpu_driver;
 use super::local::Local;
 use super::net::{self, Calls, Outcome, Request};
 use super::player::Link;
@@ -174,6 +175,7 @@ pub struct Runtime {
     draw: Rc<draw::Registry>,
     ext: Rc<extend::Registry>,
     net: Calls,
+    gpu: gpu_driver::Calls,
 }
 
 impl Runtime {
@@ -196,7 +198,14 @@ impl Runtime {
         let guard = Rc::new(Guard::new());
         let overrides = Overrides::default();
 
-        let setup = || -> mlua::Result<(Table, Rc<draw::Registry>, Rc<extend::Registry>, Calls)> {
+        type Parts = (
+            Table,
+            Rc<draw::Registry>,
+            Rc<extend::Registry>,
+            Calls,
+            gpu_driver::Calls,
+        );
+        let setup = || -> mlua::Result<Parts> {
             restrict_base(&lua, &guard)?;
             lua.set_memory_limit(MEMORY_LIMIT)?;
             let ticking = Rc::clone(&guard);
@@ -205,10 +214,11 @@ impl Runtime {
             let draw = draw::install(&lua, plugin_id, link)?;
             let ext = extend::install(&lua, plugin_id)?;
             let calls = net::install(&lua)?;
+            let gpu = gpu_driver::install(&lua)?;
             install_require(&lua, root.clone())?;
-            Ok((handlers, draw, ext, calls))
+            Ok((handlers, draw, ext, calls, gpu))
         };
-        let (handlers, draw, ext, net) = setup().map_err(|error| error.to_string())?;
+        let (handlers, draw, ext, net, gpu) = setup().map_err(|error| error.to_string())?;
         let runtime = Self {
             lua,
             handlers,
@@ -220,6 +230,7 @@ impl Runtime {
             draw,
             ext,
             net,
+            gpu,
         };
         contain_panics(|| runtime.run_file(&entry))?;
         Ok(runtime)
@@ -436,6 +447,22 @@ impl Runtime {
         contain_panics(|| {
             self.net
                 .deliver(&self.lua, id, outcome)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    /// Graphics driver calls the plugin queued since the last call.
+    pub fn take_gpu_requests(&self) -> Vec<i64> {
+        self.gpu.take()
+    }
+
+    /// Hands the answer to a graphics driver call to its callback, under a
+    /// fresh budget.
+    pub fn deliver_gpu(&self, id: i64, answer: &gpu_driver::Answer) -> Result<(), String> {
+        self.arm_event();
+        contain_panics(|| {
+            self.gpu
+                .deliver(id, answer)
                 .map_err(|error| error.to_string())
         })
     }

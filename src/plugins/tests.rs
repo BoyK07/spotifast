@@ -595,7 +595,15 @@ fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
     host.load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
     let mut ids: Vec<String> = host.plugins().map(|info| info.id.clone()).collect();
     ids.sort();
-    assert_eq!(ids, ["mini-lyrics", "pip-lyrics", "spicy-lyrics"]);
+    assert_eq!(
+        ids,
+        [
+            "mini-lyrics",
+            "nvidia-resize-fix",
+            "pip-lyrics",
+            "spicy-lyrics"
+        ]
+    );
     for id in &ids {
         assert_eq!(status(&host, id), Status::Running, "{id}");
     }
@@ -707,6 +715,7 @@ fn author_docs_show_every_public_function_in_an_example() {
         "spotifast.settings.all(",
         "spotifast.http.get(",
         "spotifast.http.post(",
+        "spotifast.gpu.native_present(",
         "spotifast.overlay(",
         "spotifast.panel.set(",
         "spotifast.panel.open(",
