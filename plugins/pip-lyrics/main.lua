@@ -139,6 +139,7 @@ end
 -- at the bottom of the window.
 local function transport(ui, painter, info, track, x, w, strength)
   if strength < 0.02 then
+    if volume_held then spotifast.set_volume(math.floor(volume_held + 0.5)) end
     seeking, volume_held = nil, nil
     return
   end
@@ -162,9 +163,14 @@ local function transport(ui, painter, info, track, x, w, strength)
   if not timed then seek_x, seek_end = x, icon_x - 12 end
   local seek_width = max(seek_end - seek_x, 1)
 
+  -- The whole strip takes clicks, so one between the controls does not reach
+  -- the lyrics under it; drags still move the window.
+  ui:hit(x - 8, y, w + 16, BAR_HEIGHT, { drag = false })
   local seek_hovered, _, seek_down = ui:hit(seek_x - 4, y, seek_width + 8, BAR_HEIGHT)
-  if seek_down and pointer and duration > 0 then
-    seeking = clamp((pointer.x - seek_x) / seek_width, 0, 1) * duration
+  if seek_down then
+    if pointer and duration > 0 then
+      seeking = clamp((pointer.x - seek_x) / seek_width, 0, 1) * duration
+    end
   elseif seeking then
     spotifast.seek(seeking)
     seeking = nil
@@ -195,10 +201,10 @@ local function transport(ui, painter, info, track, x, w, strength)
   speaker(painter, icon_x, middle, icon, volume, white((mute_hovered and 1 or 0.8) * strength))
 
   local volume_hovered, _, volume_down = ui:hit(volume_x - 4, y, volume_width + 8, BAR_HEIGHT)
-  if volume_down and pointer then
-    volume_held = clamp((pointer.x - volume_x) / volume_width, 0, 1) * 100
+  if volume_down then
+    if pointer then volume_held = clamp((pointer.x - volume_x) / volume_width, 0, 1) * 100 end
     -- Each change goes to the player, so at most ten a second while dragging.
-    if info.time - volume_sent_at >= 0.1 then
+    if volume_held and info.time - volume_sent_at >= 0.1 then
       spotifast.set_volume(math.floor(volume_held + 0.5))
       volume_sent_at = info.time
     end

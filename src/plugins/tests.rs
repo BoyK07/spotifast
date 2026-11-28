@@ -2468,3 +2468,26 @@ fn abort_decision_is_to_abort_unless_inside_a_plugin_call() {
     assert!(!super::runtime::aborts_on_panic(1));
     assert!(!super::runtime::aborts_on_panic(2));
 }
+
+#[test]
+fn pausing_keeps_the_position_reached_and_playing_counts_on_from_there() {
+    let mut observation = full_observation();
+    if let Some(now) = observation.now.as_mut() {
+        now.duration_ms = 600_000;
+        now.position_ms = 1000;
+    }
+    let (runtime, _link) = linked(observation);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let paused: u32 = runtime
+        .eval("spotifast.pause() return spotifast.now_playing().position_ms")
+        .expect("pause");
+    assert!(paused >= 1140, "the pause keeps the time played: {paused}");
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let resumed: u32 = runtime
+        .eval("spotifast.play() return spotifast.now_playing().position_ms")
+        .expect("play");
+    assert!(
+        resumed < paused + 50,
+        "a paused track did not move on: {paused} -> {resumed}"
+    );
+}

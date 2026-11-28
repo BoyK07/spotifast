@@ -173,6 +173,18 @@ impl Link {
         }
     }
 
+    /// Fixes the playing position at where it is now, before a control
+    /// changes whether it moves on.
+    fn settle_position(&self) {
+        let at = Instant::now();
+        if let Some(position) = self.now_at(at).map(|now| now.position_ms)
+            && let Some(now) = self.observed.borrow_mut().now.as_mut()
+        {
+            now.position_ms = position;
+        }
+        self.observed_at.set(Some(at));
+    }
+
     /// Records the effect of a control on what getters report, so that two
     /// calls in one tick do not both act on stale state.
     fn assume(&self, change: impl FnOnce(&mut Snapshot)) {
@@ -325,6 +337,7 @@ fn install_controls(lua: &Lua, api: &Table, link: &Link) -> mlua::Result<()> {
         lua.create_function(move |_, ()| {
             let paused = state.observed().now.as_ref().is_some_and(|n| !n.playing);
             if paused {
+                state.settle_position();
                 state.assume(|now| now.playing = true);
                 state.push(Control::TogglePlay);
             }
@@ -338,6 +351,7 @@ fn install_controls(lua: &Lua, api: &Table, link: &Link) -> mlua::Result<()> {
         lua.create_function(move |_, ()| {
             let playing = state.observed().now.as_ref().is_some_and(|n| n.playing);
             if playing {
+                state.settle_position();
                 state.assume(|now| now.playing = false);
                 state.push(Control::TogglePlay);
             }
@@ -349,6 +363,7 @@ fn install_controls(lua: &Lua, api: &Table, link: &Link) -> mlua::Result<()> {
     api.set(
         "toggle_play",
         lua.create_function(move |_, ()| {
+            state.settle_position();
             state.assume(|now| now.playing = !now.playing);
             state.push(Control::TogglePlay);
             Ok(())
