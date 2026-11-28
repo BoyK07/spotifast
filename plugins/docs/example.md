@@ -1,10 +1,9 @@
 # Worked example: `listening-log`
 
-[`plugins/listening-log`](../listening-log) is a complete plugin that
+`listening-log` is a complete example plugin that
 counts the tracks you play, lists the latest ones and shows progress toward a
 goal. It uses events, storage, manifest settings, a panel, a top-bar button, a
-shortcut, `require` and a slot. The plugin is loaded by the host's tests
-(`example_listening_log_*` in `src/plugins/tests.rs`), so it keeps working.
+shortcut, `require` and a slot. Every file is shown below.
 
 ```
 listening-log/

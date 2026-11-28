@@ -891,7 +891,7 @@ fn animation_repaints_only_while_it_moves_and_jumps_with_reduced_motion() {
 
 #[test]
 fn example_plugin_slides_the_cover_in_on_a_track_change_then_goes_quiet() {
-    let lua = include_str!("../../../plugins/slide-cover/main.lua");
+    let lua = include_str!("../fixtures/slide-cover/main.lua");
     let (mut app, ctx) = app_with(&[("slide-cover", lua)]);
     let sliding = run_frames_at(&mut app, &ctx, &[1.0, 1.05, 1.1, 1.15, 1.2]);
     assert_eq!(failure(&app, "slide-cover"), None);
