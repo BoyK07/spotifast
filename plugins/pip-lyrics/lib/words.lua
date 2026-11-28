@@ -283,7 +283,8 @@ local function get(url, done)
 end
 
 -- Looks up word-timed lyrics for `track` and calls `done(model)` with them,
--- or `done(nil)` when there are none or they cannot be fetched.
+-- `done(nil)` when there are none, or `done(nil, true)` when the lookup
+-- failed for now and is worth another try later.
 function M.fetch(track, done)
   local artist = track.artists and track.artists[1] or ""
   if track.is_episode or not track.title or track.title == "" or artist == "" then
@@ -292,23 +293,24 @@ function M.fetch(track, done)
   end
   local seconds = math.floor((track.duration_ms or 0) / 1000 + 0.5)
   local query = "track_name=" .. encode(track.title) .. "&artist_name=" .. encode(artist)
+  local function for_now(status) return status == nil or status == 429 or status >= 500 end
   local function search()
-    get(API .. "search?" .. query, function(found)
+    get(API .. "search?" .. query, function(found, status)
       if type(found) == "table" then
         for _, entry in ipairs(found) do
-          if type(entry) == "table" and entry.hasWordSync and entry.lyricsfile
-            and math.abs((entry.duration or 0) - seconds) <= 2 then
+          if type(entry) == "table" and entry.hasWordSync == true and type(entry.lyricsfile) == "string"
+            and type(entry.duration) == "number" and math.abs(entry.duration - seconds) <= 2 then
             done(M.from_lyricsfile(entry.lyricsfile))
             return
           end
         end
       end
-      done(nil)
+      done(nil, for_now(status))
     end)
   end
   local exact = API .. "get?" .. query .. "&album_name=" .. encode(track.album or "") .. "&duration=" .. seconds
   get(exact, function(entry, status)
-    if type(entry) == "table" and entry.lyricsfile then
+    if type(entry) == "table" and type(entry.lyricsfile) == "string" then
       local model = M.from_lyricsfile(entry.lyricsfile)
       if model then
         done(model)
@@ -318,7 +320,7 @@ function M.fetch(track, done)
     if status == 404 then
       search()
     else
-      done(nil)
+      done(nil, for_now(status))
     end
   end)
 end

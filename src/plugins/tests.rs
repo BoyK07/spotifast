@@ -2390,7 +2390,7 @@ fn oversized_json_is_an_error_value_not_a_crash() {
     let rejected: bool = probe
         .eval(&format!(
             "local ok = pcall(spotifast.json.decode, '[' .. string.rep('1,', {}) .. '1]') return not ok",
-            300 * 1024
+            600 * 1024
         ))
         .expect("eval");
     assert!(rejected);

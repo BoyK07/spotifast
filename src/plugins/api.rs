@@ -13,7 +13,7 @@ use super::theme::{self, Overrides};
 
 const MAX_PENDING_TOASTS: usize = 16;
 const MAX_TOAST_CHARS: usize = 200;
-const MAX_JSON_BYTES: usize = 256 * 1024;
+const MAX_JSON_BYTES: usize = 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 pub type Toasts = Rc<RefCell<Vec<String>>>;

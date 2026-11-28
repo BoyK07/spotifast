@@ -34,7 +34,7 @@ Parses JSON text into Lua values: objects and arrays become tables, strings,
 numbers and booleans become their Lua equivalents. JSON `null` becomes a
 special null value that is not `nil` and counts as true in a condition, so
 check for the type you expect (`type(value) == "string"`) instead of testing
-for `nil`. `text` can be at most 256 KiB. Invalid JSON, or text over the
+for `nil`. `text` can be at most 1 MiB. Invalid JSON, or text over the
 limit, raises an error: wrap the call in `pcall` when the input is not
 trusted.
 
@@ -51,7 +51,7 @@ if not ok then spotifast.log("bad json:", err) end
 Turns a Lua value into JSON text. Tables with keys `1..n` become arrays, other
 tables objects with string keys; an empty table becomes `{}`. Functions and
 other values JSON cannot hold raise an error, and so does a result over
-256 KiB.
+1 MiB.
 
 ```lua
 local text = spotifast.json.encode({ title = "Song", plays = 3, tags = { "a", "b" } })

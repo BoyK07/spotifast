@@ -169,7 +169,12 @@ pub fn mesh(galley: &Galley, at: Pos2, texture: [usize; 2], look: &Look) -> Mesh
                 y
             }
         };
-        for knot in [fade.solid_from, fade.solid_to] {
+        for knot in [
+            fade.clear_above,
+            fade.solid_from,
+            fade.solid_to,
+            fade.clear_below,
+        ] {
             cut(&mut quads, false, unscaled(knot));
         }
     }

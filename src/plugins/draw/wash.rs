@@ -23,6 +23,9 @@ const COLUMNS: usize = 32;
 const ROWS: usize = 18;
 /// Seconds a new cover takes to replace the one before it.
 const CROSSFADE: f64 = 0.8;
+/// The drift clock is kept within this many seconds either way, where the
+/// noise still has the precision to move smoothly.
+const MAX_CLOCK: f64 = 1.0e6;
 const RETRY: Duration = Duration::from_secs(3);
 const MAX_COVER_BYTES: usize = 32 * 1024 * 1024;
 /// How much more colourful than the cover the wash is: one boost by weighted
@@ -85,6 +88,12 @@ impl Wash {
             self.retry_at = None;
             self.pending = None;
         }
+        if uri.is_none() {
+            // Nothing with a cover plays: the last song's colours go too.
+            self.texture = None;
+            self.previous = None;
+            return false;
+        }
         let due = self.retry_at.is_none_or(|at| Instant::now() >= at);
         if let Some(uri) = uri.filter(|_| !self.requested && due) {
             self.requested = true;
@@ -146,7 +155,7 @@ impl Wash {
 /// noise at `options.time`.
 fn grid(rect: Rect, texture: egui::TextureId, options: &Options, opacity: f32) -> Mesh {
     let mut mesh = Mesh::with_texture(texture);
-    let drift = (options.time * 0.05) as f32;
+    let drift = (options.time.clamp(-MAX_CLOCK, MAX_CLOCK) * 0.05) as f32;
     for row in 0..=ROWS {
         for column in 0..=COLUMNS {
             let at = vec2(column as f32 / COLUMNS as f32, row as f32 / ROWS as f32);
