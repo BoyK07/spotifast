@@ -479,8 +479,13 @@ fn root_viewport() -> egui::ViewportIdMap<egui::ViewportInfo> {
     viewports
 }
 
-/// A frame of the picture-in-picture window with `events` as input.
-fn pip_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+/// A frame of the picture-in-picture window with `events` as input; returns
+/// the viewport commands it sent.
+fn pip_frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<egui::ViewportCommand> {
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -497,6 +502,11 @@ fn pip_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
     tick(app);
     // Spaced past the tick pacing so every frame reaches the plugins.
     std::thread::sleep(std::time::Duration::from_millis(120));
+    output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.commands.clone())
+        .unwrap_or_default()
 }
 
 fn pip_window_open(app: &mut App, ctx: &egui::Context) {
@@ -591,7 +601,7 @@ fn a_pip_whose_draw_fails_closes_and_the_window_comes_back() {
     let root = root_with(&[("bad", lua)]);
     let (mut app, ctx) = start(&root, Settings::default());
     pip_window_open(&mut app, &ctx);
-    pip_frame(&mut app, &ctx, Vec::new());
+    let _ = pip_frame(&mut app, &ctx, Vec::new());
     assert!(super::failure(&app, "bad").is_some_and(|error| error.contains("boom")));
     assert_eq!(pip_owner(&app), None);
     assert!(sync_commands(&mut app, &ctx).contains(&egui::ViewportCommand::Close));
@@ -623,7 +633,7 @@ fn opening_and_closing_the_pip_swaps_the_window_without_touching_the_settings() 
     assert!(crate::plugins::pip_window(&app));
     assert!(sync_commands(&mut app, &ctx).is_empty(), "nothing to swap");
 
-    pip_frame(&mut app, &ctx, Vec::new());
+    let _ = pip_frame(&mut app, &ctx, Vec::new());
     assert!(toasted(&app, "pip-drawn"));
 
     app.plugins.close_pip();
@@ -649,7 +659,7 @@ fn escape_in_the_pip_window_closes_it() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     };
-    pip_frame(&mut app, &ctx, vec![escape]);
+    let _ = pip_frame(&mut app, &ctx, vec![escape]);
     assert_eq!(pip_owner(&app), None);
 }
 
@@ -673,9 +683,9 @@ fn the_pip_callback_sees_whether_the_pointer_is_over_the_window() {
     let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
     let (mut app, ctx) = start(&root, Settings::default());
     pip_window_open(&mut app, &ctx);
-    pip_frame(&mut app, &ctx, Vec::new());
+    let _ = pip_frame(&mut app, &ctx, Vec::new());
     assert!(toasted(&app, "pip-drawn") && !toasted(&app, "pip-hover"));
-    pip_frame(
+    let _ = pip_frame(
         &mut app,
         &ctx,
         vec![egui::Event::PointerMoved(egui::pos2(50.0, 50.0))],
@@ -704,4 +714,63 @@ fn hiding_to_the_tray_from_the_pip_is_not_taken_for_closing_the_pip_window() {
     };
     sync_with(&mut app, &ctx, closing);
     assert!(!app.switch_intent, "the window hides instead of reopening");
+}
+
+/// The left half claims clicks only, the right half clicks and drags. It asks
+/// for a frame now and then, so pointer moves replay its drawing.
+const PIP_HITS: &str = r##"
+    spotifast.pip.set({ width = 400, height = 200 }, function(ui, painter, info)
+      local _, clicked = ui:hit(0, 0, 200, 200, { drag = false })
+      if clicked then spotifast.toast("left-click") end
+      local _, _, down = ui:hit(200, 0, 200, 200)
+      if down then spotifast.toast("right-down") end
+      spotifast.request_repaint(0.5)
+    end)
+    spotifast.pip.open()
+"##;
+
+fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn drag_from(app: &mut App, ctx: &egui::Context, from: egui::Pos2) -> bool {
+    let mut commands = pip_frame(app, ctx, vec![egui::Event::PointerMoved(from)]);
+    commands.extend(pip_frame(app, ctx, vec![press(from, true)]));
+    for step in 1..=3 {
+        let to = from + egui::vec2(15.0, 10.0) * step as f32;
+        commands.extend(pip_frame(app, ctx, vec![egui::Event::PointerMoved(to)]));
+    }
+    let end = from + egui::vec2(45.0, 30.0);
+    commands.extend(pip_frame(app, ctx, vec![press(end, false)]));
+    commands.contains(&egui::ViewportCommand::StartDrag)
+}
+
+#[test]
+fn a_hit_area_without_drag_takes_clicks_and_leaves_dragging_to_the_window() {
+    let root = root_with(&[("pip", PIP_HITS)]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    pip_window_open(&mut app, &ctx);
+    let _ = pip_frame(&mut app, &ctx, Vec::new());
+    let at = egui::pos2(50.0, 50.0);
+    let _ = pip_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(at), press(at, true)],
+    );
+    let _ = pip_frame(&mut app, &ctx, vec![press(at, false)]);
+    assert!(toasted(&app, "left-click"));
+    assert!(
+        drag_from(&mut app, &ctx, egui::pos2(60.0, 60.0)),
+        "dragging the click-only area moves the window"
+    );
+    assert!(
+        !drag_from(&mut app, &ctx, egui::pos2(260.0, 60.0)),
+        "a hit area that takes drags keeps the window still"
+    );
+    assert!(toasted(&app, "right-down"));
 }

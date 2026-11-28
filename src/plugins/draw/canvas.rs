@@ -501,20 +501,33 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             Ok(canvas.relative(rect))
         })
     });
-    reg.add_method("hit", |_, this, (x, y, w, h): (f32, f32, f32, f32)| {
-        with(&this.0, |canvas| {
-            let rect = canvas.rect(x, y, w, h)?;
-            let id = canvas.ui.id().with(("plugin-hit", canvas.hits));
-            canvas.hits += 1;
-            canvas.record.borrow_mut().hit(rect, id);
-            let response = canvas.ui.interact(rect, id, Sense::click_and_drag());
-            Ok((
-                response.hovered(),
-                response.clicked(),
-                response.is_pointer_button_down_on(),
-            ))
-        })
-    });
+    reg.add_method(
+        "hit",
+        |_, this, (x, y, w, h, opts): (f32, f32, f32, f32, Option<Table>)| {
+            let drag = match &opts {
+                Some(opts) => opts.get::<Option<bool>>("drag")?.unwrap_or(true),
+                None => true,
+            };
+            with(&this.0, |canvas| {
+                let rect = canvas.rect(x, y, w, h)?;
+                let id = canvas.ui.id().with(("plugin-hit", canvas.hits));
+                canvas.hits += 1;
+                let sense = hit_sense(drag);
+                canvas.record.borrow_mut().hit(rect, id, sense);
+                let response = canvas.ui.interact(rect, id, sense);
+                // What a click changes shows in the next frame, not in a
+                // replay of this one.
+                if response.clicked() {
+                    canvas.record.borrow_mut().live();
+                }
+                Ok((
+                    response.hovered(),
+                    response.clicked(),
+                    response.is_pointer_button_down_on(),
+                ))
+            })
+        },
+    );
     reg.add_method("horizontal", |lua, this, body: Function| {
         nest(lua, &this.0, &body, |ui, run| {
             ui.horizontal(|ui| run(ui));
@@ -532,6 +545,15 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
                 .show(ui, |ui| run(ui));
         })
     });
+}
+
+/// A hit area that leaves dragging to what lies under it only claims clicks.
+fn hit_sense(drag: bool) -> Sense {
+    if drag {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    }
 }
 
 fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {

@@ -197,7 +197,9 @@ events and shortcuts keep working.
   while the pointer is over it.
 - The window has no title bar, stays on top of other windows and has a taskbar
   button. Dragging an edge or corner resizes it. Dragging anywhere your
-  callback did not claim with `ui:hit(...)` or a button moves it.
+  callback did not claim with `ui:hit(...)` or a button moves it; a hit area
+  made with `{ drag = false }` still takes clicks but lets drags move the
+  window.
 - The window opens where and how big the person left it, also after a
   restart. `width` and `height` are the first size.
 - Only one picture-in-picture window exists in the app. Opening yours while
@@ -242,7 +244,7 @@ Widgets are laid out top to bottom. All methods use `:` (colon) syntax.
 | `ui:size()` | `width, height` | Free space now |
 | `ui:pointer()` | `x, y` or `nil, nil` | Pointer position |
 | `ui:allocate(width, height)` | `x, y, w, h` | Reserves a rectangle in the layout and returns it, in the coordinates `painter` uses. Draw into it. |
-| `ui:hit(x, y, w, h)` | `hovered, clicked, down` | A click area at the given rectangle |
+| `ui:hit(x, y, w, h [, opts])` | `hovered, clicked, down` | A click area at the given rectangle. It takes drags too, unless `opts.drag` is `false`: then a drag that starts on it goes to what lies under it, such as the picture-in-picture window, which moves. |
 | `ui:horizontal(fn)` | nothing | Runs `fn(ui, painter)` with items laid out left to right |
 | `ui:vertical(fn)` | nothing | Runs `fn(ui, painter)` top to bottom |
 | `ui:scroll(fn)` | nothing | Runs `fn(ui, painter)` inside a vertical scroll area |

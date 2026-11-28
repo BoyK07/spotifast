@@ -31,7 +31,7 @@ pub struct Record {
 #[derive(Clone, Copy)]
 enum Step {
     Allocate(Vec2),
-    Hit(Rect, Id),
+    Hit(Rect, Id, Sense),
 }
 
 impl Record {
@@ -44,8 +44,8 @@ impl Record {
         self.steps.push(Step::Allocate(size));
     }
 
-    pub fn hit(&mut self, rect: Rect, id: Id) {
-        self.steps.push(Step::Hit(rect, id));
+    pub fn hit(&mut self, rect: Rect, id: Id, sense: Sense) {
+        self.steps.push(Step::Hit(rect, id, sense));
     }
 
     /// The drawing is not reused: it holds a widget egui keeps state for, or
@@ -156,8 +156,8 @@ impl Held {
                 Step::Allocate(size) => {
                     ui.allocate_exact_size(size, Sense::hover());
                 }
-                Step::Hit(rect, id) => {
-                    ui.interact(rect, id, Sense::click_and_drag());
+                Step::Hit(rect, id, sense) => {
+                    ui.interact(rect, id, sense);
                 }
             }
         }
