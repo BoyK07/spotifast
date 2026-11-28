@@ -433,3 +433,261 @@ fn history_skips_plugin_pages_that_are_gone() {
     app.apply(Action::Back, &ctx);
     assert_eq!(app.page(), &Page::Home, "no dead entry left to land on");
 }
+
+const PIP_PLUGIN: &str = r##"
+    spotifast.pip.set({ width = 400, height = 200 }, function(ui, painter, info)
+      ui:label("pip-label")
+      spotifast.toast(info.hovered and "pip-hover" or "pip-drawn")
+    end)
+"##;
+
+fn pip_owner(app: &App) -> Option<String> {
+    app.plugins.pip_open().map(|(plugin, _)| plugin)
+}
+
+/// One pass of the window logic that only syncs the window kind; returns
+/// the viewport commands it sent.
+fn sync_commands(app: &mut App, ctx: &egui::Context) -> Vec<egui::ViewportCommand> {
+    sync_with(app, ctx, egui::ViewportInfo::default())
+}
+
+fn sync_with(
+    app: &mut App,
+    ctx: &egui::Context,
+    info: egui::ViewportInfo,
+) -> Vec<egui::ViewportCommand> {
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(egui::ViewportId::ROOT, info);
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            viewports,
+            ..Default::default()
+        },
+        |ui| crate::plugins::pip_sync(app, ui.ctx()),
+    );
+    output.textures_delta.clear();
+    output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.commands.clone())
+        .unwrap_or_default()
+}
+
+fn root_viewport() -> egui::ViewportIdMap<egui::ViewportInfo> {
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo::default());
+    viewports
+}
+
+/// A frame of the picture-in-picture window with `events` as input.
+fn pip_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            events,
+            viewports: root_viewport(),
+            ..Default::default()
+        },
+        |ui| app.frame_ui(ui),
+    );
+    output.textures_delta.clear();
+    tick(app);
+    // Spaced past the tick pacing so every frame reaches the plugins.
+    std::thread::sleep(std::time::Duration::from_millis(120));
+}
+
+fn pip_window_open(app: &mut App, ctx: &egui::Context) {
+    assert!(
+        sync_commands(app, ctx).contains(&egui::ViewportCommand::Close),
+        "opening replaces the window"
+    );
+    assert!(app.switch_intent);
+    // The shell opens the new window, which then starts a fresh frame.
+    app.switch_intent = false;
+    crate::plugins::pip_attached(app, true);
+}
+
+#[test]
+fn pip_open_before_set_is_an_error_like_the_mini_window() {
+    let root = root_with(&[("early", "spotifast.pip.open()")]);
+    let (app, _ctx) = start(&root, Settings::default());
+    let error = super::failure(&app, "early").expect("open before set fails");
+    assert!(error.contains("pip:"), "{error}");
+    assert_eq!(pip_owner(&app), None);
+}
+
+#[test]
+fn pip_set_open_close_toggle_and_is_open_follow_the_plugin() {
+    let lua = format!(
+        "{PIP_PLUGIN}
+spotifast.toast('closed:' .. tostring(spotifast.pip.is_open()))
+spotifast.pip.open()
+spotifast.toast('open:' .. tostring(spotifast.pip.is_open()))
+spotifast.pip.toggle()
+spotifast.toast('toggled:' .. tostring(spotifast.pip.is_open()))
+spotifast.pip.toggle()
+spotifast.pip.close()
+spotifast.pip.close()
+spotifast.toast('end:' .. tostring(spotifast.pip.is_open()))
+spotifast.pip.open()"
+    );
+    let root = root_with(&[("pip", &lua)]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    frames(&mut app, &ctx, 2);
+    for text in ["closed:false", "open:true", "toggled:false", "end:false"] {
+        assert!(toasted(&app, text), "{text}");
+    }
+    assert_eq!(pip_owner(&app), Some("pip".into()));
+    app.plugins.close_pip();
+    assert_eq!(pip_owner(&app), None);
+}
+
+#[test]
+fn pip_options_are_clamped_and_optional() {
+    let big = "spotifast.pip.set({ width = 5000, height = 5, min_width = 9999, min_height = 0 }, function() end)";
+    let root = root_with(&[
+        ("big", big),
+        ("plain", "spotifast.pip.set(nil, function() end)"),
+        (
+            "small",
+            "spotifast.pip.set({ width = 170, min_width = 130 }, function() end)",
+        ),
+        ("nan", "spotifast.pip.set({ width = 0/0 }, function() end)"),
+    ]);
+    let (app, _ctx) = start(&root, Settings::default());
+    let options = |id: &str| app.plugins.pip_options_of(id).expect("registered");
+    let big = options("big");
+    assert_eq!((big.width, big.height), (1600.0, 80.0));
+    assert_eq!((big.min_width, big.min_height), (1600.0, 60.0));
+    let plain = options("plain");
+    assert_eq!(
+        (plain.width, plain.height, plain.min_width, plain.min_height),
+        (380.0, 150.0, 200.0, 90.0)
+    );
+    let small = options("small");
+    assert_eq!((small.width, small.min_width), (170.0, 130.0));
+    assert!(super::failure(&app, "nan").is_some());
+}
+
+#[test]
+fn only_one_pip_is_open_and_the_last_to_open_wins() {
+    let lua = format!(
+        "{PIP_PLUGIN}\nspotifast.toast('mine:' .. tostring(spotifast.pip.is_open()))\nspotifast.pip.open()"
+    );
+    let root = root_with(&[("a", &lua), ("b", &lua)]);
+    let (app, _ctx) = start(&root, Settings::default());
+    assert_eq!(pip_owner(&app), Some("b".into()));
+}
+
+#[test]
+fn a_pip_whose_draw_fails_closes_and_the_window_comes_back() {
+    let lua = r##"
+        spotifast.pip.set({}, function() error("boom") end)
+        spotifast.pip.open()
+    "##;
+    let root = root_with(&[("bad", lua)]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    pip_window_open(&mut app, &ctx);
+    pip_frame(&mut app, &ctx, Vec::new());
+    assert!(super::failure(&app, "bad").is_some_and(|error| error.contains("boom")));
+    assert_eq!(pip_owner(&app), None);
+    assert!(sync_commands(&mut app, &ctx).contains(&egui::ViewportCommand::Close));
+    assert!(app.switch_intent, "the previous window is next");
+}
+
+#[test]
+fn a_reloaded_plugin_that_no_longer_registers_a_pip_closes_it() {
+    let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    assert_eq!(pip_owner(&app), Some("pip".into()));
+    write_plugin(&root.join("config").join("plugins"), "pip", "-- nothing");
+    app.plugins.reload("pip");
+    frames(&mut app, &ctx, 1);
+    assert_eq!(pip_owner(&app), None);
+}
+
+#[test]
+fn opening_and_closing_the_pip_swaps_the_window_without_touching_the_settings() {
+    let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
+    let (mut app, ctx) = start(&root, mini_settings());
+    assert!(sync_commands(&mut app, &ctx).contains(&egui::ViewportCommand::Close));
+    app.switch_intent = false;
+    assert!(
+        !crate::plugins::pip_window(&app),
+        "still the mini player until the new window exists"
+    );
+    crate::plugins::pip_attached(&mut app, true);
+    assert!(crate::plugins::pip_window(&app));
+    assert!(sync_commands(&mut app, &ctx).is_empty(), "nothing to swap");
+
+    pip_frame(&mut app, &ctx, Vec::new());
+    assert!(toasted(&app, "pip-drawn"));
+
+    app.plugins.close_pip();
+    assert!(sync_commands(&mut app, &ctx).contains(&egui::ViewportCommand::Close));
+    assert!(app.switch_intent);
+    crate::plugins::pip_attached(&mut app, false);
+    assert!(!crate::plugins::pip_window(&app));
+    assert!(
+        app.settings.winamp_window,
+        "the mini player returns, as it was"
+    );
+}
+
+#[test]
+fn escape_in_the_pip_window_closes_it() {
+    let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    pip_window_open(&mut app, &ctx);
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    pip_frame(&mut app, &ctx, vec![escape]);
+    assert_eq!(pip_owner(&app), None);
+}
+
+#[test]
+fn closing_the_pip_os_window_returns_to_the_previous_window_instead_of_quitting() {
+    let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    pip_window_open(&mut app, &ctx);
+    let closing = egui::ViewportInfo {
+        events: vec![egui::ViewportEvent::Close],
+        ..Default::default()
+    };
+    sync_with(&mut app, &ctx, closing);
+    assert_eq!(pip_owner(&app), None);
+    assert!(app.switch_intent, "reopens the previous window");
+    assert!(!app.quit_requested);
+}
+
+#[test]
+fn the_pip_callback_sees_whether_the_pointer_is_over_the_window() {
+    let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    pip_window_open(&mut app, &ctx);
+    pip_frame(&mut app, &ctx, Vec::new());
+    assert!(toasted(&app, "pip-drawn") && !toasted(&app, "pip-hover"));
+    pip_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(egui::pos2(50.0, 50.0))],
+    );
+    assert!(toasted(&app, "pip-hover"));
+}
+
+#[test]
+fn a_hidden_window_does_not_keep_a_pip_waiting() {
+    let root = root_with(&[("pip", &format!("{PIP_PLUGIN}\nspotifast.pip.open()"))]);
+    let (mut app, ctx) = start(&root, Settings::default());
+    app.window_hidden = true;
+    assert!(!sync_commands(&mut app, &ctx).contains(&egui::ViewportCommand::Close));
+    assert_eq!(pip_owner(&app), None);
+}

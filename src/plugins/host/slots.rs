@@ -2,7 +2,7 @@
 //! and what happens to a plugin whose draw callback fails.
 
 use super::{Plugin, PluginHost, Runtime};
-use crate::plugins::draw::{Mode, Placement, Slot, Surface};
+use crate::plugins::draw::{Mode, PipOptions, Placement, Slot, Surface};
 
 impl PluginHost {
     /// Whether any running plugin registered an overlay.
@@ -138,7 +138,41 @@ impl PluginHost {
             .collect()
     }
 
-    /// Calls `draw` for one plugin's page or mini-player window.
+    /// The plugin whose picture-in-picture window is open, with its
+    /// options. An owner that no longer runs or no longer registers one
+    /// loses it, so a disabled or reloaded plugin closes its window.
+    pub fn pip_open(&self) -> Option<(String, PipOptions)> {
+        let owner = self.link.nav().pip_owner()?;
+        let options = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.info.id == owner)
+            .and_then(|plugin| plugin.runtime.as_ref()?.pip_options());
+        match options {
+            Some(options) => Some((owner, options)),
+            None => {
+                self.link.nav().close_pip();
+                None
+            }
+        }
+    }
+
+    /// The options plugin `id` registered for its picture-in-picture window.
+    pub fn pip_options_of(&self, id: &str) -> Option<PipOptions> {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.info.id == id)?
+            .runtime
+            .as_ref()?
+            .pip_options()
+    }
+
+    pub fn close_pip(&self) {
+        self.link.nav().close_pip();
+    }
+
+    /// Calls `draw` for one plugin's page, mini-player or picture-in-picture
+    /// window.
     pub(in crate::plugins) fn draw_surface(
         &mut self,
         id: &str,

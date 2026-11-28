@@ -25,6 +25,8 @@ struct Nav {
     mini_open: HashSet<String>,
     /// Plugins that opened or closed their window since the last read.
     mini_changed: HashSet<String>,
+    /// The plugin whose picture-in-picture window is open; one at a time.
+    pip_owner: Option<String>,
 }
 
 impl NavState {
@@ -81,7 +83,34 @@ impl NavState {
     }
 }
 
-/// Adds `spotifast.page` and `spotifast.mini` to the `spotifast` table.
+impl NavState {
+    /// Opens `plugin`'s picture-in-picture window, closing any other's, or
+    /// closes it when it is the one open.
+    pub(super) fn set_pip(&self, plugin: &str, open: bool) {
+        let mut nav = self.0.borrow_mut();
+        if open {
+            nav.pip_owner = Some(plugin.to_owned());
+        } else if nav.pip_owner.as_deref() == Some(plugin) {
+            nav.pip_owner = None;
+        }
+    }
+
+    pub fn pip_owner(&self) -> Option<String> {
+        self.0.borrow().pip_owner.clone()
+    }
+
+    pub fn pip_is_open(&self, plugin: &str) -> bool {
+        self.0.borrow().pip_owner.as_deref() == Some(plugin)
+    }
+
+    /// Closes the picture-in-picture window whoever owns it.
+    pub fn close_pip(&self) {
+        self.0.borrow_mut().pip_owner = None;
+    }
+}
+
+/// Adds `spotifast.page`, `spotifast.mini` and `spotifast.pip` to the
+/// `spotifast` table.
 pub fn install(
     lua: &Lua,
     api: &Table,
@@ -90,7 +119,8 @@ pub fn install(
     registry: &Rc<Registry>,
 ) -> mlua::Result<()> {
     install_page(lua, api, plugin_id, link, registry)?;
-    install_mini(lua, api, plugin_id, link, registry)
+    install_mini(lua, api, plugin_id, link, registry)?;
+    super::pip::install(lua, api, plugin_id, link, registry)
 }
 
 fn install_page(

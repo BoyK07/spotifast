@@ -134,6 +134,8 @@ pub struct PluginHost {
     /// The Plugins page wants the catalog; the next tick fetches it when
     /// it is out of date.
     catalog_wanted: bool,
+    /// The picture-in-picture window the app shows, if any.
+    pub(super) pip: crate::plugins::draw::PipShown,
 }
 
 impl PluginHost {

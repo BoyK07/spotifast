@@ -10,6 +10,7 @@
 mod anim;
 mod canvas;
 mod hook;
+mod pip;
 mod slots;
 mod surfaces;
 mod value;
@@ -27,6 +28,10 @@ use mlua::{Function, Lua, Table};
 use super::player::Link;
 
 pub use hook::{SlotOpen, slot_begin, slot_end, slot_replaced};
+pub use pip::{
+    PipOptions, PipShown, PipWindow, pip, pip_attached, pip_clear_color, pip_sync, pip_wanted,
+    pip_window, remember_pip_geometry,
+};
 pub use slots::Slot;
 pub use surfaces::{mini_windows, overlay, page, panel};
 pub use windows::NavState;
@@ -42,6 +47,7 @@ pub enum Surface {
     Panel,
     Page,
     Mini,
+    Pip,
 }
 
 struct PanelSlot {
@@ -64,6 +70,7 @@ pub struct Registry {
     images: Rc<RefCell<Images>>,
     page: RefCell<Option<PanelSlot>>,
     mini: RefCell<Option<MiniSlot>>,
+    pip: RefCell<Option<pip::PipSlot>>,
 }
 
 impl Registry {
@@ -73,6 +80,7 @@ impl Registry {
             Surface::Panel => self.panel.borrow().is_some(),
             Surface::Page => self.page.borrow().is_some(),
             Surface::Mini => self.mini.borrow().is_some(),
+            Surface::Pip => self.pip.borrow().is_some(),
         }
     }
 
@@ -82,6 +90,7 @@ impl Registry {
             Surface::Panel => self.panel.borrow().as_ref().map(|slot| slot.draw.clone()),
             Surface::Page => self.page.borrow().as_ref().map(|slot| slot.draw.clone()),
             Surface::Mini => self.mini.borrow().as_ref().map(|slot| slot.draw.clone()),
+            Surface::Pip => self.pip.borrow().as_ref().map(|slot| slot.draw.clone()),
         }
     }
 
@@ -129,6 +138,10 @@ impl Registry {
 
     pub fn mini_height(&self) -> Option<u32> {
         self.mini.borrow().as_ref().map(|slot| slot.height)
+    }
+
+    pub fn pip_options(&self) -> Option<PipOptions> {
+        self.pip.borrow().as_ref().map(|slot| slot.options)
     }
 }
 

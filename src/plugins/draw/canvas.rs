@@ -169,6 +169,11 @@ fn info_table(lua: &Lua, ui: &Ui, origin: Pos2) -> mlua::Result<Table> {
     info.set("time", time)?;
     info.set("dt", dt)?;
     info.set("scale", scale)?;
+    let hovered = ui
+        .ctx()
+        .pointer_latest_pos()
+        .is_some_and(|pos| ui.max_rect().contains(pos));
+    info.set("hovered", hovered)?;
     if let Some(pos) = ui.ctx().pointer_latest_pos() {
         let pointer = lua.create_table()?;
         pointer.set("x", pos.x - origin.x)?;

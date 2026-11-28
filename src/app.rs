@@ -4513,6 +4513,7 @@ impl App {
     /// Pushes the Winamp window's always-on-top level to the live window.
     fn push_winamp_level(&self, ctx: &egui::Context) {
         if self.window_level_supported
+            && !crate::plugins::pip_window(self)
             && let Some(level) =
                 winamp_on_top_level(self.settings.winamp_window, self.settings.winamp_on_top)
         {
@@ -4563,7 +4564,9 @@ impl App {
         }
         // The zoom is the main window's: a pass without a window, or in the
         // mini player at its own scale, neither applies nor saves it.
-        let main_window = !self.window_hidden && !self.settings.winamp_window;
+        let main_window = !self.window_hidden
+            && !self.settings.winamp_window
+            && !crate::plugins::pip_window(self);
         // Each new main window takes the saved zoom; Ctrl+plus/minus is
         // remembered for the next start.
         if main_window
@@ -14589,6 +14592,7 @@ impl App {
         self.note_listening();
         crate::plugins::tick(self);
         crate::plugins::wake_for_requests(self, ctx);
+        crate::plugins::pip_sync(self, ctx);
         // MilkDrop runs in a child process and can outlive the main window.
         // Poll it before applying actions because its keys produce actions.
         #[cfg(feature = "milkdrop")]
@@ -14627,6 +14631,9 @@ impl App {
     /// away, nor while fullscreen lyrics own the main window.
     fn remember_geometry(&mut self, ctx: &egui::Context) {
         if self.window_hidden || self.switch_intent {
+            return;
+        }
+        if crate::plugins::remember_pip_geometry(self, ctx) {
             return;
         }
         if self.settings.winamp_window {
@@ -14980,7 +14987,9 @@ impl App {
             self.lyrics_after_switch = false;
             self.actions.push(Action::SetLyricsFullscreen(true));
         }
-        if self.settings.winamp_window {
+        if crate::plugins::pip_window(self) {
+            crate::plugins::pip(self, ui);
+        } else if self.settings.winamp_window {
             crate::ui::winamp::show(self, ui);
         } else {
             crate::ui::show(self, ui);
