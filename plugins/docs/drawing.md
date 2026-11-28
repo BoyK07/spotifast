@@ -459,6 +459,14 @@ spotifast.overlay(function(ui, painter, info)
 end)
 ```
 
+Once a draw function asked for its next frame, the frames before it (egui
+runs one for each pointer move) show its last drawing again instead of
+calling it: the same shapes, `ui:allocate` room and `ui:hit` areas. It runs
+anew when the frame it asked for is due, on a click, key or wheel turn, after
+any of its event handlers ran, at most a thirtieth of a second after the
+pointer moved over it, and at least twice a second. A draw that used another
+`ui` widget, or drew an image or cover still loading, always runs.
+
 ## Limits
 
 | Limit | Value |

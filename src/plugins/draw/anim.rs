@@ -195,6 +195,11 @@ impl Anim {
     pub fn take_wanted(&self) -> Option<f64> {
         self.0.borrow_mut().wanted.take()
     }
+
+    /// The same as [`Anim::take_wanted`], leaving the request in place.
+    pub fn peek_wanted(&self) -> Option<f64> {
+        self.0.borrow().wanted
+    }
 }
 
 fn check_key(key: &str, state: &State) -> Result<(), String> {

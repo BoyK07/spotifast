@@ -301,7 +301,8 @@ impl Runtime {
         let Some(function) = self.draw.function(surface) else {
             return Ok(());
         };
-        contain_panics(|| self.draw_with(&function, target, None)).map(|_| ())
+        let key = format!("{surface:?}");
+        contain_panics(|| self.draw_with(&key, &function, target, None)).map(|_| ())
     }
 
     pub fn has_slot(&self, slot: Slot, mode: Mode) -> bool {
@@ -315,23 +316,39 @@ impl Runtime {
         let Some(function) = self.draw.slot_function(slot, Mode::Replace) else {
             return Ok(false);
         };
-        contain_panics(|| self.draw_with(&function, target, Some(part)))
+        let key = format!("{slot:?}:{part}");
+        contain_panics(|| self.draw_with(&key, &function, target, Some(part)))
     }
 
     fn draw_with(
         &self,
+        key: &str,
         function: &Function,
         target: Target<'_>,
         part: Option<&str>,
     ) -> Result<bool, String> {
-        self.draw.begin_frame(target.ui.ctx());
-        self.guard.arm_draw();
-        match draw::call(&self.lua, function, target, &self.draw, part) {
-            Err(_) if self.guard.timed_out.get() && self.forgive_slow_draw(Instant::now()) => {
-                Ok(false)
+        let Target {
+            ui,
+            palette,
+            art,
+            now_art,
+        } = target;
+        self.draw.draw_or_reuse(key, ui, |ui| {
+            self.draw.begin_frame(ui.ctx());
+            self.guard.arm_draw();
+            let target = Target {
+                ui,
+                palette,
+                art,
+                now_art,
+            };
+            match draw::call(&self.lua, function, target, &self.draw, part) {
+                Err(_) if self.guard.timed_out.get() && self.forgive_slow_draw(Instant::now()) => {
+                    Ok(false)
+                }
+                outcome => outcome.map_err(|error| error.to_string()),
             }
-            outcome => outcome.map_err(|error| error.to_string()),
-        }
+        })
     }
 
     /// Whether a draw that ran out of time is let off: a few within a

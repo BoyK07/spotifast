@@ -16,6 +16,7 @@ use mlua::{AnyUserData, FromLua, Function, Lua, Table, UserDataMethods, UserData
 
 use super::Registry;
 use super::glyphs::{self, Fade, Sweep};
+use super::hold::Record;
 use super::value::{self, color_or, font_size, number, numbers};
 use super::wash::{self, Wash};
 use crate::images::ArtLoader;
@@ -103,6 +104,7 @@ struct Canvas<'a> {
     calls: Rc<Cell<u32>>,
     images: Rc<RefCell<Images>>,
     wash: Rc<RefCell<Wash>>,
+    record: Rc<RefCell<Record>>,
     /// Text drawn now fades out towards the edges of this band.
     fade: Option<Fade>,
     depth: u32,
@@ -144,6 +146,7 @@ pub fn call(
         calls: Rc::new(Cell::new(MAX_CALLS)),
         images: registry.images(),
         wash: registry.wash(),
+        record: registry.record(),
         fade: None,
         depth: 0,
         hits: 0,
@@ -250,6 +253,9 @@ fn stroke_width(width: Option<f32>) -> mlua::Result<f32> {
 /// The font for the weight a plugin named, or for its `bold` flag when it
 /// named none.
 fn font(size: f32, bold: Option<bool>, weight: Option<&str>) -> mlua::Result<egui::FontId> {
+    // egui keeps the glyphs of every size it has drawn on the GPU. Sizes that
+    // follow a window's width would add a set for each pixel it is resized by.
+    let size = (size * 2.0).round() / 2.0;
     Ok(match (weight, bold) {
         (Some("regular"), _) | (None, None | Some(false)) => theme::regular(size),
         (Some("medium"), _) => theme::medium(size),
@@ -358,6 +364,9 @@ fn nest(
     let (palette, art, calls) = (parent.palette, parent.art, Rc::clone(&parent.calls));
     let images = Rc::clone(&parent.images);
     let wash = Rc::clone(&parent.wash);
+    let record = Rc::clone(&parent.record);
+    // A nested layout's room and state are egui's to keep.
+    record.borrow_mut().live();
     let fade = parent.fade;
     let now_art = parent.now_art.clone();
     let mut outcome = Ok(());
@@ -371,6 +380,7 @@ fn nest(
             calls: Rc::clone(&calls),
             images: Rc::clone(&images),
             wash: Rc::clone(&wash),
+            record: Rc::clone(&record),
             fade,
             depth,
             hits: 0,
@@ -388,6 +398,7 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             let bold: Option<bool> = option(&options, "bold")?;
             let tint: Option<Value> = option(&options, "color")?;
             with(&this.0, |canvas| {
+                canvas.record.borrow_mut().live();
                 let color = color_or(tint, canvas.palette.text)?;
                 let font = font(font_size(size, 13.0)?, bold, None)?;
                 canvas
@@ -399,11 +410,13 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
     );
     reg.add_method("button", |_, this, text: String| {
         with(&this.0, |canvas| {
+            canvas.record.borrow_mut().live();
             Ok(canvas.ui.button(value::text(text)).clicked())
         })
     });
     reg.add_method("toggle", |_, this, (text, on): (String, bool)| {
         with(&this.0, |canvas| {
+            canvas.record.borrow_mut().live();
             let mut on = on;
             canvas.ui.checkbox(&mut on, value::text(text));
             Ok(on)
@@ -414,6 +427,7 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
         |_, this, (current, min, max, options): (f64, f64, f64, Option<Table>)| {
             let label: Option<String> = option(&options, "label")?;
             with(&this.0, |canvas| {
+                canvas.record.borrow_mut().live();
                 if !(current.is_finite() && min.is_finite() && max.is_finite() && min < max) {
                     return Err(mlua::Error::runtime(
                         "slider: need finite value and min < max",
@@ -435,6 +449,7 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             let hint: Option<String> = option(&options, "hint")?;
             let id: Option<String> = option(&options, "id")?;
             with(&this.0, |canvas| {
+                canvas.record.borrow_mut().live();
                 let mut text: String = text.chars().take(MAX_INPUT_CHARS).collect();
                 let mut edit = egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY);
                 if let Some(hint) = hint {
@@ -450,12 +465,14 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
     );
     reg.add_method("space", |_, this, height: f32| {
         with(&this.0, |canvas| {
+            canvas.record.borrow_mut().live();
             canvas.ui.add_space(number(height)?);
             Ok(())
         })
     });
     reg.add_method("separator", |_, this, ()| {
         with(&this.0, |canvas| {
+            canvas.record.borrow_mut().live();
             canvas.ui.separator();
             Ok(())
         })
@@ -478,9 +495,9 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
     reg.add_method("allocate", |_, this, (width, height): (f32, f32)| {
         with(&this.0, |canvas| {
             let [width, height] = numbers([width, height])?;
-            let (rect, _) = canvas
-                .ui
-                .allocate_exact_size(vec2(width.max(0.0), height.max(0.0)), Sense::hover());
+            let size = vec2(width.max(0.0), height.max(0.0));
+            canvas.record.borrow_mut().allocate(size);
+            let (rect, _) = canvas.ui.allocate_exact_size(size, Sense::hover());
             Ok(canvas.relative(rect))
         })
     });
@@ -489,6 +506,7 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             let rect = canvas.rect(x, y, w, h)?;
             let id = canvas.ui.id().with(("plugin-hit", canvas.hits));
             canvas.hits += 1;
+            canvas.record.borrow_mut().hit(rect, id);
             let response = canvas.ui.interact(rect, id, Sense::click_and_drag());
             Ok((
                 response.hovered(),
@@ -739,6 +757,9 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                     rect,
                     look,
                 );
+                if !washed {
+                    canvas.record.borrow_mut().live();
+                }
                 if let Some(base) = base.filter(|_| !washed) {
                     canvas.ui.painter().rect_filled(rect, 0.0, base);
                 }
@@ -759,8 +780,12 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                 if canvas.now_art.as_deref() != Some(url.as_str()) {
                     let frame = canvas.ui.ctx().cumulative_frame_nr();
                     if !canvas.images.borrow_mut().admit(frame, &url) {
+                        canvas.record.borrow_mut().live();
                         return Ok(());
                     }
+                }
+                if !canvas.art.is_ready(&url) {
+                    canvas.record.borrow_mut().live();
                 }
                 let rect = canvas.rect(x, y, w, h)?;
                 let radius = number(radius.unwrap_or(0.0))?.clamp(0.0, 255.0);

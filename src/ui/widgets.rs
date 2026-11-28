@@ -3395,10 +3395,12 @@ pub fn thin_slider(
             Color32::from_black_alpha(40)
         };
         ui.painter().rect_filled(bar, 2.0, track_color);
-        let filled = Rect::from_min_max(
-            bar.min,
-            pos2(bar.left() + bar.width() * shown.clamp(0.0, 1.0), bar.max.y),
-        );
+        // Whole pixels: a playing song's bar then looks the same in every
+        // frame until it grows a pixel, so moving the pointer repaints nothing.
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let right = ((bar.left() + bar.width() * shown.clamp(0.0, 1.0)) * pixels_per_point).round()
+            / pixels_per_point;
+        let filled = Rect::from_min_max(bar.min, pos2(right, bar.max.y));
         let fill = if active { palette.accent } else { palette.text };
         ui.painter().rect_filled(filled, 2.0, fill);
         if active {

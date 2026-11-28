@@ -10,6 +10,7 @@
 mod anim;
 mod canvas;
 mod glyphs;
+mod hold;
 mod hook;
 mod pip;
 mod slots;
@@ -21,7 +22,7 @@ mod windows;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -71,6 +72,10 @@ pub struct Registry {
     anim: anim::Anim,
     images: Rc<RefCell<Images>>,
     wash: Rc<RefCell<wash::Wash>>,
+    record: Rc<RefCell<hold::Record>>,
+    held: RefCell<hold::Held>,
+    /// Counts the plugin's event handlers run, which may change what it draws.
+    generation: Cell<u64>,
     page: RefCell<Option<PanelSlot>>,
     mini: RefCell<Option<MiniSlot>>,
     pip: RefCell<Option<pip::PipSlot>>,
@@ -123,6 +128,43 @@ impl Registry {
     /// Marks that what follows (event handlers) runs between frames.
     pub fn leave_frame(&self) {
         self.anim.leave_frame();
+        self.generation.set(self.generation.get().wrapping_add(1));
+    }
+
+    /// Runs `draw` for `key` (a surface or slot part) in `ui`, or puts its
+    /// last drawing back when that may stand in for it. `draw` answers false
+    /// when the plugin declined to draw.
+    pub fn draw_or_reuse<E>(
+        &self,
+        key: &str,
+        ui: &mut egui::Ui,
+        draw: impl FnOnce(&mut egui::Ui) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        let generation = self.generation.get();
+        if let Some(answer) = self.held.borrow().reuse(key, ui, generation) {
+            return Ok(answer);
+        }
+        self.record.borrow_mut().start();
+        let pending = hold::Held::begin(ui);
+        let outcome = draw(ui);
+        let mut held = self.held.borrow_mut();
+        match &outcome {
+            Ok(answer) => held.keep(
+                key,
+                pending,
+                ui,
+                &self.record.borrow(),
+                generation,
+                self.anim.peek_wanted(),
+                *answer,
+            ),
+            Err(_) => held.forget(key),
+        }
+        outcome
+    }
+
+    pub(super) fn record(&self) -> Rc<RefCell<hold::Record>> {
+        Rc::clone(&self.record)
     }
 
     /// In how many seconds the plugin wants its next frame, when it is
