@@ -1020,6 +1020,35 @@ fn now_playing_getter_gives_a_plain_table_with_only_playback_fields() {
 }
 
 #[test]
+fn now_playing_position_keeps_counting_while_the_track_plays() {
+    let mut observation = full_observation();
+    if let Some(now) = observation.now.as_mut() {
+        now.duration_ms = 600_000;
+        now.position_ms = 1000;
+    }
+    let (runtime, link) = linked(observation.clone());
+    let read = |runtime: &Runtime| -> u32 {
+        runtime
+            .eval("return spotifast.now_playing().position_ms")
+            .expect("position")
+    };
+    let first = read(&runtime);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let later = read(&runtime);
+    assert!(
+        later >= first + 140 && later < first + 1000,
+        "{first} -> {later}"
+    );
+
+    if let Some(now) = observation.now.as_mut() {
+        now.playing = false;
+    }
+    link.observe(observation);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(read(&runtime), 1000, "a paused track stays where it is");
+}
+
+#[test]
 fn now_playing_getter_is_nil_while_nothing_plays() {
     let (runtime, _) = linked(Observation::default());
     let nothing: bool = runtime

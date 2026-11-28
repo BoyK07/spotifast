@@ -4,8 +4,9 @@
 //! tick; getters hand it to Lua as plain tables, and control calls only queue
 //! a [`Control`] that the app turns into one of its existing actions.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use mlua::{Lua, Table};
 
@@ -120,6 +121,8 @@ pub enum Control {
 #[derive(Clone, Default)]
 pub struct Link {
     observed: Rc<RefCell<Observation>>,
+    /// When the player's position in `observed` was read.
+    observed_at: Rc<Cell<Option<Instant>>>,
     controls: Rc<RefCell<Vec<Control>>>,
     panel: PanelState,
     nav: NavState,
@@ -128,6 +131,23 @@ pub struct Link {
 impl Link {
     pub fn observe(&self, observation: Observation) {
         *self.observed.borrow_mut() = observation;
+        self.observed_at.set(Some(Instant::now()));
+    }
+
+    /// The current track with its position carried forward to `at` while it
+    /// plays, so a plugin drawing between observations reads where the song
+    /// is now rather than where it was at the last tick.
+    fn now_at(&self, at: Instant) -> Option<Snapshot> {
+        let mut now = self.observed.borrow().now.clone()?;
+        if now.playing
+            && let Some(since) = self.observed_at.get()
+        {
+            let elapsed =
+                u32::try_from(at.saturating_duration_since(since).as_millis()).unwrap_or(u32::MAX);
+            let end = now.duration_ms.max(now.position_ms);
+            now.position_ms = now.position_ms.saturating_add(elapsed).min(end);
+        }
+        Some(now)
     }
 
     pub fn observed(&self) -> Ref<'_, Observation> {
@@ -242,10 +262,8 @@ pub fn install(lua: &Lua, api: &Table, link: &Link) -> mlua::Result<()> {
         "now_playing",
         lua.create_function(move |lua, ()| {
             state
-                .observed()
-                .now
-                .as_ref()
-                .map(|track| snapshot_table(lua, track))
+                .now_at(Instant::now())
+                .map(|track| snapshot_table(lua, &track))
                 .transpose()
         })?,
     )?;
@@ -361,6 +379,7 @@ fn install_controls(lua: &Lua, api: &Table, link: &Link) -> mlua::Result<()> {
         lua.create_function(move |_, position_ms: f64| {
             let position = position_ms.clamp(0.0, f64::from(u32::MAX)) as u32;
             state.assume(|now| now.position_ms = position);
+            state.observed_at.set(Some(Instant::now()));
             state.push(Control::Seek(position));
             Ok(())
         })?,

@@ -14,6 +14,8 @@ callbacks.
 
 Returns the track table (see [`track_changed`](events.md#track_changed)), or
 `nil` when nothing is playing or loaded.
+While the track plays, `position_ms` is where it is at the moment of the call,
+so a draw callback can follow the song without its own clock.
 
 ```lua
 local track = spotifast.now_playing()
