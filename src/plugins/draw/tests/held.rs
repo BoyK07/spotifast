@@ -142,3 +142,18 @@ fn a_plugin_that_asked_for_no_frame_draws_in_every_frame() {
     let first = runs_after(&mut app, &ctx, 1.0, vec![]);
     assert_eq!(runs_after(&mut app, &ctx, 1.01, vec![]), first + 1);
 }
+
+#[test]
+fn a_draw_that_asked_for_no_frame_is_not_held_by_another_s_request() {
+    let lua = r##"
+        local runs = 0
+        spotifast.overlay(function(ui, painter)
+          runs = runs + 1
+          painter:rect(0, 0, runs, 7, "#ff00ff")
+        end)
+        spotifast.slot.wrap("playbar", function() spotifast.request_repaint(0.5) end)
+    "##;
+    let (mut app, ctx) = started(lua);
+    let first = runs_after(&mut app, &ctx, 1.0, vec![]);
+    assert_eq!(runs_after(&mut app, &ctx, 1.01, vec![]), first + 1);
+}

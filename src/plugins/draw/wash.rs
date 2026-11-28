@@ -70,6 +70,11 @@ pub struct Wash {
 }
 
 impl Wash {
+    /// Whether the wash shows one cover, with none on its way or fading out.
+    pub fn settled(&self) -> bool {
+        self.pending.is_none() && self.previous.is_none()
+    }
+
     /// Paints the wash of the cover at `uri` over `rect` and answers
     /// whether it did. Until a cover's wash is ready the one before it
     /// stays, and nothing is painted when there has been none yet.

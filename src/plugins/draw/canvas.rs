@@ -757,7 +757,7 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                     rect,
                     look,
                 );
-                if !washed {
+                if !washed || !canvas.wash.borrow().settled() {
                     canvas.record.borrow_mut().live();
                 }
                 if let Some(base) = base.filter(|_| !washed) {

@@ -74,12 +74,20 @@ struct State {
     tweens: HashMap<String, Tween>,
     /// Seconds until the next frame that was asked for, if any was.
     wanted: Option<f64>,
+    /// The same, for what the draw being run asked for.
+    wanted_in_draw: Option<f64>,
 }
 
 impl State {
     fn want(&mut self, seconds: f64) {
         let seconds = seconds.clamp(QUICKEST_PACE, SLOWEST_PACE);
         self.wanted = Some(self.wanted.map_or(seconds, |soonest| soonest.min(seconds)));
+        if self.in_frame {
+            self.wanted_in_draw = Some(
+                self.wanted_in_draw
+                    .map_or(seconds, |soonest| soonest.min(seconds)),
+            );
+        }
     }
 }
 
@@ -95,6 +103,7 @@ impl Anim {
         state.now = now;
         state.reduced = reduced;
         state.in_frame = true;
+        state.wanted_in_draw = None;
     }
 
     /// Marks that what follows runs outside a frame.
@@ -196,9 +205,10 @@ impl Anim {
         self.0.borrow_mut().wanted.take()
     }
 
-    /// The same as [`Anim::take_wanted`], leaving the request in place.
-    pub fn peek_wanted(&self) -> Option<f64> {
-        self.0.borrow().wanted
+    /// In how many seconds the draw since [`Anim::begin_frame`] asked for
+    /// its next frame, if it did.
+    pub fn wanted_in_draw(&self) -> Option<f64> {
+        self.0.borrow().wanted_in_draw
     }
 }
 

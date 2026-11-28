@@ -64,6 +64,9 @@ struct Place {
     available: Vec2,
     clip: Rect,
     pixels_per_point: f32,
+    /// Text keeps the glyph atlas places it was laid out with; a smaller
+    /// fill means the atlas was cleared and rebuilt since.
+    atlas_fill: f32,
 }
 
 impl Place {
@@ -74,8 +77,25 @@ impl Place {
             available: ui.available_size(),
             clip: ui.clip_rect(),
             pixels_per_point: ui.ctx().pixels_per_point(),
+            atlas_fill: ui.ctx().fonts(|fonts| fonts.font_atlas_fill_ratio()),
         }
     }
+
+    /// Whether a drawing made at `self` can be shown at `now`.
+    fn holds_at(&self, now: &Self) -> bool {
+        self.layer == now.layer
+            && self.origin == now.origin
+            && self.available == now.available
+            && self.clip == now.clip
+            && self.pixels_per_point == now.pixels_per_point
+            && now.atlas_fill >= self.atlas_fill
+    }
+}
+
+/// Whether what is drawn in `ui` shows as drawn: not while egui only
+/// measures it or fades it in.
+fn shows_plainly(ui: &Ui) -> bool {
+    ui.is_visible() && !ui.is_sizing_pass() && ui.opacity() >= 1.0
 }
 
 struct Drawing {
@@ -124,7 +144,8 @@ impl Held {
             pointer != drawing.pointer && (pointer_over(pointer) || pointer_over(drawing.pointer));
         let reusable = quiet
             && drawing.generation == generation
-            && drawing.place == Place::of(ui)
+            && shows_plainly(ui)
+            && drawing.place.holds_at(&Place::of(ui))
             && now - drawing.drawn_at < due.min(MAX_HOLD)
             && !(pointer_moved && now - drawing.drawn_at >= POINTER_PACE);
         if !reusable {
@@ -178,7 +199,7 @@ impl Held {
         answer: bool,
     ) {
         // Nor is a frame in which egui only measures or still fades it in.
-        if !record.replayable || !ui.is_visible() || ui.is_sizing_pass() || ui.opacity() < 1.0 {
+        if !record.replayable || !shows_plainly(ui) {
             self.drawings.remove(key);
             return;
         }

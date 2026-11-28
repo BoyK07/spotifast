@@ -155,7 +155,7 @@ impl Registry {
                 ui,
                 &self.record.borrow(),
                 generation,
-                self.anim.peek_wanted(),
+                self.anim.wanted_in_draw(),
                 *answer,
             ),
             Err(_) => held.forget(key),
