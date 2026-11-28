@@ -1,0 +1,7 @@
+id = "mini-lyrics"
+name = "Mini player lyrics"
+version = "0.2.0"
+author = "BoyK07"
+description = "Word-synced lyrics in a strip under the Winamp-style mini player (Ctrl+M): the current line fills word by word, neighbouring lines fade, and the strip takes its colours from the cover. Falls back to the track title when there are no synced lyrics."
+api_version = 1
+entry = "main.lua"
