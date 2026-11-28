@@ -579,10 +579,26 @@ fn syntax_error_and_unknown_event_fail_the_plugin_at_load() {
 #[test]
 fn example_hello_plugin_toasts_the_new_track_title() {
     let mut host = PluginHost::default();
-    host.load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
+    host.load_dir(&fixtures_dir());
     assert_eq!(status(&host, "hello"), Status::Running);
     let notices = host.tick(seen(Some(track("spotify:track:1", "Blue Monday", true))));
     assert_eq!(toasts(&notices), ["Now playing: Blue Monday"]);
+}
+
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/fixtures")
+}
+
+#[test]
+fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
+    let mut host = PluginHost::default();
+    host.load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins"));
+    let mut ids: Vec<String> = host.plugins().map(|info| info.id.clone()).collect();
+    ids.sort();
+    assert_eq!(ids, ["mini-lyrics", "spicy-lyrics"]);
+    for id in &ids {
+        assert_eq!(status(&host, id), Status::Running, "{id}");
+    }
 }
 
 fn copy_example(name: &str, to: &Path) {
@@ -598,12 +614,7 @@ fn copy_example(name: &str, to: &Path) {
             }
         }
     }
-    copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(name),
-        &to.join(name),
-    );
+    copy(&fixtures_dir().join(name), &to.join(name));
 }
 
 /// Every ```lua block of the plugin author docs, with the file it is in.

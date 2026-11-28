@@ -53,13 +53,13 @@ current host (plugin API version 1) provides.
 | [Utilities](docs/utilities.md) | `log`, `json`, `text`, `require` |
 | [Sandbox](docs/sandbox.md) | What Lua can and cannot do, every limit |
 | [Publishing](docs/publishing.md) | Packaging and the plugin catalog |
-| [Worked example](docs/example.md) | The `listening-log` plugin, annotated |
+| [Worked example](docs/example.md) | A complete plugin (`listening-log`), annotated |
 
 The plugin catalog format is described in [CATALOG.md](CATALOG.md). Working
-plugins to read: [`hello`](hello) (smallest possible) and
-[`slide-cover`](slide-cover) (a slot wrapper) and
-[`listening-log`](listening-log) (events, storage, settings, a panel, a
-button, a shortcut and a slot).
+plugins to read: [`spicy-lyrics`](spicy-lyrics) and
+[`mini-lyrics`](mini-lyrics), the plugins that ship with Spotifast. The
+smallest possible plugin is in [Getting started](docs/getting-started.md) and
+a complete one in the [worked example](docs/example.md).
 
 ## Conventions in these docs
 
