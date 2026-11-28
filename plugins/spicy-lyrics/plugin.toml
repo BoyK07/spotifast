@@ -1,0 +1,7 @@
+id = "spicy-lyrics"
+name = "Spicy Lyrics"
+version = "0.1.0"
+author = "BoyK07"
+description = "Animated word-by-word lyrics for the lyrics panel and full-screen lyrics: sweeping fill, glow, smooth scrolling, instrumental dots and cover-colour background. An independent plugin inspired by the Spicetify extension Spicy Lyrics."
+api_version = 1
+entry = "main.lua"
