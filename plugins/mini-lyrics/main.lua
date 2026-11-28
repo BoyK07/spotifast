@@ -41,7 +41,12 @@ end)
 load_lyrics()
 
 local function paint_background(painter, info)
-  if not palette then palette = spotifast.cover_palette() end
+  if not palette then
+    palette = spotifast.cover_palette()
+    if palette then
+      for index, colour in ipairs(palette) do palette[index] = lyr.tame(colour, 150) end
+    end
+  end
   local first = palette and palette[1] or "#2b2b3c"
   local second = palette and (palette[2] or palette[1]) or "#1a1a24"
   painter:gradient(0, 0, info.width, info.height, lyr.mix("#08080c", first, 0.5), lyr.mix("#08080c", second, 0.3))
@@ -137,7 +142,7 @@ local function draw_lines(ui, painter, info, track, u)
           local shift_x, x = 0, left
           if width > maxw then
             if index == current then
-              local fit = clamp(maxw / item.w100 * 100, 10 * u, size)
+              local fit = clamp(maxw / item.w100 * 100, 8.8 * u, size)
               size = fit
               width = item.w100 * size / 100
               if width > maxw then
@@ -157,8 +162,15 @@ local function draw_lines(ui, painter, info, track, u)
               goto continue
             end
           end
-          paint_words(painter, item, x, center - size * 0.62, size, progress,
-            lerp(rest, 0.42, active) * edge, bright * edge, shift_x)
+          local dim = lerp(rest, 0.42, active) * edge
+          if width > maxw then
+            -- A scrolling line stays inside the text margins.
+            painter:clip(left, 0, maxw, info.height, function()
+              paint_words(painter, item, x, center - size * 0.62, size, progress, dim, bright * edge, shift_x)
+            end)
+          else
+            paint_words(painter, item, x, center - size * 0.62, size, progress, dim, bright * edge, shift_x)
+          end
         end
       end
       ::continue::

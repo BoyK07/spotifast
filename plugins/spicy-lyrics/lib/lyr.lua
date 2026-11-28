@@ -44,6 +44,16 @@ function M.mix(first, second, t)
   return M.color(M.lerp(r1, r2, t), M.lerp(g1, g2, t), M.lerp(b1, b2, t), 1)
 end
 
+-- `hex` darkened until its brightness is at most `limit` (0..255), so light
+-- text stays readable on it.
+function M.tame(hex, limit)
+  local r, g, b = M.rgba(hex)
+  local luma = 0.299 * r + 0.587 * g + 0.114 * b
+  if luma <= limit then return hex end
+  local k = limit / luma
+  return M.color(r * k, g * k, b * k, 1)
+end
+
 local GAP_FOR_DOTS = 5000
 
 local function words_of(text)

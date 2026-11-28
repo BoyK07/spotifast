@@ -38,7 +38,12 @@ end)
 load_lyrics()
 
 local function cover_colors()
-  if not palette then palette = spotifast.cover_palette() end
+  if not palette then
+    palette = spotifast.cover_palette()
+    if palette then
+      for index, colour in ipairs(palette) do palette[index] = lyr.tame(colour, 150) end
+    end
+  end
   local first = palette and palette[1] or "#4a4a6a"
   local second = palette and (palette[2] or palette[1]) or "#2a2a3a"
   local third = palette and (palette[3] or palette[1]) or "#3a2a4a"
@@ -99,8 +104,9 @@ local function draw_backdrop(painter, info)
     { first, 0.2 + 0.06 * sin(drift), 0.18 + 0.05 * sin(drift * 1.3) },
   }
   for _, blob in ipairs(blobs) do
-    for ring = 0, 19 do
-      painter:circle(blob[2] * width, blob[3] * height, reach * (1 - ring / 20), lyr.fade(blob[1], 0.018))
+    -- Many faint rings, so the glow has no visible steps.
+    for ring = 0, 39 do
+      painter:circle(blob[2] * width, blob[3] * height, reach * (1 - ring / 40), lyr.fade(blob[1], 0.009))
     end
   end
   local track = spotifast.now_playing()
