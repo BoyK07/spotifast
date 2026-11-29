@@ -602,3 +602,42 @@ fn a_plugin_name_with_control_characters_is_cleaned_for_the_person() {
     host.load_dir(&root);
     assert_eq!(host.dialog().expect("dialog").plugin_name, "NiceName (odd)");
 }
+
+#[test]
+fn a_plugin_hides_a_built_in_button_only_while_it_runs() {
+    let mut host = host_with(&[("hider", r#"spotifast.hide("milkdrop")"#)]);
+    assert_eq!(status(&host, "hider"), Status::Running);
+    assert!(host.hides(Builtin::Milkdrop));
+    host.set_enabled("hider", false);
+    assert!(!host.hides(Builtin::Milkdrop));
+    host.set_enabled("hider", true);
+    assert!(host.hides(Builtin::Milkdrop));
+}
+
+#[test]
+fn hiding_an_unknown_part_of_the_app_names_the_ones_that_exist() {
+    let lua = r#"
+        local ok, err = pcall(spotifast.hide, "settings")
+        assert(not ok)
+        assert(tostring(err):find("milkdrop", 1, true))
+        spotifast.toast("refused")
+    "#;
+    let mut host = host_with(&[("greedy", lua)]);
+    assert_eq!(status(&host, "greedy"), Status::Running);
+    assert_eq!(toasts(&mut host), ["refused"]);
+    assert!(!host.hides(Builtin::Milkdrop));
+}
+
+#[test]
+fn the_milkdrop_button_leaves_the_top_bar_while_a_plugin_hides_it() {
+    let label = "MilkDrop visualiser";
+    let (mut app, ctx) = app_with(&[]);
+    frame(&mut app, &ctx, vec![]);
+    let tree = frame(&mut app, &ctx, vec![]).expect("tree");
+    assert!(find(&tree, label).is_some(), "shown without the plugin");
+
+    let (mut app, ctx) = app_with(&[("hide-milkdrop", r#"spotifast.hide("milkdrop")"#)]);
+    frame(&mut app, &ctx, vec![]);
+    let tree = frame(&mut app, &ctx, vec![]).expect("tree");
+    assert!(find(&tree, label).is_none(), "hidden while the plugin runs");
+}
