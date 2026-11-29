@@ -27,12 +27,33 @@ struct Tally {
     causes: HashMap<String, u32>,
     /// Plugin drawings run, by surface or slot part: how many and how long.
     drawn: HashMap<String, (u32, Duration)>,
+    /// Time spent in each [`span`] since the last report.
+    spans: HashMap<&'static str, Duration>,
     /// Plugin drawings put back instead of run.
     reused: HashMap<String, u32>,
 }
 
 thread_local! {
     static TALLY: RefCell<Tally> = RefCell::default();
+}
+
+/// Times the part of a pass from [`span`] to the end of its scope.
+pub struct Span(Option<(&'static str, Instant)>);
+
+/// Starts timing `name`: nested spans count in the outer one too. Without
+/// `SPOTIFAST_PROFILE` it does nothing.
+pub fn span(name: &'static str) -> Span {
+    Span(enabled().then(|| (name, Instant::now())))
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        if let Some((name, started)) = self.0.take() {
+            TALLY.with(|tally| {
+                *tally.borrow_mut().spans.entry(name).or_default() += started.elapsed();
+            });
+        }
+    }
 }
 
 /// Notes a ui pass and why it ran, and logs the last second once one passed.
@@ -105,6 +126,18 @@ fn report(tally: &Tally, over: Duration) -> String {
     for (cause, count) in causes.iter().take(5) {
         let _ = write!(line, " {cause} x{count}");
     }
+    let mut spans: Vec<_> = tally.spans.iter().collect();
+    spans.sort_by(|a, b| a.0.cmp(b.0));
+    if !spans.is_empty() {
+        line.push_str("; ms/pass");
+    }
+    for (name, took) in spans {
+        let _ = write!(
+            line,
+            " {name} {:.2}",
+            took.as_secs_f64() * 1000.0 / f64::from(tally.passes.max(1))
+        );
+    }
     let mut drawn: Vec<_> = tally.drawn.iter().collect();
     drawn.sort_by(|a, b| a.0.cmp(b.0));
     for (key, (count, took)) in drawn {
@@ -145,5 +178,17 @@ mod tests {
             "60 passes/s; woken by surfaces.rs:30 x90 hold.rs:171 x60; \
              Lyrics:panel 4 drawn 2.50 ms, 7 reused; Pip 3 reused"
         );
+    }
+
+    #[test]
+    fn the_report_averages_spans_per_pass() {
+        let mut tally = Tally {
+            passes: 4,
+            ..Tally::default()
+        };
+        tally.spans.insert("logic", Duration::from_millis(10));
+        tally.spans.insert("ui.show", Duration::from_millis(6));
+        let line = report(&tally, Duration::from_secs(1));
+        assert!(line.contains("; ms/pass logic 2.50 ui.show 1.50"), "{line}");
     }
 }

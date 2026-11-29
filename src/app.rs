@@ -14728,6 +14728,8 @@ impl App {
 impl App {
     /// Runs background work with or without a main window.
     pub fn background_frame(&mut self, ctx: &egui::Context) {
+        let _logic = crate::profile::span("logic");
+        let span = crate::profile::span("logic.events");
         if self.autoscroll.cancel_if_unfocused(ctx) {
             self.scrolling.stop();
         }
@@ -14736,6 +14738,8 @@ impl App {
         self.handle_events();
         self.open_pending_link();
         self.handle_media_commands();
+        drop(span);
+        let span = crate::profile::span("logic.power");
         self.sync_power(ctx);
         self.sync_motion(ctx);
         self.handle_tray();
@@ -14743,8 +14747,14 @@ impl App {
         self.handle_dock_menu();
         #[cfg(target_os = "macos")]
         self.handle_notch_commands();
+        drop(span);
+        let span = crate::profile::span("logic.tick");
         self.tick(ctx);
+        drop(span);
+        let span = crate::profile::span("logic.listening");
         self.note_listening();
+        drop(span);
+        let span = crate::profile::span("logic.plugins");
         crate::plugins::tick(self);
         crate::plugins::wake_for_requests(self, ctx);
         crate::plugins::pip_sync(self, ctx);
@@ -14755,7 +14765,11 @@ impl App {
             self.sync_milkdrop(ctx);
             self.sync_milkdrop_pane();
         }
+        drop(span);
+        let span = crate::profile::span("logic.actions");
         self.apply_actions(ctx);
+        drop(span);
+        let span = crate::profile::span("logic.media");
         self.sync_media_controls(ctx);
         self.sync_window_title(ctx);
         self.remember_geometry(ctx);
@@ -14763,6 +14777,7 @@ impl App {
         self.sync_notch_widget(ctx);
         #[cfg(target_os = "macos")]
         self.sync_dock_icon(ctx);
+        drop(span);
         let close_requested = ctx.input(|input| input.viewport().close_requested());
         self.note_close_request(close_requested, self.hides_to_tray());
         self.schedule_next_pass(ctx);
@@ -15106,6 +15121,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         crate::profile::pass(ctx);
+        let span = crate::profile::span("ui.before");
         self.pixels_per_point = ctx.pixels_per_point();
         self.refresh_frame_now();
         self.apply_theme(ctx);
@@ -15143,6 +15159,8 @@ impl App {
             self.lyrics_after_switch = false;
             self.actions.push(Action::SetLyricsFullscreen(true));
         }
+        drop(span);
+        let span = crate::profile::span("ui.show");
         if crate::plugins::pip_window(self) {
             crate::plugins::pip(self, ui);
         } else if self.settings.winamp_window {
@@ -15150,6 +15168,8 @@ impl App {
         } else {
             crate::ui::show(self, ui);
         }
+        drop(span);
+        let span = crate::profile::span("ui.actions");
         crate::plugins::queue_controls(self);
         self.apply_actions(ctx);
         let autoscroll = self.autoscroll.finish(
@@ -15166,13 +15186,18 @@ impl App {
             self.winamp.playlist_scroll = offset;
         }
         self.refresh_frame_now();
+        drop(span);
+        let span = crate::profile::span("ui.media");
         self.sync_media_controls(ctx);
+        drop(span);
+        let span = crate::profile::span("ui.after");
 
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(TOAST_FRAME);
         }
         self.theme_transition.paint(ctx);
         self.frame_now = None;
+        drop(span);
     }
 
     /// How soon the window asks for another frame while signed in.

@@ -92,13 +92,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
+    let span = crate::profile::span("ui.playbar");
     player_bar::show(app, ui);
+    drop(span);
     if app.lyrics_fullscreen.is_some() {
+        let _span = crate::profile::span("ui.fullscreen");
         lyrics::fullscreen(app, ui);
     } else {
         if app.settings.sidebar_visible {
+            let _span = crate::profile::span("ui.sidebar");
             sidebar::show(app, ui);
         }
+        let span = crate::profile::span("ui.panels");
         crate::plugins::panel(app, ui);
         if app.show_queue_panel {
             queue::side_panel(app, ui);
@@ -109,8 +114,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if app.show_friends_panel {
             friends::side_panel(app, ui);
         }
+        drop(span);
+        let _span = crate::profile::span("ui.central");
         central(app, ui);
     }
+    let span = crate::profile::span("ui.overlays");
     keep_room_for_panels(app, ctx);
     devices::popup(app, ctx);
     dialogs::show(app, ctx);
@@ -121,6 +129,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
     caption_buttons(ui, &app.palette, app.locale);
     fastframe_titlebar::resize(ui);
+    drop(span);
 }
 
 /// The main window's narrowest width with these panels open: their least
