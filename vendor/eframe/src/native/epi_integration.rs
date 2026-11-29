@@ -287,6 +287,7 @@ impl EpiIntegration {
 
         let close_requested = raw_input.viewport().close_requested();
 
+        let run_started = Instant::now();
         let is_root_viewport = viewport_ui_cb.is_none();
 
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
@@ -295,6 +296,7 @@ impl EpiIntegration {
                 profiling::scope!("viewport_callback");
                 viewport_ui_cb(ui);
             } else {
+                let app_started = Instant::now();
                 {
                     profiling::scope!("App::logic");
                     app.logic(ui.ctx(), &mut self.frame);
@@ -303,8 +305,13 @@ impl EpiIntegration {
                     profiling::scope!("App::ui");
                     app.ui(ui, &mut self.frame);
                 }
+                super::frame_profile::phase(
+                    super::frame_profile::Phase::App,
+                    app_started.elapsed(),
+                );
             }
         });
+        super::frame_profile::phase(super::frame_profile::Phase::Run, run_started.elapsed());
 
         if is_root_viewport && close_requested {
             let canceled = full_output.viewport_output[&ViewportId::ROOT]
@@ -363,7 +370,9 @@ impl EpiIntegration {
 
         raw_input.time = Some(self.beginning.elapsed().as_secs_f64());
 
+        let hook_started = Instant::now();
         app.raw_input_hook(&self.egui_ctx, &mut raw_input);
+        super::frame_profile::phase(super::frame_profile::Phase::Hook, hook_started.elapsed());
 
         raw_input
     }

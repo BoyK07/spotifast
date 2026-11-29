@@ -814,7 +814,12 @@ impl GlowWinitRunning<'_> {
         let gl_surface = viewport.gl_surface.as_ref().unwrap();
         let egui_winit = viewport.egui_winit.as_mut().unwrap();
 
+        let output_started = std::time::Instant::now();
+        if platform_output.accesskit_update.is_some() {
+            super::frame_profile::accesskit();
+        }
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
+        super::frame_profile::phase(super::frame_profile::Phase::Output, output_started.elapsed());
 
         let compare_started = std::time::Instant::now();
         let unchanged = is_visible

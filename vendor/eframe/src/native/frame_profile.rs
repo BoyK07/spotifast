@@ -24,6 +24,14 @@ pub(crate) enum Phase {
     /// Clearing and drawing the triangles.
     Paint,
     Swap,
+    /// The app's raw-input hook (the app may wait in it).
+    Hook,
+    /// `Context::run_ui` as a whole, the app's closure included.
+    Run,
+    /// The app's logic and ui inside the run.
+    App,
+    /// Handing the platform output (cursor, accesskit, ...) to the window.
+    Output,
 }
 
 #[derive(Default)]
@@ -31,7 +39,8 @@ struct Tally {
     since: Option<Instant>,
     passes: u32,
     painted: u32,
-    phases: [Duration; 5],
+    accesskit: u32,
+    phases: [Duration; 9],
 }
 
 thread_local! {
@@ -44,6 +53,14 @@ pub(crate) fn phase(phase: Phase, took: Duration) {
         return;
     }
     TALLY.with(|tally| tally.borrow_mut().phases[phase as usize] += took);
+}
+
+/// Notes that a pass produced an accesskit tree update.
+pub(crate) fn accesskit() {
+    if !enabled() {
+        return;
+    }
+    TALLY.with(|tally| tally.borrow_mut().accesskit += 1);
 }
 
 /// Ends a pass; `painted` when it drew and presented a frame.
@@ -64,7 +81,7 @@ pub(crate) fn pass(painted: bool) {
             tally.phases[phase as usize].as_secs_f64() * 1000.0 / f64::from(count.max(1))
         };
         log::info!(
-            "eframe profile: {:.0} passes/s, {:.0} painted/s; per pass update {:.2} ms, compare {:.2} ms; per painted frame tessellate {:.2} ms, paint {:.2} ms, swap {:.2} ms",
+            "eframe profile: {:.0} passes/s, {:.0} painted/s; per pass update {:.2} ms, compare {:.2} ms; per painted frame tessellate {:.2} ms, paint {:.2} ms, swap {:.2} ms; per pass inside update: hook {:.2} ms, egui run {:.2} ms (app logic+ui {:.2} ms), platform output {:.2} ms; {:.0} accesskit updates/s",
             f64::from(tally.passes) / over,
             f64::from(tally.painted) / over,
             ms(Phase::Update, tally.passes),
@@ -72,6 +89,11 @@ pub(crate) fn pass(painted: bool) {
             ms(Phase::Tessellate, tally.painted),
             ms(Phase::Paint, tally.painted),
             ms(Phase::Swap, tally.painted),
+            ms(Phase::Hook, tally.passes),
+            ms(Phase::Run, tally.passes),
+            ms(Phase::App, tally.passes),
+            ms(Phase::Output, tally.passes),
+            f64::from(tally.accesskit) / over,
         );
         *tally = Tally {
             since: Some(Instant::now()),

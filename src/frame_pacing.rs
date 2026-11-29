@@ -37,7 +37,9 @@ pub fn native_options(mut options: eframe::NativeOptions) -> eframe::NativeOptio
 /// compositor's, when that is known.
 pub fn begin_pass(input: &mut egui::RawInput) {
     let start = Instant::now();
+    let span = crate::profile::span("pace.dwm_wait");
     wait_for_compositor();
+    drop(span);
     let started = Instant::now();
     PASS_START.with(|cell| cell.set(Some(started)));
     if let Some(time) = input.time.as_mut() {
