@@ -124,7 +124,7 @@ index 3bb1b147..e6cbe373 100644
 +    }
 +}
 diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
-index 7aadf83c..1ab5deb8 100644
+index 7aadf83c..016ddfc3 100644
 --- a/connect/src/spirc.rs
 +++ b/connect/src/spirc.rs
 @@ -14,6 +14,7 @@ use crate::{
@@ -253,7 +253,7 @@ index 7aadf83c..1ab5deb8 100644
              PlayerEvent::EndOfTrack { .. } => {
                  let next_track = self
                      .connect_state
-@@ -1705,6 +1752,17 @@ impl SpircTask {
+@@ -1705,6 +1752,21 @@ impl SpircTask {
      }
  
      fn handle_transfer(&mut self, mut transfer: TransferState) -> Result<(), Error> {
@@ -268,25 +268,44 @@ index 7aadf83c..1ab5deb8 100644
 +                .context
 +                .metadata
 +                .contains_key("lexicon_context_url");
++        if dj_transfer && !self.player.supports_narration() {
++            warn!("ignoring a transfer of Spotify DJ: it is switched off");
++            return Ok(());
++        }
          let mut ctx_uri = match transfer.current_session.context.uri {
              None => Err(SpircError::NoUri("transfer context"))?,
              // can apparently happen when a state is transferred and was started with "uris" via the api
-@@ -1737,9 +1795,11 @@ impl SpircTask {
+@@ -1737,12 +1799,23 @@ impl SpircTask {
  
          match ctx_uri {
              Some(ref uri) => {
 -                self.context_resolver.add(ResolveContext::from_uri(
 -                    uri.clone(),
 -                    &fallback,
-+                let mut context = transfer.current_session.context.clone().unwrap_or_default();
-+                context.uri = Some(uri.clone());
-+                self.context_resolver.clear();
-+                self.context_resolver.add(ResolveContext::from_context(
-+                    context,
-                     ContextType::Default,
-                     ContextAction::Replace,
-                 ));
-@@ -1823,10 +1883,30 @@ impl SpircTask {
+-                    ContextType::Default,
+-                    ContextAction::Replace,
+-                ));
++                if dj_transfer {
++                    let mut context = transfer.current_session.context.clone().unwrap_or_default();
++                    context.uri = Some(uri.clone());
++                    self.context_resolver.clear();
++                    self.context_resolver.add(ResolveContext::from_context(
++                        context,
++                        ContextType::Default,
++                        ContextAction::Replace,
++                    ));
++                } else {
++                    self.context_resolver.add(ResolveContext::from_uri(
++                        uri.clone(),
++                        &fallback,
++                        ContextType::Default,
++                        ContextAction::Replace,
++                    ));
++                }
+             }
+             None => {
+                 let all_tracks = transfer
+@@ -1823,10 +1896,30 @@ impl SpircTask {
              }
          }
  
@@ -318,7 +337,7 @@ index 7aadf83c..1ab5deb8 100644
          self.context_resolver.clear();
  
          self.play_status = SpircPlayStatus::Stopped {};
-@@ -1843,6 +1923,8 @@ impl SpircTask {
+@@ -1843,6 +1936,8 @@ impl SpircTask {
      }
  
      fn handle_stop(&mut self) {
@@ -327,7 +346,7 @@ index 7aadf83c..1ab5deb8 100644
          self.player.stop();
          self.connect_state.update_position(0, self.now_ms());
          self.connect_state.clear_next_tracks();
-@@ -1888,6 +1970,7 @@ impl SpircTask {
+@@ -1888,6 +1983,7 @@ impl SpircTask {
          page: Option<ContextPage>,
          fallback_index: Option<usize>,
      ) -> Result<(), Error> {
@@ -335,7 +354,7 @@ index 7aadf83c..1ab5deb8 100644
          self.connect_state
              .reset_context(if let PlayContext::Uri(ref uri) = cmd.context {
                  ResetContext::WhenDifferent(uri)
-@@ -1955,8 +2038,7 @@ impl SpircTask {
+@@ -1955,8 +2051,7 @@ impl SpircTask {
              self.connect_state.set_repeat_track(options.repeat_track);
          }
  
@@ -345,7 +364,7 @@ index 7aadf83c..1ab5deb8 100644
              if let Some(index) = index {
                  self.connect_state.set_current_track(index)?;
              } else {
-@@ -2095,11 +2177,11 @@ impl SpircTask {
+@@ -2095,11 +2190,11 @@ impl SpircTask {
      fn handle_pause(&mut self) {
          match self.play_status {
              SpircPlayStatus::Playing {
@@ -359,7 +378,7 @@ index 7aadf83c..1ab5deb8 100644
                  self.connect_state
                      .update_position(position_ms, self.now_ms());
                  self.play_status = SpircPlayStatus::Paused {
-@@ -2116,6 +2198,7 @@ impl SpircTask {
+@@ -2116,6 +2211,7 @@ impl SpircTask {
      }
  
      fn handle_seek(&mut self, position_ms: u32) {
@@ -367,7 +386,7 @@ index 7aadf83c..1ab5deb8 100644
          let duration = self.connect_state.player().duration;
          if i64::from(position_ms) > duration {
              warn!("tried to seek to {position_ms}ms of {duration}ms");
-@@ -2146,8 +2229,10 @@ impl SpircTask {
+@@ -2146,8 +2242,10 @@ impl SpircTask {
      }
  
      fn handle_shuffle(&mut self, shuffle: bool) -> Result<(), Error> {
@@ -380,7 +399,7 @@ index 7aadf83c..1ab5deb8 100644
      }
  
      fn handle_repeat_context(&mut self, repeat: bool) -> Result<(), Error> {
-@@ -2254,7 +2339,15 @@ impl SpircTask {
+@@ -2254,7 +2352,15 @@ impl SpircTask {
          }
  
          if let Some(track_id) = self.connect_state.preview_next_track() {
@@ -397,7 +416,7 @@ index 7aadf83c..1ab5deb8 100644
          }
      }
  
-@@ -2267,6 +2360,29 @@ impl SpircTask {
+@@ -2267,6 +2373,29 @@ impl SpircTask {
      }
  
      fn add_autoplay_resolving_when_required(&mut self) {
@@ -427,7 +446,7 @@ index 7aadf83c..1ab5deb8 100644
          let require_load_new = !self
              .connect_state
              .has_next_tracks(Some(CONTEXT_FETCH_THRESHOLD))
-@@ -2301,6 +2417,7 @@ impl SpircTask {
+@@ -2301,6 +2430,7 @@ impl SpircTask {
      }
  
      fn handle_next(&mut self, track_uri: Option<String>) -> Result<(), Error> {
@@ -435,7 +454,7 @@ index 7aadf83c..1ab5deb8 100644
          let continue_playing = self.connect_state.is_playing();
  
          let current_uri = self.connect_state.current_track(|t| &t.uri);
-@@ -2322,7 +2439,7 @@ impl SpircTask {
+@@ -2322,7 +2452,7 @@ impl SpircTask {
  
          if has_next_track {
              self.add_autoplay_resolving_when_required();
@@ -444,7 +463,7 @@ index 7aadf83c..1ab5deb8 100644
          } else {
              info!("Not playing next track because there are no more tracks left in queue.");
              self.handle_stop();
-@@ -2445,6 +2562,14 @@ impl SpircTask {
+@@ -2445,6 +2575,14 @@ impl SpircTask {
      }
  
      fn position(&mut self) -> u32 {
@@ -459,7 +478,7 @@ index 7aadf83c..1ab5deb8 100644
          match self.play_status {
              SpircPlayStatus::Stopped => 0,
              SpircPlayStatus::LoadingPlay { position_ms }
-@@ -2457,6 +2582,17 @@ impl SpircTask {
+@@ -2457,6 +2595,17 @@ impl SpircTask {
      }
  
      fn load_track(&mut self, start_playing: bool, position_ms: u32) -> Result<(), Error> {
@@ -477,7 +496,7 @@ index 7aadf83c..1ab5deb8 100644
          if self.connect_state.current_track(MessageField::is_none) {
              debug!("current track is none, stopping playback");
              self.handle_stop();
-@@ -2465,7 +2601,11 @@ impl SpircTask {
+@@ -2465,7 +2614,11 @@ impl SpircTask {
  
          let current_uri = self.connect_state.current_track(|t| &t.uri);
          let id = SpotifyUri::from_uri(current_uri)?;
@@ -490,8 +509,12 @@ index 7aadf83c..1ab5deb8 100644
  
          self.connect_state
              .update_position(position_ms, self.now_ms());
-@@ -2482,8 +2622,19 @@ impl SpircTask {
+@@ -2480,10 +2633,23 @@ impl SpircTask {
+     }
+ 
      async fn notify(&mut self) -> Result<(), Error> {
++        self.connect_state
++            .set_dj_support(self.player.supports_narration());
          self.prefetch_upcoming_tracks();
          self.connect_state.set_status(&self.play_status);
 +        let dj = self.connect_state.is_active() && self.connect_state.is_dj();
@@ -1740,10 +1763,10 @@ index f7d15566..1bd75d3f 100644
  mod symphonia_util;
 diff --git a/playback/src/narration.rs b/playback/src/narration.rs
 new file mode 100644
-index 00000000..5ae64fae
+index 00000000..fd8a33cd
 --- /dev/null
 +++ b/playback/src/narration.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,366 @@
 +//! Optional Spotify narration on the existing decoder/output path.
 +//!
 +//! This implementation uses librespot's packet positions and normalization;
@@ -1766,6 +1789,18 @@ index 00000000..5ae64fae
 +use symphonia::core::probe::Hint;
 +
 +type Decoder = Box<dyn AudioDecoder + Send>;
++
++static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// Lets the player take part in Spotify DJ sessions. Off by default: the
++/// device then does not tell Spotify it can play the DJ.
++pub fn set_enabled(enabled: bool) {
++    ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
++}
++
++pub fn enabled() -> bool {
++    ENABLED.load(std::sync::atomic::Ordering::Relaxed)
++}
 +
 +#[derive(Clone, PartialEq)]
 +struct Script {
@@ -2099,7 +2134,7 @@ index 00000000..5ae64fae
 +    }
 +}
 diff --git a/playback/src/player.rs b/playback/src/player.rs
-index 5ce7bd1d..a7ca16c4 100644
+index 5ce7bd1d..acbfc34a 100644
 --- a/playback/src/player.rs
 +++ b/playback/src/player.rs
 @@ -33,6 +33,7 @@ use crate::{
@@ -2229,7 +2264,7 @@ index 5ce7bd1d..a7ca16c4 100644
      }
  
 +    pub fn supports_narration(&self) -> bool {
-+        self.supports_narration
++        self.supports_narration && crate::narration::enabled()
 +    }
 +
 +    pub fn emit_dj_state(&self, context_uri: Option<String>, next_set: Option<DjSet>) {

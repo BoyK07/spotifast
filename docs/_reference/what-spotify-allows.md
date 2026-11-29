@@ -246,7 +246,7 @@ The Web API and librespot do not provide these features:
   engine that follows Spotify's DJ session and plays its spoken parts, on
   this computer's player only (not Soloist). See
   [librespot issue #1604](https://github.com/librespot-org/librespot/issues/1604)
-  and the [plugin documentation](https://github.com/BoyK07/spotifast/blob/main/plugins/docs/dj.md).
+  and `plugins/docs/dj.md` in the repository.
 - **Lossless through librespot.** librespot does not receive lossless streams.
   The optional [Soloist player](/soloist/) uses Spotify's own implementation.
   Its API does not report the delivered format or expose raw audio for

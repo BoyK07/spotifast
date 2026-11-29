@@ -1763,6 +1763,10 @@ impl SpircTask {
                 .context
                 .metadata
                 .contains_key("lexicon_context_url");
+        if dj_transfer && !self.player.supports_narration() {
+            warn!("ignoring a transfer of Spotify DJ: it is switched off");
+            return Ok(());
+        }
         let mut ctx_uri = match transfer.current_session.context.uri {
             None => Err(SpircError::NoUri("transfer context"))?,
             // can apparently happen when a state is transferred and was started with "uris" via the api
@@ -1795,14 +1799,23 @@ impl SpircTask {
 
         match ctx_uri {
             Some(ref uri) => {
-                let mut context = transfer.current_session.context.clone().unwrap_or_default();
-                context.uri = Some(uri.clone());
-                self.context_resolver.clear();
-                self.context_resolver.add(ResolveContext::from_context(
-                    context,
-                    ContextType::Default,
-                    ContextAction::Replace,
-                ));
+                if dj_transfer {
+                    let mut context = transfer.current_session.context.clone().unwrap_or_default();
+                    context.uri = Some(uri.clone());
+                    self.context_resolver.clear();
+                    self.context_resolver.add(ResolveContext::from_context(
+                        context,
+                        ContextType::Default,
+                        ContextAction::Replace,
+                    ));
+                } else {
+                    self.context_resolver.add(ResolveContext::from_uri(
+                        uri.clone(),
+                        &fallback,
+                        ContextType::Default,
+                        ContextAction::Replace,
+                    ));
+                }
             }
             None => {
                 let all_tracks = transfer
@@ -2620,6 +2633,8 @@ impl SpircTask {
     }
 
     async fn notify(&mut self) -> Result<(), Error> {
+        self.connect_state
+            .set_dj_support(self.player.supports_narration());
         self.prefetch_upcoming_tracks();
         self.connect_state.set_status(&self.play_status);
         let dj = self.connect_state.is_active() && self.connect_state.is_dj();

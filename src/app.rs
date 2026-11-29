@@ -493,6 +493,8 @@ pub struct App {
     pub soloist_onboarding: crate::settings::SoloistOnboarding,
     pub soloist_key: String,
     pub soloist_device_id: Option<String>,
+    /// The DJ was switched on at the last plugin tick.
+    dj_was_enabled: bool,
     pub soloist_update: Option<String>,
     soloist_select: bool,
     /// When `soloist_status` last became what it is now.
@@ -1286,6 +1288,7 @@ impl App {
             soloist_onboarding,
             soloist_key: String::new(),
             soloist_device_id: None,
+            dj_was_enabled: false,
             soloist_update: None,
             soloist_select: false,
             soloist_status_at: Instant::now(),
@@ -2007,6 +2010,20 @@ impl App {
             active,
             narrating: active && self.local.narrating,
             can_next_set: active && self.local.dj_next_set.is_some(),
+        }
+    }
+
+    /// Follows the plugin switch: the engine takes part in DJ sessions only
+    /// while it is on, and switching it off ends a DJ that still plays.
+    pub fn sync_dj_switch(&mut self) {
+        let enabled = self.dj_enabled();
+        librespot_playback::narration::set_enabled(enabled);
+        if std::mem::replace(&mut self.dj_was_enabled, enabled) && !enabled {
+            let playing = self.local.dj_context.is_some()
+                && matches!(self.local.playback, Playback::Playing | Playback::Loading);
+            if playing {
+                self.backend.player(PlayerCommand::Toggle);
+            }
         }
     }
 
@@ -10709,8 +10726,11 @@ impl App {
         self.queue_shuffle_pending = None;
         // The DJ picks its own order, and only this computer's player can
         // play it, whichever device was playing before.
-        let dj = self.dj_enabled()
-            && request.context_uri.as_deref() == Some(crate::made_for_you::DJ_URI);
+        let dj = request.context_uri.as_deref() == Some(crate::made_for_you::DJ_URI);
+        if dj && !self.dj_enabled() {
+            self.clear_play_pending();
+            return;
+        }
         let shuffle_first = shuffle_first && !dj;
         if shuffle_first {
             self.shuffle_wanted = true;
@@ -10781,11 +10801,7 @@ impl App {
             shuffle: shuffle.then_some(true),
             at: Instant::now(),
         });
-        let target = if dj && self.local_ready {
-            Target::Local
-        } else {
-            self.target()
-        };
+        let target = if dj { Target::Local } else { self.target() };
         self.queue_start_pending = Some(target.clone());
         // Held for Soloist, never handed to the built-in player meanwhile.
         if self.soloist_waiting() && !dj {
@@ -25552,8 +25568,12 @@ mod tests {
     }
 
     fn app_with_dj_plugin(on: bool) -> App {
-        let root =
-            std::env::temp_dir().join(format!("spotifast-dj-plugin-{}-{on}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "spotifast-dj-plugin-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let folder = root.join("djswitch");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -25584,7 +25604,18 @@ entry = \"main.lua\"
         let mut app = app_with_dj_plugin(false);
         assert!(!app.dj_enabled());
         app.apply(Action::PlayDj, &ctx);
-        assert!(app.backend.take_player_commands().is_empty());
+        app.apply(
+            Action::PlayContext {
+                uri: crate::made_for_you::DJ_URI.into(),
+                offset_uri: None,
+                offset_index: None,
+            },
+            &ctx,
+        );
+        assert!(
+            app.backend.take_player_commands().is_empty(),
+            "the DJ's playlist does not play without the plugin"
+        );
 
         let mut app = app_with_dj_plugin(true);
         assert!(app.dj_enabled());
@@ -25627,6 +25658,25 @@ entry = \"main.lua\"
             .collect();
         assert_eq!(loads.len(), 1, "the built-in player got the DJ");
         assert!(loads[0].shuffle.is_none());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn switching_the_dj_plugin_off_pauses_a_dj_that_still_plays() {
+        let mut app = app_with_dj_plugin(true);
+        app.sync_dj_switch();
+        app.local.dj_context = Some(crate::made_for_you::DJ_URI.into());
+        app.local.playback = Playback::Playing;
+        app.sync_dj_switch();
+        assert!(app.backend.take_player_commands().is_empty());
+        app.plugins.set_enabled("djswitch", false);
+        app.sync_dj_switch();
+        assert!(matches!(
+            app.backend.take_player_commands().as_slice(),
+            [PlayerCommand::Toggle]
+        ));
+        app.sync_dj_switch();
+        assert!(app.backend.take_player_commands().is_empty(), "once only");
         app.backend.shutdown();
     }
 

@@ -677,7 +677,7 @@ impl Player {
     }
 
     pub fn supports_narration(&self) -> bool {
-        self.supports_narration
+        self.supports_narration && crate::narration::enabled()
     }
 
     pub fn emit_dj_state(&self, context_uri: Option<String>, next_set: Option<DjSet>) {

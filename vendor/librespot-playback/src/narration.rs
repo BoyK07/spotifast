@@ -21,6 +21,18 @@ use symphonia::core::probe::Hint;
 
 type Decoder = Box<dyn AudioDecoder + Send>;
 
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets the player take part in Spotify DJ sessions. Off by default: the
+/// device then does not tell Spotify it can play the DJ.
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone, PartialEq)]
 struct Script {
     request: TtsRequest,

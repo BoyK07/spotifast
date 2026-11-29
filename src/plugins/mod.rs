@@ -291,6 +291,7 @@ pub fn tick(app: &mut App) {
         let notices = app.plugins.take_notices();
         settle(app, notices);
     }
+    app.sync_dj_switch();
     app.plugins.set_proxy(&app.applied_proxy);
     app.plugins.set_runtime(&app.backend.art().runtime());
     app.plugins.fetch_wanted_catalog();
