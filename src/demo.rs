@@ -13945,6 +13945,16 @@ mod tests {
     #[test]
     fn a_profile_page_lists_public_playlists_that_open() {
         let (ctx, mut app) = accessible_app("profile-playlists");
+        let plugins =
+            std::env::temp_dir().join(format!("spotifast-profiles-{}", std::process::id()));
+        let dir = plugins.join("profiles");
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["plugin.toml", "main.lua"] {
+            let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/profiles");
+            std::fs::copy(from.join(file), dir.join(file)).unwrap();
+        }
+        app.plugins.load_dir(&plugins);
+        assert!(app.profiles_enabled());
         app.open(Page::User("friend".into()));
         app.user_pages.get_mut("friend").unwrap().profile = Loadable::Loaded(sample_profile());
         view_frame(&ctx, &mut app, vec![], user_view);
