@@ -15,6 +15,7 @@ use egui::{
 use mlua::{AnyUserData, FromLua, Function, Lua, Table, UserDataMethods, UserDataRegistry, Value};
 
 use super::Registry;
+use super::blur_atlas;
 use super::glyphs::{self, Fade, Sweep};
 use super::hold::Record;
 use super::value::{self, color_or, font_size, number, numbers};
@@ -267,6 +268,26 @@ fn font(size: f32, bold: Option<bool>, weight: Option<&str>) -> mlua::Result<egu
             )));
         }
     })
+}
+
+/// `galley` at `at` blurred by `radius` points from the blurred glyphs'
+/// texture, shaped by `look`; `None` when those glyphs are not ready.
+fn blurred_text(
+    ctx: &egui::Context,
+    galley: &egui::Galley,
+    at: egui::Pos2,
+    look: &glyphs::Look,
+    radius: f32,
+) -> Option<egui::epaint::Mesh> {
+    let quads = glyphs::texel_quads(galley, at);
+    let atlas = blur_atlas::of(ctx);
+    let mut atlas = atlas
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (texture, quads) = atlas.blurred(ctx, &quads, radius)?;
+    let mut mesh = glyphs::shaped(quads, at, look);
+    mesh.texture_id = texture;
+    Some(mesh)
 }
 
 /// What `painter:text` does to the text beyond drawing it.
@@ -684,14 +705,33 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                     scale: effects.scale,
                     pivot: glyphs::pivot(at, size, effects.origin),
                 };
-                let mesh = glyphs::mesh(&galley, at, texture, &look);
+                // The sharp text is only made into a mesh when it is drawn, or
+                // when a blur has to be made of copies of it.
+                let sharp = || glyphs::mesh(&galley, at, texture, &look);
+                let mut made = None;
+                let ctx = canvas.ui.ctx();
                 if let Some((radius, tint)) = effects.glow {
-                    painter.add(Shape::mesh(glyphs::soften(&mesh, radius, Some(tint))));
+                    let glow = match blurred_text(ctx, &galley, at, &look, radius) {
+                        Some(mut glow) => {
+                            for vertex in &mut glow.vertices {
+                                // The glow follows how visible the text is there.
+                                vertex.color =
+                                    tint.gamma_multiply(f32::from(vertex.color.a()) / 255.0);
+                            }
+                            glow
+                        }
+                        None => glyphs::soften(made.get_or_insert_with(sharp), radius, Some(tint)),
+                    };
+                    painter.add(Shape::mesh(glow));
                 }
                 if effects.blur < 0.3 {
-                    painter.add(Shape::mesh(mesh));
+                    painter.add(Shape::mesh(made.unwrap_or_else(sharp)));
                 } else {
-                    painter.add(Shape::mesh(glyphs::soften(&mesh, effects.blur, None)));
+                    let soft = match blurred_text(ctx, &galley, at, &look, effects.blur) {
+                        Some(soft) => soft,
+                        None => glyphs::soften(made.get_or_insert_with(sharp), effects.blur, None),
+                    };
+                    painter.add(Shape::mesh(soft));
                 }
                 Ok((size.x, size.y))
             })

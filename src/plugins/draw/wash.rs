@@ -67,6 +67,15 @@ pub struct Wash {
     /// that fades in from `arrived` on the app clock.
     previous: Option<TextureHandle>,
     arrived: f64,
+    /// The texture coordinates of the grid for one drift and warp, which a
+    /// wash held still asks for again and again.
+    flow: Option<Flow>,
+}
+
+struct Flow {
+    time: u64,
+    warp: u32,
+    uvs: Vec<Vec2>,
 }
 
 impl Wash {
@@ -147,20 +156,49 @@ impl Wash {
             self.previous = None;
         }
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let (time, warp) = (options.time.to_bits(), options.warp.to_bits());
+        let flow = match self.flow.take() {
+            Some(flow) if flow.time == time && flow.warp == warp => flow,
+            _ => Flow {
+                time,
+                warp,
+                uvs: flowed(&options),
+            },
+        };
         if let Some(previous) = &self.previous {
-            painter.add(grid(rect, previous.id(), &options, 1.0));
+            painter.add(grid(rect, previous.id(), &flow.uvs, &options, 1.0));
             ctx.request_repaint_after(Duration::from_millis(33));
         }
-        painter.add(grid(rect, texture.id(), &options, shown));
+        painter.add(grid(rect, texture.id(), &flow.uvs, &options, shown));
+        self.flow = Some(flow);
         true
     }
 }
 
-/// The wash texture stretched over `rect`, its colours pushed around by the
-/// noise at `options.time`.
-fn grid(rect: Rect, texture: egui::TextureId, options: &Options, opacity: f32) -> Mesh {
-    let mut mesh = Mesh::with_texture(texture);
+/// Where in the texture every point of the grid takes its colour from, at
+/// the drift of `options.time`, row by row.
+fn flowed(options: &Options) -> Vec<Vec2> {
     let drift = (options.time.clamp(-MAX_CLOCK, MAX_CLOCK) * 0.05) as f32;
+    let mut uvs = Vec::with_capacity((ROWS + 1) * (COLUMNS + 1));
+    for row in 0..=ROWS {
+        for column in 0..=COLUMNS {
+            let at = vec2(column as f32 / COLUMNS as f32, row as f32 / ROWS as f32);
+            uvs.push(warped(at, drift, options.warp));
+        }
+    }
+    uvs
+}
+
+/// The wash texture stretched over `rect` with the texture coordinates in
+/// `uvs` (from [`flowed`]).
+fn grid(
+    rect: Rect,
+    texture: egui::TextureId,
+    uvs: &[Vec2],
+    options: &Options,
+    opacity: f32,
+) -> Mesh {
+    let mut mesh = Mesh::with_texture(texture);
     for row in 0..=ROWS {
         for column in 0..=COLUMNS {
             let at = vec2(column as f32 / COLUMNS as f32, row as f32 / ROWS as f32);
@@ -169,7 +207,7 @@ fn grid(rect: Rect, texture: egui::TextureId, options: &Options, opacity: f32) -
             let grey = (light.clamp(0.0, 1.0) * opacity * 255.0).round() as u8;
             mesh.vertices.push(Vertex {
                 pos: rect.min + at * rect.size(),
-                uv: warped(at, drift, options.warp).to_pos2(),
+                uv: uvs[row * (COLUMNS + 1) + column].to_pos2(),
                 color: Color32::from_rgba_premultiplied(
                     grey,
                     grey,
@@ -418,7 +456,14 @@ mod tests {
     #[test]
     fn the_grid_covers_the_region_and_dims_with_brightness_and_opacity() {
         let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(320.0, 180.0));
-        let mesh = grid(rect, egui::TextureId::default(), &Options::default(), 1.0);
+        let uvs = flowed(&Options::default());
+        let mesh = grid(
+            rect,
+            egui::TextureId::default(),
+            &uvs,
+            &Options::default(),
+            1.0,
+        );
         assert_eq!(mesh.vertices.len(), (COLUMNS + 1) * (ROWS + 1));
         assert_eq!(mesh.indices.len(), COLUMNS * ROWS * 6);
         assert_eq!(mesh.vertices[0].pos, rect.min);
@@ -429,7 +474,13 @@ mod tests {
             mesh.vertices[0].color.r() < middle.r(),
             "corners are darker"
         );
-        let faint = grid(rect, egui::TextureId::default(), &Options::default(), 0.5);
+        let faint = grid(
+            rect,
+            egui::TextureId::default(),
+            &uvs,
+            &Options::default(),
+            0.5,
+        );
         assert_eq!(faint.vertices[0].color.a(), 128);
     }
 }

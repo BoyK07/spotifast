@@ -69,10 +69,11 @@ pub struct Look {
     pub pivot: Pos2,
 }
 
-#[derive(Clone, Copy)]
-struct Quad {
-    pos: Rect,
-    uv: Rect,
+/// One glyph: where it goes and where on a texture it comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quad {
+    pub pos: Rect,
+    pub uv: Rect,
 }
 
 /// The glyph quads of `galley` placed at `at`, with texture coordinates as
@@ -82,6 +83,19 @@ fn quads(galley: &Galley, at: Pos2, texture: [usize; 2]) -> Vec<Quad> {
         1.0 / texture[0].max(1) as f32,
         1.0 / texture[1].max(1) as f32,
     );
+    let mut quads = texel_quads(galley, at);
+    for quad in &mut quads {
+        quad.uv = Rect::from_min_max(
+            (quad.uv.min.to_vec2() * texel).to_pos2(),
+            (quad.uv.max.to_vec2() * texel).to_pos2(),
+        );
+    }
+    quads
+}
+
+/// The glyph quads of `galley` placed at `at`, with texture coordinates in
+/// texels of the font texture.
+pub fn texel_quads(galley: &Galley, at: Pos2) -> Vec<Quad> {
     let mut quads = Vec::new();
     for row in &galley.rows {
         let origin = at + row.pos.to_vec2();
@@ -97,10 +111,7 @@ fn quads(galley: &Galley, at: Pos2, texture: [usize; 2]) -> Vec<Quad> {
             let (first, last) = (corners[0], corners[3]);
             quads.push(Quad {
                 pos: Rect::from_min_max(origin + first.pos.to_vec2(), origin + last.pos.to_vec2()),
-                uv: Rect::from_min_max(
-                    (first.uv.to_vec2() * texel).to_pos2(),
-                    (last.uv.to_vec2() * texel).to_pos2(),
-                ),
+                uv: Rect::from_min_max(first.uv, last.uv),
             });
         }
     }
@@ -152,7 +163,13 @@ fn blend(from: Color32, to: Color32, t: f32) -> Color32 {
 /// The text of `galley` at `at` as a mesh on the font texture, coloured and
 /// shaped by `look`.
 pub fn mesh(galley: &Galley, at: Pos2, texture: [usize; 2], look: &Look) -> Mesh {
-    let mut quads = quads(galley, at, texture);
+    shaped(quads(galley, at, texture), at, look)
+}
+
+/// `quads` (text laid out at `at`) as a mesh, coloured and shaped by `look`.
+/// The mesh is on the font texture; a caller with quads on another texture
+/// sets the mesh's texture.
+pub fn shaped(mut quads: Vec<Quad>, at: Pos2, look: &Look) -> Mesh {
     if let Some(sweep) = look.sweep {
         let start = if sweep.vertical { at.y } else { at.x };
         cut(&mut quads, !sweep.vertical, start + sweep.from);

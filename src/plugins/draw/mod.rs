@@ -8,6 +8,7 @@
 //! and cache.
 
 mod anim;
+mod blur_atlas;
 mod canvas;
 mod glyphs;
 mod hold;
