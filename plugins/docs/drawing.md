@@ -133,7 +133,7 @@ end)
 ## Mini-player window
 
 ```lua
-spotifast.mini.set(height, fn)
+spotifast.mini.set(height, fn, options)
 spotifast.mini.open()
 spotifast.mini.close()
 spotifast.mini.toggle()
@@ -153,6 +153,35 @@ before your callback draws.
   only from its own code (a page, panel, shortcut or button).
 - Open or closed is remembered across restarts.
 - `open` raises an error when no mini window is registered.
+
+### In the skin's frame
+
+`options` is a table, or `nil`. `{ frame = true, title = "Lyrics" }` puts
+the window in the skin's own frame, the generic window `gen.bmp` draws, as
+Winamp framed the windows of its plugins:
+
+- The title bar spells `title` (at most 24 characters) in the skin's
+  letters; only A to Z show, anything else is a gap. Dragging the bar moves
+  the player, and its close button closes the window as `close()` would.
+- Your callback gets only the inside: 19 skin pixels narrower than the
+  player (256 of 275) and 34 lower than `height`, which is at least 58 for
+  a framed window. `info.width` and `info.height` are that inside.
+- The inside is filled with the skin's playlist background, and
+  `info.skin` describes the skin, from its `pledit.txt` (with Winamp's own
+  colours where a skin has none):
+
+| Field | Meaning |
+|---|---|
+| `text` | Colour of the playlist's rows, `#rrggbb` |
+| `current` | Colour of the row playing |
+| `background` | The playlist's background |
+| `selected` | Behind a selected row |
+| `font` | `"skin"` once the playlist's face is ready, else `"app"`; pass it as the `font` of `painter:text` and `painter:text_size` |
+
+The playlist's face comes in one weight, so `weight` and `bold` do nothing
+with `font = "skin"`. The first frame after the player opens draws with
+`"app"` while the face is installed; measure again when `info.skin.font`
+changes. Without the frame, `info.skin` is `nil`.
 
 ```lua
 spotifast.mini.set(40, function(ui, painter, info)
@@ -324,8 +353,8 @@ corners (0 to 255).
 | `painter:circle_stroke(x, y, radius, color [, width])` | Circle outline |
 | `painter:line(x1, y1, x2, y2, color [, width])` | |
 | `painter:gradient(x, y, w, h, top, bottom)` | Vertical gradient between two colours |
-| `painter:text(x, y, text [, opts])` | Returns `width, height` of the drawn text. `opts`: `size` (default 14), `bold`, `weight`, `align` (`"left"`, `"center"` or `"right"` of `x`), `color` (default: the theme's text colour), and the effects under [Shaped text](#shaped-text) |
-| `painter:text_size(text [, size, weight])` | Returns `width, height` without drawing. `weight` is a weight name, or `true` for bold |
+| `painter:text(x, y, text [, opts])` | Returns `width, height` of the drawn text. `opts`: `size` (default 14), `bold`, `weight`, `font` (`"app"`, the default, or `"skin"`; see [In the skin's frame](#in-the-skins-frame)), `align` (`"left"`, `"center"` or `"right"` of `x`), `color` (default: the theme's text colour), and the effects under [Shaped text](#shaped-text) |
+| `painter:text_size(text [, size, weight, font])` | Returns `width, height` without drawing. `weight` is a weight name, or `true` for bold; `font` as for `painter:text` |
 | `painter:fade(clear_above, solid_from, solid_to, clear_below, fn)` | Runs `fn()` with text fading out towards the top and bottom; see [Shaped text](#shaped-text) |
 | `painter:shadow(x, y, w, h [, opts])` | A soft shadow of a rectangle, to draw before what casts it. `opts`: `radius`, `blur` (default 16), `spread`, `x`, `y` (offset), `color` |
 | `painter:wash(x, y, w, h [, opts])` | The current cover as a soft, slowly flowing wash of its colours; see [Cover wash](#cover-wash) |

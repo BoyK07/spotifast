@@ -303,6 +303,10 @@ impl Runtime {
         self.draw.mini_height()
     }
 
+    pub fn mini_frame(&self) -> Option<String> {
+        self.draw.mini_frame()
+    }
+
     pub fn pip_options(&self) -> Option<draw::PipOptions> {
         self.draw.pip_options()
     }
@@ -343,6 +347,7 @@ impl Runtime {
             palette,
             art,
             now_art,
+            skin,
         } = target;
         self.draw.draw_or_reuse(key, ui, |ui| {
             self.draw.begin_frame(ui.ctx());
@@ -352,6 +357,7 @@ impl Runtime {
                 palette,
                 art,
                 now_art,
+                skin,
             };
             match draw::call(&self.lua, function, target, &self.draw, part) {
                 Err(_) if self.guard.timed_out.get() && self.forgive_slow_draw(Instant::now()) => {

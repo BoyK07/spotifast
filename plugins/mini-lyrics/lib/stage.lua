@@ -34,17 +34,35 @@ local DOT_GLOW = motion.curve({ 0, 0.6, 1 }, { 0, 1, 1 })
 local DOT_OPACITY = motion.curve({ 0, 0.6, 1 }, { 0.35, 1, 1 })
 local LINE_GLOW = motion.curve({ 0, 0.5, 1 }, { 0, 1, 0 })
 
-local white_cache = {}
-local function white(alpha)
+-- Colours as "#rrggbbaa" strings, made once per colour and level.
+local tint_cache = {}
+local function tint(rgb, alpha)
   local level = floor(clamp(alpha, 0, 1) * 255 + 0.5)
-  local colour = white_cache[level]
+  local by_level = tint_cache[rgb]
+  if not by_level then
+    by_level = {}
+    tint_cache[rgb] = by_level
+  end
+  local colour = by_level[level]
   if not colour then
-    colour = string.format("#ffffff%02x", level)
-    white_cache[level] = colour
+    colour = string.format("#%s%02x", rgb, level)
+    by_level[level] = colour
   end
   return colour
 end
+local function white(alpha) return tint("ffffff", alpha) end
 M.white = white
+
+-- The colours and face of the drawing under way, from the area's options:
+-- `ink` for words not sung yet, `lit` for sung ones, `hover` behind a row
+-- under the pointer, `font` for `painter:text`.
+local ink_rgb, lit_rgb, hover_rgb, hover_alpha, face = "ffffff", "ffffff", "ffffff", 0.1, nil
+local function ink(alpha) return tint(ink_rgb, alpha) end
+local function lit_ink(alpha) return tint(lit_rgb, alpha) end
+local function rgb_of(colour, fallback)
+  if type(colour) == "string" and colour:match("^#%x%x%x%x%x%x") then return colour:sub(2, 7):lower() end
+  return fallback
+end
 
 local Stage = {}
 Stage.__index = Stage
@@ -60,14 +78,29 @@ function Stage:set(model)
   self.hover = nil
 end
 
+-- Measures of the face in use, kept per face.
 local metrics
+local metrics_by_face = {}
 
 local function measure_base(painter)
+  local key = face or "app"
+  metrics = metrics_by_face[key]
   if metrics then return end
-  local zero = painter:text_size("0", 100, true)
-  local dot, height = painter:text_size("\u{2022}", 100, true)
-  local apart = painter:text_size("a a", 100, true) - painter:text_size("aa", 100, true)
+  local zero = painter:text_size("0", 100, true, face)
+  local dot, height = painter:text_size("\u{2022}", 100, true, face)
+  local apart = painter:text_size("a a", 100, true, face) - painter:text_size("aa", 100, true, face)
   metrics = { zero = zero, dot = dot, height = height / 100, space = clamp(apart, 12, 60) }
+  metrics_by_face[key] = metrics
+end
+
+-- Forgets the widths measured in another face.
+local function unmeasure(model)
+  for _, row in ipairs(model.rows) do
+    row.measured = nil
+    for _, word in ipairs(row.words or {}) do
+      word.w, word.letters = nil, nil
+    end
+  end
 end
 
 local function weight_of(model, row)
@@ -86,7 +119,7 @@ local function measure(model, painter, limit)
       for _, word in ipairs(row.words) do
         if not word.w then
           if left <= 0 then return false end
-          word.w = painter:text_size(word.t, 100, weight)
+          word.w = painter:text_size(word.t, 100, weight, face)
           left = left - 1
         end
         if word.long and not word.letters then
@@ -98,7 +131,7 @@ local function measure(model, painter, limit)
             local letters, total = {}, 0
             for _, code in utf8.codes(word.t) do
               local text = utf8.char(code)
-              local width = painter:text_size(text, 100, weight)
+              local width = painter:text_size(text, 100, weight, face)
               letters[#letters + 1] = { t = text, w = width, x = total }
               total = total + width
             end
@@ -167,7 +200,7 @@ end
 local opt, sweep_opt, glow_opt = {}, {}, {}
 
 local function text(painter, x, y, value, size, weight, colour, scale, blur)
-  opt.size, opt.weight, opt.color = size, weight, colour
+  opt.size, opt.weight, opt.color, opt.font = size, weight, colour, face
   opt.scale = (scale and abs(scale - 1) > 0.0005) and scale or nil
   opt.blur = (blur and blur >= 0.3) and blur or nil
   painter:text(x, y, value, opt)
@@ -181,7 +214,7 @@ end
 
 local function with_glow(radius, alpha)
   if alpha < 0.02 then return end
-  glow_opt.radius, glow_opt.color = radius, white(alpha)
+  glow_opt.radius, glow_opt.color = radius, lit_ink(alpha)
   opt.glow = glow_opt
 end
 
@@ -276,8 +309,8 @@ end
 local function draw_sung(painter, row, x, top, state, live, position, dt, opacity, blur)
   local size, behind = row.text, row.bg
   local weight = behind and "semibold" or "bold"
-  local lit = white((behind and LIT_BEHIND or LIT) * opacity)
-  local unlit = white((behind and UNLIT_BEHIND or UNLIT) * opacity)
+  local lit = lit_ink((behind and LIT_BEHIND or LIT) * opacity)
+  local unlit = ink((behind and UNLIT_BEHIND or UNLIT) * opacity)
   local inset = (row.line - size * metrics.height) / 2
   row.moving = false
   for _, word in ipairs(row.words) do
@@ -330,7 +363,7 @@ local function draw_line(painter, row, x, top, state, position, dt, opacity, blu
   else
     row.glow = nil
   end
-  local lit, unlit = white(LIT * opacity), white(UNLIT_LINE * opacity)
+  local lit, unlit = lit_ink(LIT * opacity), ink(UNLIT_LINE * opacity)
   local glyphs = size * metrics.height
   local inset = (row.line - glyphs) / 2
   local centre = top + height / 2
@@ -382,20 +415,33 @@ local function draw_dots(painter, row, x, top, position, dt, size)
     centre = middle_x + (centre - middle_x) * pop
     local y = middle_y + lift * size * pop - text_size * metrics.height / 2
     with_glow(4 + 6 * glow, clamp(glow * 0.9, 0, 1) * opacity)
-    text(painter, centre - dot / 2, y, "\u{2022}", text_size, "bold", white(LIT * opacity), max(scale * pop, 0.01), nil)
+    text(painter, centre - dot / 2, y, "\u{2022}", text_size, "bold", lit_ink(LIT * opacity), max(scale * pop, 0.01), nil)
   end
 end
 
 -- Draws the model into the area `o`: { x, y, w, h, size, left, right, track,
 -- middle (how far from the top the middle of the sung row sits), soft
 -- (heights of the fade at the top and bottom: fully clear, fully solid),
--- passive (no hovering or clicking on rows) }. Returns whether something
+-- passive (no hovering or clicking on rows), ink, lit and hover (colours
+-- "#rrggbb" for words ahead, sung words and the row under the pointer;
+-- white by default), hover_alpha, font (passed on to `painter:text`),
+-- blur (false keeps every row sharp) }. Returns whether something
 -- is moving quickly (words filling, rows changing), whether something is
 -- moving slowly (the dots of a gap), and in how many seconds the next row
 -- starts, so a caller that draws rarely can be on time for it.
 function Stage:draw(ui, painter, info, o)
   local model = self.model
   if not model then return false end
+  ink_rgb = rgb_of(o.ink, "ffffff")
+  lit_rgb = rgb_of(o.lit, ink_rgb)
+  hover_rgb = rgb_of(o.hover, ink_rgb)
+  hover_alpha = o.hover_alpha or 0.1
+  face = o.font
+  if model.face ~= face then
+    unmeasure(model)
+    model.face, self.measured, self.size = face, false, nil
+  end
+  metrics = metrics_by_face[face or "app"] or metrics
   if not self.measured then
     self.measured = measure(model, painter, self.warm and 70 or 10)
     self.warm = true
@@ -520,14 +566,14 @@ function Stage:draw(ui, painter, info, o)
             local glyphs = row.text * metrics.height
             for at, value in ipairs(row.texts) do
               text(painter, left, top + (row.line - glyphs) / 2 + (at - 1) * row.line, value, row.text, "medium",
-                white(1), nil, nil)
+                ink(1), nil, nil)
             end
           else
             local state = state_of(position, row.at, row.to)
             local distance = state == 1 and 0 or abs(index - current)
             local lit_up = hover_row == index and state ~= 1
             -- Small text takes less blur, or it would stop being readable.
-            local blur_goal = (lit_up or not following) and 0
+            local blur_goal = (lit_up or not following or o.blur == false) and 0
               or min(BLUR_STEP * distance, BLUR_MOST) * min(o.size / 30, 1)
             local opacity_goal = (state == 1 or lit_up) and 1 or (state == 0 and AHEAD or SUNG)
             local fresh = row.seen ~= self or jumped
@@ -541,7 +587,7 @@ function Stage:draw(ui, painter, info, o)
               local grow = lerp(0.9, 1, row.hover)
               local width, height = (wrap + column * 0.03) * grow, (row.height + wrap * 0.017) * grow
               painter:rect(left + wrap / 2 - width / 2, top + row.height / 2 - height / 2, width, height,
-                white(0.1 * row.hover), 16)
+                tint(hover_rgb, hover_alpha * row.hover), 16)
               if row.hover ~= glow_goal then moving = true end
             end
             if model.kind == "syllable" then

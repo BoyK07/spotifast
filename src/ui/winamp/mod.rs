@@ -33,6 +33,7 @@ mod equalizer;
 mod milkdrop;
 mod pixel_text;
 mod playlist;
+mod plugin_windows;
 mod wmp;
 
 pub use pixel_text::PixelText;
@@ -451,13 +452,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
     }
     below_y += docked_milkdrop(&app.settings).unwrap_or(0);
-    crate::plugins::mini_windows(
-        app,
-        view.ui,
-        origin + vec2(0.0, below_y as f32 * unit),
-        layout::WINDOW_WIDTH as f32 * unit,
+    let mut plugins = View {
+        ui: view.ui,
+        origin: origin + vec2(0.0, below_y as f32 * unit),
         unit,
-    );
+        skin: &skin,
+        textures: &textures,
+        mask: None,
+    };
+    plugin_windows::show(app, &mut plugins, focused);
 
     if vis_moving {
         crate::theme::visualiser_frame(&ctx, app.visualiser_fps());

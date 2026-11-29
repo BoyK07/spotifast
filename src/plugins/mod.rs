@@ -43,9 +43,9 @@ mod tests;
 
 pub use catalog::{CatalogEntry, Status as CatalogStatus};
 pub use draw::{
-    PipWindow, Slot, SlotOpen, mini_windows, overlay, page, panel, pip, pip_attached,
-    pip_clear_color, pip_sync, pip_wanted, pip_window, remember_pip_geometry, slot_begin, slot_end,
-    slot_replaced,
+    MiniSkin, PipWindow, Slot, SlotOpen, mini_window, mini_windows_drawn, overlay, page, panel,
+    pip, pip_attached, pip_clear_color, pip_sync, pip_wanted, pip_window, remember_pip_geometry,
+    slot_begin, slot_end, slot_replaced,
 };
 pub use events::{Event, Snapshot};
 pub use extend::{

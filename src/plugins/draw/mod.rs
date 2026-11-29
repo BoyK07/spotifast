@@ -38,9 +38,10 @@ pub use pip::{
     pip_window, remember_pip_geometry,
 };
 pub use slots::Slot;
-pub use surfaces::{mini_windows, overlay, page, panel};
+pub use surfaces::{mini_window, mini_windows_drawn, overlay, page, panel};
 pub use windows::NavState;
 
+pub use canvas::MiniSkin;
 pub(super) use canvas::{Images, Target, call};
 pub(super) use slots::{Mode, Placement};
 
@@ -63,6 +64,8 @@ struct PanelSlot {
 struct MiniSlot {
     height: u32,
     draw: Function,
+    /// The title on the skin's frame, when the window asked for one.
+    frame: Option<String>,
 }
 
 /// The draw callbacks one plugin registered.
@@ -192,6 +195,15 @@ impl Registry {
 
     pub fn mini_height(&self) -> Option<u32> {
         self.mini.borrow().as_ref().map(|slot| slot.height)
+    }
+
+    /// The title of the skin frame around the mini-player window, when the
+    /// plugin asked for the frame.
+    pub fn mini_frame(&self) -> Option<String> {
+        self.mini
+            .borrow()
+            .as_ref()
+            .and_then(|slot| slot.frame.clone())
     }
 
     pub fn pip_options(&self) -> Option<PipOptions> {

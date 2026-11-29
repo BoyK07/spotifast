@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use egui::{Frame, Id, Margin, Order, Pos2, Rect, UiBuilder, vec2};
+use egui::{Frame, Id, Margin, Order, Rect, UiBuilder};
 
 use super::Target;
 use crate::app::App;
@@ -63,6 +63,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context) {
                         palette,
                         art,
                         now_art,
+                        skin: None,
                     },
                 )
             })
@@ -135,6 +136,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                     palette,
                     art,
                     now_art,
+                    skin: None,
                 },
             )
         });
@@ -166,6 +168,7 @@ pub fn page(app: &mut App, ui: &mut egui::Ui, plugin: &str) {
                 palette,
                 art,
                 now_art,
+                skin: None,
             },
         )
     });
@@ -176,34 +179,39 @@ pub fn page(app: &mut App, ui: &mut egui::Ui, plugin: &str) {
     }
 }
 
-/// Draws the open mini-player windows one under the other, starting at
-/// `origin`, each as wide as the player. `unit` is the logical size of a
-/// skin pixel. Only the player's own repaints drive these windows, so a
-/// window with nothing to show costs nothing extra.
-pub fn mini_windows(app: &mut App, ui: &mut egui::Ui, origin: Pos2, width: f32, unit: f32) {
+/// Draws one plugin's mini-player window into `rect`: on the panel colour,
+/// or, when the caller framed it in the classic skin, on the skin's playlist
+/// background with the skin's colours handed to the plugin.
+pub fn mini_window(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    plugin: &str,
+    rect: Rect,
+    skin: Option<super::MiniSkin>,
+) {
     let palette = app.palette;
     let art = app.backend.art();
-    let mut top = origin.y;
-    for (plugin, height) in app.plugins.mini_windows() {
-        let rect = Rect::from_min_size(Pos2::new(origin.x, top), vec2(width, height as f32 * unit));
-        top = rect.bottom();
-        ui.painter().rect_filled(rect, 0.0, palette.panel);
-        app.plugins.draw_surface(&plugin, |runtime, now_art| {
-            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-                runtime.draw(
-                    Surface::Mini,
-                    Target {
-                        ui,
-                        palette,
-                        art,
-                        now_art,
-                    },
-                )
-            })
-            .inner
-        });
-    }
-    let ctx = ui.ctx().clone();
-    schedule_repaint(&ctx, &app.plugins);
+    let ground = skin.map_or(palette.panel, |skin| skin.background);
+    ui.painter().rect_filled(rect, 0.0, ground);
+    app.plugins.draw_surface(plugin, |runtime, now_art| {
+        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            runtime.draw(
+                Surface::Mini,
+                Target {
+                    ui,
+                    palette,
+                    art,
+                    now_art,
+                    skin,
+                },
+            )
+        })
+        .inner
+    });
+}
+
+/// After the mini-player windows are drawn: asks for the frames they want.
+pub fn mini_windows_drawn(app: &App, ctx: &egui::Context) {
+    schedule_repaint(ctx, &app.plugins);
 }

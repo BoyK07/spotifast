@@ -128,6 +128,7 @@ fn replace(app: &mut App, ui: &mut Ui, slot: Slot, region: Rect, part: &str) -> 
                 palette,
                 art,
                 now_art,
+                skin: None,
             },
         )
     });

@@ -125,6 +125,22 @@ impl PluginHost {
         })
     }
 
+    /// The title of the skin frame `id`'s mini-player window asked for, or
+    /// `None` for a window without one.
+    pub fn mini_frame(&self, id: &str) -> Option<String> {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.info.id == id)?
+            .runtime
+            .as_ref()?
+            .mini_frame()
+    }
+
+    /// Closes `id`'s mini-player window, as its own `close()` would.
+    pub fn close_mini(&self, id: &str) {
+        self.link.nav().close_mini(id);
+    }
+
     /// The open mini-player windows: plugin id and height in skin pixels,
     /// in load order, for plugins that run and registered one.
     pub fn mini_windows(&self) -> Vec<(String, u32)> {

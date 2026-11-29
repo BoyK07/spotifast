@@ -93,6 +93,21 @@ pub struct Target<'a> {
     pub art: &'a ArtLoader,
     /// The cover of what plays now, which plugins may always draw.
     pub now_art: Option<&'a str>,
+    /// The skin a mini-player window sits in, framed by it.
+    pub skin: Option<MiniSkin>,
+}
+
+/// The classic skin's playlist colours and face, for a mini-player window
+/// drawn inside the skin's frame, so its contents can match the skin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MiniSkin {
+    pub text: Color32,
+    pub current: Color32,
+    pub background: Color32,
+    pub selected: Color32,
+    /// Whether the face the skin's playlist is drawn in is installed, so
+    /// `font = "skin"` can use it.
+    pub font: bool,
 }
 
 struct Canvas<'a> {
@@ -100,6 +115,8 @@ struct Canvas<'a> {
     palette: Palette,
     art: &'a ArtLoader,
     now_art: Option<String>,
+    /// Whether `font = "skin"` has the skin's face to draw with.
+    skin_font: bool,
     /// Coordinates plugins pass are relative to this point.
     origin: Pos2,
     calls: Rc<Cell<u32>>,
@@ -132,9 +149,13 @@ pub fn call(
         palette,
         art,
         now_art,
+        skin,
     } = target;
     let origin = ui.cursor().min;
     let info = info_table(lua, ui, origin)?;
+    if let Some(skin) = skin {
+        info.set("skin", skin_table(lua, &skin)?)?;
+    }
     if let Some(part) = part {
         info.set("part", part)?;
     }
@@ -143,6 +164,7 @@ pub fn call(
         palette,
         art,
         now_art: now_art.map(str::to_owned),
+        skin_font: skin.is_some_and(|skin| skin.font),
         origin,
         calls: Rc::new(Cell::new(MAX_CALLS)),
         images: registry.images(),
@@ -173,6 +195,19 @@ fn run(
             scope.create_any_userdata(PaintHandle(Rc::clone(&shared)), register_painter)?;
         body(ui, painter)
     })
+}
+
+/// `info.skin`: the skin's playlist colours as `#rrggbb`, and `font`
+/// naming the face to pass on to `painter:text`.
+fn skin_table(lua: &Lua, skin: &MiniSkin) -> mlua::Result<Table> {
+    let hex = |colour: Color32| format!("#{:02x}{:02x}{:02x}", colour.r(), colour.g(), colour.b());
+    let table = lua.create_table()?;
+    table.set("text", hex(skin.text))?;
+    table.set("current", hex(skin.current))?;
+    table.set("background", hex(skin.background))?;
+    table.set("selected", hex(skin.selected))?;
+    table.set("font", if skin.font { "skin" } else { "app" })?;
+    Ok(table)
 }
 
 fn info_table(lua: &Lua, ui: &Ui, origin: Pos2) -> mlua::Result<Table> {
@@ -251,12 +286,39 @@ fn stroke_width(width: Option<f32>) -> mlua::Result<f32> {
     Ok(number(width.unwrap_or(1.0))?.clamp(0.0, MAX_STROKE))
 }
 
+/// Which face `painter:text` draws in: `"app"` (the default) or `"skin"`,
+/// the face of the classic skin's playlist, which comes in one weight.
+/// `"skin"` falls back to the app's face where there is none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Face {
+    App,
+    Skin,
+}
+
+fn face(name: Option<&str>, skin_font: bool) -> mlua::Result<Face> {
+    match name {
+        None | Some("app") => Ok(Face::App),
+        Some("skin") => Ok(if skin_font { Face::Skin } else { Face::App }),
+        Some(other) => Err(mlua::Error::runtime(format!(
+            "text: font must be \"app\" or \"skin\", got {other:?}"
+        ))),
+    }
+}
+
 /// The font for the weight a plugin named, or for its `bold` flag when it
 /// named none.
-fn font(size: f32, bold: Option<bool>, weight: Option<&str>) -> mlua::Result<egui::FontId> {
+fn font(
+    size: f32,
+    bold: Option<bool>,
+    weight: Option<&str>,
+    face: Face,
+) -> mlua::Result<egui::FontId> {
     // egui keeps the glyphs of every size it has drawn on the GPU. Sizes that
     // follow a window's width would add a set for each pixel it is resized by.
     let size = (size * 2.0).round() / 2.0;
+    if face == Face::Skin {
+        return Ok(theme::skin_face(size));
+    }
     Ok(match (weight, bold) {
         (Some("regular"), _) | (None, None | Some(false)) => theme::regular(size),
         (Some("medium"), _) => theme::medium(size),
@@ -390,6 +452,7 @@ fn nest(
     record.borrow_mut().live();
     let fade = parent.fade;
     let now_art = parent.now_art.clone();
+    let skin_font = parent.skin_font;
     let mut outcome = Ok(());
     layout(&mut *parent.ui, &mut |child: &mut Ui| {
         let canvas = Canvas {
@@ -398,6 +461,7 @@ fn nest(
             palette,
             art,
             now_art: now_art.clone(),
+            skin_font,
             calls: Rc::clone(&calls),
             images: Rc::clone(&images),
             wash: Rc::clone(&wash),
@@ -421,7 +485,7 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             with(&this.0, |canvas| {
                 canvas.record.borrow_mut().live();
                 let color = color_or(tint, canvas.palette.text)?;
-                let font = font(font_size(size, 13.0)?, bold, None)?;
+                let font = font(font_size(size, 13.0)?, bold, None, Face::App)?;
                 canvas
                     .ui
                     .label(RichText::new(value::text(text)).font(font).color(color));
@@ -669,6 +733,7 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
             let size: Option<f32> = option(&options, "size")?;
             let bold: Option<bool> = option(&options, "bold")?;
             let weight: Option<String> = option(&options, "weight")?;
+            let family: Option<String> = option(&options, "font")?;
             let align: Option<String> = option(&options, "align")?;
             let tint: Option<Value> = option(&options, "color")?;
             let effects = Effects::read(&options)?;
@@ -684,7 +749,8 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                     }
                 };
                 let color = color_or(tint, canvas.palette.text)?;
-                let font = font(font_size(size, 14.0)?, bold, weight.as_deref())?;
+                let face = face(family.as_deref(), canvas.skin_font)?;
+                let font = font(font_size(size, 14.0)?, bold, weight.as_deref(), face)?;
                 let pos = canvas.point(x, y)?;
                 let painter = canvas.ui.painter();
                 if effects.none() && canvas.fade.is_none() {
@@ -739,14 +805,17 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
     );
     reg.add_method(
         "text_size",
-        |_, this, (text, size, weight): (String, Option<f32>, Option<Value>)| {
+        |_,
+         this,
+         (text, size, weight, family): (String, Option<f32>, Option<Value>, Option<String>)| {
             with(&this.0, |canvas| {
                 let (bold, weight) = match &weight {
                     Some(Value::Boolean(bold)) => (Some(*bold), None),
                     Some(Value::String(name)) => (None, Some(name.to_str()?.to_owned())),
                     _ => (None, None),
                 };
-                let font = font(font_size(size, 14.0)?, bold, weight.as_deref())?;
+                let face = face(family.as_deref(), canvas.skin_font)?;
+                let font = font(font_size(size, 14.0)?, bold, weight.as_deref(), face)?;
                 let galley =
                     canvas
                         .ui

@@ -774,3 +774,117 @@ fn a_hit_area_without_drag_takes_clicks_and_leaves_dragging_to_the_window() {
     );
     assert!(toasted(&app, "right-down"));
 }
+
+const FRAMED_PLUGIN: &str = r##"
+    spotifast.mini.set(60, function(ui, painter, info)
+      local skin = info.skin
+      painter:text(4, 4, "framed", { font = skin.font, color = skin.current, weight = "bold" })
+      local width = painter:text_size("framed", 12, true, skin.font)
+      spotifast.toast(string.format("skin %s %s %s %s %d %d %s", skin.text, skin.current, skin.background,
+        skin.selected, math.floor(info.width + 0.5), math.floor(info.height + 0.5), tostring(width > 0)))
+      spotifast.toast("font " .. skin.font)
+      ui:button("framed-label")
+    end, { frame = true, title = "Lyrics" })
+"##;
+
+#[test]
+fn mini_window_in_the_skin_frame_gets_the_inside_and_the_skins_playlist_colours() {
+    let root = root_with(&[("framed", FRAMED_PLUGIN)]);
+    let (mut app, ctx) = start(&root, mini_settings());
+    frames(&mut app, &ctx, 4);
+    assert_eq!(app.plugins.mini_frame("framed").as_deref(), Some("Lyrics"));
+    assert_eq!(
+        mini_height(&app),
+        60,
+        "the frame is part of the window's height"
+    );
+
+    let style = app.winamp.skin.playlist.clone();
+    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+    let unit = crate::winamp::WinampState::scale(&app.settings, 1.0, &app.winamp.skin) as f32;
+    let expected = format!(
+        "skin {} {} {} {} {} {} true",
+        hex(style.normal),
+        hex(style.current),
+        hex(style.normal_background),
+        hex(style.selected_background),
+        (256.0 * unit).round(),
+        ((60 - 34) as f32 * unit).round(),
+    );
+    assert!(
+        toasted(&app, &expected),
+        "{:?}",
+        app.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+    assert!(toasted(&app, "font app") || toasted(&app, "font skin"));
+
+    let plain = label_top(&ctx, &mut app, "framed-label").expect("framed window label");
+    assert!(
+        plain >= f64::from((116.0 + 20.0) * unit),
+        "the inside starts under the main window and the frame's title bar: {plain}"
+    );
+}
+
+#[test]
+fn framed_mini_window_keeps_room_for_its_frame_and_closes_from_the_host() {
+    let lua = r##"spotifast.mini.set(10, function() spotifast.toast("small-drawn") end, { frame = true })"##;
+    let root = root_with(&[("small", lua)]);
+    let (mut app, ctx) = start(&root, mini_settings());
+    frames(&mut app, &ctx, 3);
+    assert!(toasted(&app, "small-drawn"));
+    assert_eq!(mini_height(&app), crate::skin::generic::STRIP_MIN_HEIGHT);
+    assert_eq!(app.plugins.mini_frame("small").as_deref(), Some(""));
+
+    app.plugins.close_mini("small");
+    frames(&mut app, &ctx, 2);
+    assert_eq!(mini_height(&app), 0, "the close button closes the window");
+    settle(&mut app);
+    let restarted = PluginHost::load(&dirs_for(&root));
+    assert!(
+        restarted.mini_windows().is_empty(),
+        "and that is remembered"
+    );
+}
+
+#[test]
+fn mini_window_frame_and_font_options_are_checked() {
+    let root = root_with(&[
+        (
+            "word",
+            r#"spotifast.mini.set(60, function() end, { frame = "yes" })"#,
+        ),
+        (
+            "bare",
+            r#"spotifast.mini.set(60, function() end, { title = "Lyrics" })"#,
+        ),
+        (
+            "font",
+            r#"spotifast.mini.set(60, function(ui, painter) painter:text(0, 0, "x", { font = "comic" }) end)"#,
+        ),
+        (
+            "plain",
+            r#"spotifast.mini.set(60, function(ui, painter, info)
+                 painter:text(0, 0, "x", { font = "skin" })
+                 spotifast.toast("plain skin " .. tostring(info.skin))
+               end)"#,
+        ),
+    ]);
+    let (mut app, ctx) = start(&root, mini_settings());
+    frames(&mut app, &ctx, 3);
+    assert!(
+        super::failure(&app, "word")
+            .is_some_and(|error| error.contains("frame must be true or false"))
+    );
+    assert_eq!(
+        app.plugins.mini_frame("bare"),
+        None,
+        "a title alone draws no frame"
+    );
+    assert!(super::failure(&app, "font").is_some_and(|error| error.contains("font must be")));
+    assert_eq!(
+        super::failure(&app, "plain"),
+        None,
+        "\"skin\" without a frame draws in the app's face"
+    );
+    assert!(toasted(&app, "plain skin nil"));
+}
