@@ -52,8 +52,7 @@ pub use draw::{
 pub use events::{Event, Snapshot};
 pub use extend::{
     Answer, BUTTON_EDGE, Builtin, ButtonView, Call, DialogKind, DialogView, Feature, MenuTarget,
-    MenuView,
-    Place, button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons,
+    MenuView, Place, button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons,
     topbar_buttons,
 };
 pub use host::{Chip, Listed, Notice, Origin, PluginHost, PluginInfo, Request, Status};

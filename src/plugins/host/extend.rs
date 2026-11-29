@@ -5,8 +5,7 @@ use egui::Key;
 
 use super::{Notice, Plugin, PluginHost, Runtime};
 use crate::plugins::extend::{
-    Answer, Builtin, ButtonView, Call, DialogKind, DialogView, Feature, MenuTarget, MenuView,
-    Place,
+    Answer, Builtin, ButtonView, Call, DialogKind, DialogView, Feature, MenuTarget, MenuView, Place,
 };
 
 const MAX_NAME_CHARS: usize = 40;
