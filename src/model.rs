@@ -181,7 +181,7 @@ impl Page {
                     "album" => Page::Album(id.into()),
                     "artist" => Page::Artist(id.into()),
                     "show" => Page::Show(id.into()),
-                    "user" if !id.is_empty() => Page::User(id.into()),
+                    "user" if crate::link::is_user_id(id) => Page::User(id.into()),
                     "plugin" if !id.is_empty() => Page::Plugin(id.into()),
                     "radio" if crate::util::station_uri(id).is_some() => Page::Radio(id.into()),
                     _ => return None,
@@ -202,7 +202,7 @@ impl Page {
             "artist" => Page::Artist(id),
             "show" => Page::Show(id),
             // `spotify:user:NAME:collection` and the like are not a profile.
-            "user" if parts.next().is_none() && !id.is_empty() => Page::User(id),
+            "user" if parts.next().is_none() && crate::link::is_user_id(&id) => Page::User(id),
             _ => return None,
         })
     }

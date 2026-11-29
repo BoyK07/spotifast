@@ -106,6 +106,12 @@ clients. Spotifast uses its session for:
 - **Display names and avatars** for the user IDs attached to songs in a
   playlist and for a playlist's owner, from the profile view Spotify's own
   clients read.
+- **Profile pages** (a person's name, picture, follower and following counts,
+  public playlists and recently played artists) from the same profile view,
+  which needs no Web API grant. When the session cannot answer, the Web API's
+  `/users/{id}` and `/users/{id}/playlists` stand in, with followers and
+  playlists but no following count or artists. Your own profile also shows
+  the top and followed artists the Home and Artists pages already read.
 - **Precise EP types** for releases that the Web API groups with singles.
 - **Made for you** through Spotify's personalized Home section. This private
   request uses the playback session and an already verified Web API grant;

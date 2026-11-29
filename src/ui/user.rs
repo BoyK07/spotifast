@@ -158,7 +158,12 @@ fn loaded(app: &mut App, ui: &mut egui::Ui, id: &str, profile: &ProfileView) {
         );
     }
     if own {
-        let top = app.home.top_artists.get().cloned().unwrap_or_default();
+        let top: Vec<Artist> = app
+            .home
+            .top_artists
+            .get()
+            .map(|artists| artists.iter().take(SHELF_ARTISTS).cloned().collect())
+            .unwrap_or_default();
         artist_shelf(
             app,
             ui,
@@ -166,7 +171,14 @@ fn loaded(app: &mut App, ui: &mut egui::Ui, id: &str, profile: &ProfileView) {
             &gettext(locale, "Your top artists"),
             &top,
         );
-        let followed: Vec<Artist> = app.library.artists.items.clone();
+        let followed: Vec<Artist> = app
+            .library
+            .artists
+            .items
+            .iter()
+            .take(SHELF_ARTISTS)
+            .cloned()
+            .collect();
         artist_shelf(
             app,
             ui,

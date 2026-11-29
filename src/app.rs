@@ -24296,6 +24296,7 @@ mod tests {
     fn a_profile_page_survives_being_saved_and_restored() {
         let page = Page::User("friend".into());
         assert_eq!(page.encode(), "user:friend");
+        assert_eq!(Page::decode("user:.."), None);
         assert_eq!(Page::decode("user:friend"), Some(page));
         assert_eq!(Page::decode("user:"), None);
     }

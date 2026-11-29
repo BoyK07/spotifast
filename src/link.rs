@@ -165,8 +165,9 @@ fn is_id(id: &str) -> bool {
 
 /// Account names are chosen by people (or are numbers), so they may carry
 /// dots, dashes and underscores besides letters and digits.
-fn is_user_id(id: &str) -> bool {
-    !id.is_empty()
+pub fn is_user_id(id: &str) -> bool {
+    id.bytes().any(|byte| byte.is_ascii_alphanumeric())
+        && !id.starts_with('.')
         && id.len() <= 64
         && id
             .bytes()
@@ -292,6 +293,9 @@ mod tests {
             "spotify:user:",
             "spotify:user:carmine:collection",
             "spotify:user:car mine",
+            "spotify:user:..",
+            "spotify:user:.",
+            "https://open.spotify.com/user/..",
             "spotify:user:carmine/../etc",
             "spotify:search:bad%0Aquery",
             "spotify:station:track:4uLU6hMCjMI75M1A2tKUQC",

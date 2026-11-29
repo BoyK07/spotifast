@@ -284,6 +284,12 @@ fn page_tint(app: &mut App) -> Option<Color32> {
             .or_else(|| app.known_artist(id))
             .and_then(|artist| pick_image(&artist.images, 64))
             .map(str::to_string),
+        Page::User(id) => app
+            .user_pages
+            .get(id)
+            .and_then(|page| page.profile.get())
+            .and_then(|profile| pick_image(&profile.images, 64))
+            .map(str::to_string),
         Page::Show(id) => app
             .show_pages
             .get(id)
