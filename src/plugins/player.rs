@@ -101,6 +101,7 @@ pub struct Observation {
     pub cover_palette: Option<Vec<[u8; 3]>>,
     pub theme: Theme,
     pub window: Window,
+    pub dj: super::dj::View,
 }
 
 /// A request to the player. The app maps each onto an existing action.
@@ -115,6 +116,8 @@ pub enum Control {
     SetRepeat(Repeat),
     AddToQueue { uri: String, label: String },
     PlayUri(String),
+    DjPlay,
+    DjNextSet,
 }
 
 /// State shared between the host and the plugins' Lua states.
@@ -166,7 +169,7 @@ impl Link {
         std::mem::take(&mut self.controls.borrow_mut())
     }
 
-    fn push(&self, control: Control) {
+    pub(super) fn push(&self, control: Control) {
         let mut controls = self.controls.borrow_mut();
         if controls.len() < MAX_PENDING_CONTROLS {
             controls.push(control);

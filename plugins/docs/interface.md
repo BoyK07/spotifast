@@ -182,6 +182,7 @@ unknown name raises an error that lists the valid ones.
 | Name | What it switches on |
 |---|---|
 | `"profiles"` | Profile pages: the Profile entry in the top-bar menu, owner and friend names that open a profile, and `spotify:user:` links. Without it, those names are plain text and a `spotify:user:` link is not a link. |
+| `"dj"` | Spotify's DJ: its card, its playlist and its spoken parts. See [Spotify DJ](dj.md). |
 
 ```lua
 spotifast.enable("profiles")

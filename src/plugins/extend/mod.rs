@@ -73,10 +73,12 @@ pub enum Feature {
     /// Profile pages: the top-bar menu entry, owner and friend names that
     /// open one, and `spotify:user:` links.
     Profiles,
+    /// Spotify DJ: its card, its playlist and its spoken parts.
+    Dj,
 }
 
 impl Named for Feature {
-    const ALL: &'static [(&'static str, Self)] = &[("profiles", Self::Profiles)];
+    const ALL: &'static [(&'static str, Self)] = &[("profiles", Self::Profiles), ("dj", Self::Dj)];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

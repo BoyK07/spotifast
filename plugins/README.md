@@ -51,6 +51,7 @@ current host (plugin API version 1) provides.
 | [Storage and settings](docs/storage-settings.md) | `spotifast.storage` and `spotifast.settings` |
 | [Network](docs/network.md) | `spotifast.http` and the network permission |
 | [Graphics driver](docs/gpu-driver.md) | `spotifast.gpu` and the `gpu_driver` permission |
+| [Spotify DJ](docs/dj.md) | `spotifast.enable("dj")` and `spotifast.dj`: the switch that shows and plays Spotify's DJ |
 | [Utilities](docs/utilities.md) | `log`, `json`, `text`, `require` |
 | [Sandbox](docs/sandbox.md) | What Lua can and cannot do, every limit |
 | [Publishing](docs/publishing.md) | Packaging and the plugin catalog |
@@ -65,7 +66,8 @@ the [graphics driver](docs/gpu-driver.md) permission, and
 [`hide-milkdrop`](hide-milkdrop) the one that
 [hides a built-in button](docs/interface.md#hiding-built-in-buttons), and
 [`profiles`](profiles), a single call to `spotifast.enable`, the one that
-switches the profile pages on. The
+switches the profile pages on, and [`spotify-dj`](spotify-dj) the one that
+switches on Spotify's [DJ](docs/dj.md). The
 smallest possible plugin is in [Getting started](docs/getting-started.md) and
 a complete one in the [worked example](docs/example.md).
 

@@ -84,6 +84,11 @@ impl PluginHost {
             .any(|(_, runtime)| runtime.extensions().enables(feature))
     }
 
+    /// A running plugin switched Spotify DJ on.
+    pub fn dj_enabled(&self) -> bool {
+        self.running().any(|(_, runtime)| runtime.dj_enabled())
+    }
+
     pub fn has_shortcuts(&self) -> bool {
         self.running()
             .any(|(_, runtime)| runtime.extensions().has_shortcuts())

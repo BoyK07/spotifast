@@ -603,7 +603,8 @@ fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
             "nvidia-resize-fix",
             "pip-lyrics",
             "profiles",
-            "spicy-lyrics"
+            "spicy-lyrics",
+            "spotify-dj"
         ]
     );
     for id in &ids {
@@ -719,6 +720,10 @@ fn author_docs_show_every_public_function_in_an_example() {
         "spotifast.http.get(",
         "spotifast.http.post(",
         "spotifast.gpu.native_present(",
+        "spotifast.enable(",
+        "spotifast.dj.play(",
+        "spotifast.dj.next_set(",
+        "spotifast.dj.state(",
         "spotifast.overlay(",
         "spotifast.panel.set(",
         "spotifast.panel.open(",
@@ -971,6 +976,7 @@ fn full_observation() -> Observation {
             colors: vec![("accent", [0x1d, 0xb9, 0x54, 0xff])],
         },
         window: Window::Mini,
+        dj: DjView::default(),
     }
 }
 
@@ -2493,4 +2499,63 @@ fn pausing_keeps_the_position_reached_and_playing_counts_on_from_there() {
         resumed < paused + 50,
         "a paused track did not move on: {paused} -> {resumed}"
     );
+}
+
+#[test]
+fn the_dj_is_off_until_a_plugin_switches_it_on_and_off_again() {
+    let (runtime, link) = linked(Observation::default());
+    assert!(!runtime.dj_enabled());
+    let error = runtime
+        .eval::<()>("spotifast.dj.play()")
+        .expect_err("play needs enable first");
+    assert!(error.contains("enable"), "{error}");
+    assert!(link.take_controls().is_empty());
+
+    runtime
+        .eval::<()>(r#"spotifast.enable("dj")"#)
+        .expect("enable");
+    assert!(runtime.dj_enabled());
+    runtime
+        .eval::<()>("spotifast.dj.play() spotifast.dj.next_set()")
+        .expect("controls");
+    assert_eq!(
+        link.take_controls(),
+        vec![Control::DjPlay, Control::DjNextSet]
+    );
+
+    runtime
+        .eval::<()>(r#"spotifast.enable("unknown")"#)
+        .expect_err("only known features");
+}
+
+#[test]
+fn a_plugin_reads_the_dj_flags_and_nothing_else() {
+    let (runtime, _link) = linked(Observation {
+        dj: DjView {
+            active: true,
+            narrating: true,
+            can_next_set: false,
+        },
+        ..Observation::default()
+    });
+    let line: String = runtime
+        .eval(
+            r#"local s = spotifast.dj.state()
+               local keys = 0
+               for _ in pairs(s) do keys = keys + 1 end
+               return tostring(s.active) .. tostring(s.narrating) .. tostring(s.can_next_set) .. keys"#,
+        )
+        .expect("state");
+    assert_eq!(line, "truetruefalse3");
+}
+
+#[test]
+fn the_host_knows_the_dj_is_on_only_while_its_plugin_runs() {
+    let root = temp_root();
+    plugin(&root, "djswitch", r#"spotifast.enable("dj")"#);
+    plugin(&root, "other", "");
+    let mut host = host_for(&root);
+    assert!(host.dj_enabled());
+    host.set_enabled("djswitch", false);
+    assert!(!host.dj_enabled());
 }

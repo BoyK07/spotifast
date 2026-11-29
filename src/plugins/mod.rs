@@ -10,6 +10,7 @@ compile_error!("plugins need panic = \"unwind\": Lua errors unwind through host 
 
 mod api;
 mod catalog;
+mod dj;
 mod draw;
 mod events;
 mod extend;
@@ -42,6 +43,7 @@ mod net_tests;
 mod tests;
 
 pub use catalog::{CatalogEntry, Status as CatalogStatus};
+pub use dj::View as DjView;
 pub use draw::{
     MiniSkin, PipWindow, Slot, SlotOpen, mini_window, mini_windows_drawn, overlay, page, panel,
     pip, pip_attached, pip_clear_color, pip_sync, pip_wanted, pip_window, remember_pip_geometry,
@@ -177,6 +179,8 @@ pub fn control_action(control: Control) -> Action {
                 index: 0,
             }
         }
+        Control::DjPlay => Action::PlayDj,
+        Control::DjNextSet => Action::DjNextSet,
         Control::PlayUri(uri) => Action::PlayContext {
             uri,
             offset_uri: None,
@@ -274,6 +278,7 @@ fn observe(app: &mut App) -> Observation {
             dark: palette.dark,
             colors,
         },
+        dj: app.dj_view(),
         window: if app.settings.winamp_window {
             Window::Mini
         } else {
@@ -290,6 +295,7 @@ pub fn tick(app: &mut App) {
         let notices = app.plugins.take_notices();
         settle(app, notices);
     }
+    app.sync_dj_switch();
     app.plugins.set_proxy(&app.applied_proxy);
     app.plugins.set_runtime(&app.backend.art().runtime());
     app.plugins.fetch_wanted_catalog();

@@ -13,6 +13,7 @@ use mlua::{
 };
 
 use super::api::{self, Toasts};
+use super::dj;
 use super::draw::{self, Mode, Placement, Slot, Surface, Target};
 use super::events::Event;
 use super::extend;
@@ -213,6 +214,7 @@ impl Runtime {
             let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides, own)?;
             let draw = draw::install(&lua, plugin_id, link)?;
             let ext = extend::install(&lua, plugin_id)?;
+            dj::install(&lua, &lua.globals().get::<Table>("spotifast")?, link, &ext)?;
             let calls = net::install(&lua)?;
             let gpu = gpu_driver::install(&lua)?;
             install_require(&lua, root.clone())?;
@@ -430,6 +432,11 @@ impl Runtime {
 
     pub fn extensions(&self) -> &extend::Registry {
         &self.ext
+    }
+
+    /// Whether the plugin switched Spotify DJ on.
+    pub fn dj_enabled(&self) -> bool {
+        self.ext.enables(extend::Feature::Dj)
     }
 
     /// Calls a callback the plugin registered, under a fresh budget.
