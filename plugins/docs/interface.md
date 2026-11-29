@@ -1,4 +1,4 @@
-# Buttons, menus, shortcuts, dialogs and toasts
+# Buttons, menus, shortcuts, dialogs, features and toasts
 
 These functions add controls to the app. A plugin only registers a Lua
 callback; the app draws the control, and calls the callback after the frame
@@ -165,4 +165,24 @@ for the same name does nothing more.
 ```lua
 -- The whole of the shipped hide-milkdrop plugin.
 spotifast.hide("milkdrop")
+```
+
+## Built-in features
+
+```lua
+spotifast.enable(name)
+```
+
+Some parts of the app stay off until a plugin switches them on. `enable`
+turns one on for as long as the plugin runs; when the plugin is turned off,
+fails or is removed, the feature is off again at once. Several plugins may
+enable the same feature. Calling it twice with the same name does nothing. An
+unknown name raises an error that lists the valid ones.
+
+| Name | What it switches on |
+|---|---|
+| `"profiles"` | Profile pages: the Profile entry in the top-bar menu, owner and friend names that open a profile, and `spotify:user:` links. Without it, those names are plain text and a `spotify:user:` link is not a link. |
+
+```lua
+spotifast.enable("profiles")
 ```

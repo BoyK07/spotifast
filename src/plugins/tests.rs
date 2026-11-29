@@ -602,6 +602,7 @@ fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
             "mini-lyrics",
             "nvidia-resize-fix",
             "pip-lyrics",
+            "profiles",
             "spicy-lyrics"
         ]
     );

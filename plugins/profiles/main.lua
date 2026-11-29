@@ -1,0 +1,1 @@
+spotifast.enable("profiles")

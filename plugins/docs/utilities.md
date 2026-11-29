@@ -24,7 +24,7 @@ print("also logged")
 
 ## `spotifast.toast(message)`
 
-See [Buttons, menus, shortcuts, dialogs and toasts](interface.md#spotifasttoastmessage).
+See [Buttons, menus, shortcuts, dialogs, features and toasts](interface.md#spotifasttoastmessage).
 
 ## `spotifast.json`
 

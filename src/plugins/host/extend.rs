@@ -5,7 +5,8 @@ use egui::Key;
 
 use super::{Notice, Plugin, PluginHost, Runtime};
 use crate::plugins::extend::{
-    Answer, Builtin, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView, Place,
+    Answer, Builtin, ButtonView, Call, DialogKind, DialogView, Feature, MenuTarget, MenuView,
+    Place,
 };
 
 const MAX_NAME_CHARS: usize = 40;
@@ -75,6 +76,12 @@ impl PluginHost {
     pub fn hides(&self, builtin: Builtin) -> bool {
         self.running()
             .any(|(_, runtime)| runtime.extensions().hides(builtin))
+    }
+
+    /// Whether a running plugin switched `feature` on.
+    pub fn enabled(&self, feature: Feature) -> bool {
+        self.running()
+            .any(|(_, runtime)| runtime.extensions().enables(feature))
     }
 
     pub fn has_shortcuts(&self) -> bool {

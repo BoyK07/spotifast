@@ -49,7 +49,8 @@ pub use draw::{
 };
 pub use events::{Event, Snapshot};
 pub use extend::{
-    Answer, BUTTON_EDGE, Builtin, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView,
+    Answer, BUTTON_EDGE, Builtin, ButtonView, Call, DialogKind, DialogView, Feature, MenuTarget,
+    MenuView,
     Place, button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons,
     topbar_buttons,
 };
@@ -187,10 +188,12 @@ pub fn control_action(control: Control) -> Action {
 pub use runtime::install_abort_hook;
 
 /// Whether a restored page can still be shown: a plugin page needs its
-/// plugin to run and to register that page.
+/// plugin to run and to register that page, and a profile needs the plugin
+/// that switches profiles on.
 pub fn page_exists(host: &PluginHost, page: &crate::model::Page) -> bool {
     match page {
         crate::model::Page::Plugin(id) => host.has_page(id),
+        crate::model::Page::User(_) => host.enabled(Feature::Profiles),
         _ => true,
     }
 }

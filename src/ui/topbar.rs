@@ -499,7 +499,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             });
                         });
                         super::widgets::menu_separator(ui, &palette);
-                        if let Some(id) = app.user.as_ref().map(|user| user.id.clone())
+                        if app.profiles_enabled()
+                            && let Some(id) = app.user.as_ref().map(|user| user.id.clone())
                             && !id.is_empty()
                             && super::widgets::menu_item(
                                 ui,

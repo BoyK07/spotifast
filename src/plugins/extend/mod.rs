@@ -1,6 +1,6 @@
 //! Extension points a plugin can add to the app: playbar and top-bar
 //! buttons, context-menu items, keyboard shortcuts and simple modal dialogs,
-//! and built-in buttons it can hide.
+//! built-in buttons it can hide and built-in features it switches on.
 //!
 //! A plugin only registers Lua callbacks here. The app's own UI code draws
 //! the buttons and menu items, matches the keys and shows the dialogs, and
@@ -34,21 +34,16 @@ const MAX_TOOLTIP_CHARS: usize = 80;
 const MAX_DIALOG_CHARS: usize = 400;
 const MAX_INPUT_CHARS: usize = 200;
 
-/// A built-in part of the app a plugin may hide while it runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Builtin {
-    /// The MilkDrop button in the top bar.
-    Milkdrop,
-}
-
-impl Builtin {
-    const ALL: [(&'static str, Self); 1] = [("milkdrop", Self::Milkdrop)];
+/// A fixed list of names a plugin may pass to `spotifast.hide` or
+/// `spotifast.enable`.
+trait Named: Copy + 'static {
+    const ALL: &'static [(&'static str, Self)];
 
     fn parse(name: &str) -> Option<Self> {
         Self::ALL
             .iter()
             .find(|(known, _)| *known == name)
-            .map(|(_, builtin)| *builtin)
+            .map(|(_, item)| *item)
     }
 
     fn names() -> String {
@@ -58,6 +53,30 @@ impl Builtin {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+/// A built-in part of the app a plugin may hide while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    /// The MilkDrop button in the top bar.
+    Milkdrop,
+}
+
+impl Named for Builtin {
+    const ALL: &'static [(&'static str, Self)] = &[("milkdrop", Self::Milkdrop)];
+}
+
+/// A built-in feature that stays off until a plugin switches it on, and off
+/// again when that plugin stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// Profile pages: the top-bar menu entry, owner and friend names that
+    /// open one, and `spotify:user:` links.
+    Profiles,
+}
+
+impl Named for Feature {
+    const ALL: &'static [(&'static str, Self)] = &[("profiles", Self::Profiles)];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,9 +196,14 @@ pub struct Registry {
     shortcuts: RefCell<Vec<Shortcut>>,
     dialogs: RefCell<VecDeque<Pending>>,
     hidden: RefCell<Vec<Builtin>>,
+    enabled: RefCell<Vec<Feature>>,
 }
 
 impl Registry {
+    pub fn enables(&self, feature: Feature) -> bool {
+        self.enabled.borrow().contains(&feature)
+    }
+
     /// `(index, label, tooltip)` of the buttons for `place`.
     pub fn buttons(&self, place: Place) -> Vec<(usize, String, String)> {
         self.buttons
@@ -268,7 +292,8 @@ fn non_empty(text: String, what: &str) -> mlua::Result<String> {
 }
 
 /// Adds `spotifast.button`, `spotifast.menu`, `spotifast.shortcut`,
-/// `spotifast.dialog` and `spotifast.hide` and returns the registry they fill.
+/// `spotifast.dialog`, `spotifast.hide` and `spotifast.enable` and returns the
+/// registry they fill.
 pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
     let registry = Rc::new(Registry::default());
     let api: Table = lua.globals().get("spotifast")?;
@@ -390,6 +415,24 @@ pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
             let mut hidden = store.hidden.borrow_mut();
             if !hidden.contains(&builtin) {
                 hidden.push(builtin);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let store = Rc::clone(&registry);
+    api.set(
+        "enable",
+        lua.create_function(move |_, name: String| {
+            let feature = Feature::parse(&name).ok_or_else(|| {
+                mlua::Error::runtime(format!(
+                    "cannot enable {name:?}: use one of {}",
+                    Feature::names()
+                ))
+            })?;
+            let mut enabled = store.enabled.borrow_mut();
+            if !enabled.contains(&feature) {
+                enabled.push(feature);
             }
             Ok(())
         })?,
