@@ -6,6 +6,7 @@ use egui::{Event, Key, Modifiers};
 
 use super::*;
 use crate::app::{App, AppOptions};
+use crate::model::{Action, Page};
 use crate::paths::AppDirs;
 use crate::plugins::{Notice, PluginHost, Status, tick};
 use crate::settings::Settings;
@@ -601,4 +602,127 @@ fn a_plugin_name_with_control_characters_is_cleaned_for_the_person() {
     let mut host = PluginHost::default();
     host.load_dir(&root);
     assert_eq!(host.dialog().expect("dialog").plugin_name, "NiceName (odd)");
+}
+
+#[test]
+fn a_feature_is_off_until_a_running_plugin_enables_it() {
+    let mut host = host_with(&[
+        ("quiet", "spotifast.log.info('nothing')"),
+        (
+            "prof",
+            "spotifast.enable('profiles') spotifast.enable('profiles')",
+        ),
+    ]);
+    assert!(host.enabled(Feature::Profiles));
+    host.set_enabled("prof", false);
+    assert!(
+        !host.enabled(Feature::Profiles),
+        "off again with the plugin"
+    );
+    host.set_enabled("prof", true);
+    assert!(host.enabled(Feature::Profiles));
+    assert!(!host_with(&[("quiet", "local x = 1")]).enabled(Feature::Profiles));
+}
+
+#[test]
+fn enabling_an_unknown_feature_fails_the_plugin_and_names_the_valid_ones() {
+    let mut host = host_with(&[("bad", "spotifast.enable('nonsense')")]);
+    assert!(matches!(status(&host, "bad"), Status::Failed(_)));
+    let _ = toasts(&mut host);
+    let Status::Failed(message) = status(&host, "bad") else {
+        panic!("failed");
+    };
+    assert!(message.contains("profiles"), "{message}");
+    assert!(!host.enabled(Feature::Profiles));
+}
+
+fn friend(name: &str) -> crate::session_reads::FriendActivity {
+    crate::session_reads::FriendActivity {
+        user_uri: format!("spotify:user:{}", name.to_lowercase()),
+        user_name: name.into(),
+        image_url: None,
+        timestamp_ms: 0,
+        playing: false,
+        track_uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC".into(),
+        track_name: "Song".into(),
+        artist_uri: None,
+        artist_name: "Artist".into(),
+        album_uri: None,
+        cover_url: None,
+        context_uri: None,
+        context_name: None,
+    }
+}
+
+fn with_friend(plugins: &[(&str, &str)]) -> (App, egui::Context) {
+    let (mut app, ctx) = app_with(plugins);
+    app.show_friends_panel = true;
+    app.friends = crate::model::Loadable::Loaded(vec![friend("Alice")]);
+    frame(&mut app, &ctx, vec![]);
+    (app, ctx)
+}
+
+#[test]
+fn without_the_plugin_there_are_no_ways_into_a_profile() {
+    let (mut app, ctx) = with_friend(&[]);
+    assert!(!app.profiles_enabled());
+    let tree = frame(&mut app, &ctx, vec![]).expect("tree");
+    let name = find(&tree, "Alice").expect("the friend is listed");
+    frame(&mut app, &ctx, vec![click(name)]);
+    assert!(
+        !matches!(app.page(), Page::User(_)),
+        "the name is plain text"
+    );
+    assert_eq!(app.parse_link("spotify:user:alice"), None);
+    assert_eq!(app.parse_link("https://open.spotify.com/user/alice"), None);
+    assert!(
+        app.parse_link("spotify:album:4uLU6hMCjMI75M1A2tKUQC")
+            .is_some()
+    );
+    app.open_link("spotify:user:alice".into());
+    frame(&mut app, &ctx, vec![]);
+    assert!(!matches!(app.page(), Page::User(_)), "the link is dropped");
+    app.actions
+        .push(Action::OpenUri("spotify:user:alice".into()));
+    frame(&mut app, &ctx, vec![]);
+    assert!(!matches!(app.page(), Page::User(_)));
+    assert!(!crate::plugins::page_exists(
+        &app.plugins,
+        &Page::User("alice".into())
+    ));
+}
+
+#[test]
+fn with_the_plugin_friend_names_and_user_links_open_profiles() {
+    let (mut app, ctx) = with_friend(&[("prof", "spotifast.enable('profiles')")]);
+    assert!(app.profiles_enabled());
+    assert_eq!(
+        app.parse_link("spotify:user:alice").as_deref(),
+        Some("spotify:user:alice")
+    );
+    assert!(crate::plugins::page_exists(
+        &app.plugins,
+        &Page::User("alice".into())
+    ));
+    let tree = frame(&mut app, &ctx, vec![]).expect("tree");
+    let name = find(&tree, "Alice").expect("the friend is listed");
+    frame(&mut app, &ctx, vec![click(name)]);
+    assert_eq!(app.page(), &Page::User("alice".into()));
+
+    app.open(Page::Home);
+    app.open_link("spotify:user:bob".into());
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.page(), &Page::User("bob".into()));
+}
+
+#[test]
+fn turning_the_plugin_off_takes_the_profile_entries_away_again() {
+    let (mut app, ctx) = with_friend(&[("prof", "spotifast.enable('profiles')")]);
+    app.open(Page::User("alice".into()));
+    app.plugins.set_enabled("prof", false);
+    assert!(!app.profiles_enabled());
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.page(), &Page::Home, "an open profile page closes");
+    assert_eq!(app.parse_link("spotify:user:alice"), None);
 }

@@ -1,5 +1,6 @@
 //! Extension points a plugin can add to the app: playbar and top-bar
-//! buttons, context-menu items, keyboard shortcuts and simple modal dialogs.
+//! buttons, context-menu items, keyboard shortcuts and simple modal dialogs,
+//! and built-in features it switches on.
 //!
 //! A plugin only registers Lua callbacks here. The app's own UI code draws
 //! the buttons and menu items, matches the keys and shows the dialogs, and
@@ -32,6 +33,34 @@ const MAX_LABEL_CHARS: usize = 40;
 const MAX_TOOLTIP_CHARS: usize = 80;
 const MAX_DIALOG_CHARS: usize = 400;
 const MAX_INPUT_CHARS: usize = 200;
+
+/// A built-in feature that stays off until a plugin switches it on, and off
+/// again when that plugin stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// Profile pages: the top-bar menu entry, owner and friend names that
+    /// open one, and `spotify:user:` links.
+    Profiles,
+}
+
+impl Feature {
+    const ALL: [(&'static str, Self); 1] = [("profiles", Self::Profiles)];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, feature)| *feature)
+    }
+
+    fn names() -> String {
+        Self::ALL
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -149,9 +178,14 @@ pub struct Registry {
     menu: RefCell<Vec<MenuItem>>,
     shortcuts: RefCell<Vec<Shortcut>>,
     dialogs: RefCell<VecDeque<Pending>>,
+    enabled: RefCell<Vec<Feature>>,
 }
 
 impl Registry {
+    pub fn enables(&self, feature: Feature) -> bool {
+        self.enabled.borrow().contains(&feature)
+    }
+
     /// `(index, label, tooltip)` of the buttons for `place`.
     pub fn buttons(&self, place: Place) -> Vec<(usize, String, String)> {
         self.buttons
@@ -235,8 +269,9 @@ fn non_empty(text: String, what: &str) -> mlua::Result<String> {
     Ok(text)
 }
 
-/// Adds `spotifast.button`, `spotifast.menu`, `spotifast.shortcut` and
-/// `spotifast.dialog` and returns the registry they fill.
+/// Adds `spotifast.button`, `spotifast.menu`, `spotifast.shortcut`,
+/// `spotifast.dialog` and `spotifast.enable` and returns the registry they
+/// fill.
 pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
     let registry = Rc::new(Registry::default());
     let api: Table = lua.globals().get("spotifast")?;
@@ -344,6 +379,24 @@ pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
         )?,
     )?;
     api.set("dialog", dialog)?;
+
+    let store = Rc::clone(&registry);
+    api.set(
+        "enable",
+        lua.create_function(move |_, name: String| {
+            let feature = Feature::parse(&name).ok_or_else(|| {
+                mlua::Error::runtime(format!(
+                    "cannot enable {name:?}: use one of {}",
+                    Feature::names()
+                ))
+            })?;
+            let mut enabled = store.enabled.borrow_mut();
+            if !enabled.contains(&feature) {
+                enabled.push(feature);
+            }
+            Ok(())
+        })?,
+    )?;
     Ok(registry)
 }
 

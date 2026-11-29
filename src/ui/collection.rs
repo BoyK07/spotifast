@@ -1915,7 +1915,10 @@ pub fn playlist(app: &mut App, ui: &mut egui::Ui, id: &str) {
             let owner_id = playlist.owner.id.as_deref();
             let others = other_adders(owner_id, &page.contributors, &user_id);
             let made_together = playlist.collaborative || !others.is_empty();
-            let mut byline = vec![(owner_name(app, playlist).to_string(), owner_page(playlist))];
+            let mut byline = vec![(
+                owner_name(app, playlist).to_string(),
+                owner_page(app, playlist),
+            )];
             if let Some(saves) = playlist.followers.as_ref().map(|followers| followers.total) {
                 byline.push((saves_text(app.locale, saves), None));
             }
@@ -2282,7 +2285,10 @@ pub fn album(app: &mut App, ui: &mut egui::Ui, id: &str) {
 
 fn playlist_loading_hero(app: &mut App, ui: &mut egui::Ui, playlist: &Playlist) {
     let images = hero_images(&playlist.images, None, false, HeroArt::of(app));
-    let mut byline = vec![(owner_name(app, playlist).to_string(), owner_page(playlist))];
+    let mut byline = vec![(
+        owner_name(app, playlist).to_string(),
+        owner_page(app, playlist),
+    )];
     let count = playlist.track_total();
     if count > 0 {
         byline.push((song_count(app.locale, count), None));
@@ -2541,7 +2547,7 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
         .unwrap_or_default();
     let user_page = app
         .user_id()
-        .filter(|id| !id.is_empty())
+        .filter(|id| !id.is_empty() && app.profiles_enabled())
         .map(|id| Page::User(id.to_string()));
     let locale = app.locale;
     let count_text = if app.library.liked.is_complete() {
@@ -2689,7 +2695,10 @@ pub(crate) fn songs_and_duration(locale: Locale, count: u32, duration_ms: u64) -
 const SPOTIFY_USER: &str = "spotify";
 
 /// The owner's profile, which their name in the byline opens.
-fn owner_page(playlist: &Playlist) -> Option<Page> {
+fn owner_page(app: &App, playlist: &Playlist) -> Option<Page> {
+    if !app.profiles_enabled() {
+        return None;
+    }
     playlist
         .owner
         .id

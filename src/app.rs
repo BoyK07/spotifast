@@ -942,6 +942,11 @@ const RECENTS_PAGE: u32 = 50;
 
 /// Who the desktop's media controls belong to. Links to Spotify, as
 /// `spotify:` URIs or web addresses, are what they may ask Spotifast to open.
+/// Whether `uri` points at a profile page.
+fn is_profile(uri: &str) -> bool {
+    matches!(Page::from_uri(uri), Some(Page::User(_)))
+}
+
 fn media_app() -> fastframe_now_playing::App {
     let mut app = fastframe_now_playing::App::new("spotifast", "Spotifast");
     app.uri_schemes = vec!["spotify".into(), "https".into(), "http".into()];
@@ -4752,7 +4757,7 @@ impl App {
                 let query = self.search.query.trim().to_string();
                 // A pasted link waits for Enter rather than being searched
                 // for as words.
-                if crate::link::parse(&query).is_none() {
+                if self.parse_link(&query).is_none() {
                     self.run_typed_search(query);
                 }
             } else {
@@ -10110,6 +10115,22 @@ impl App {
     /// Hands the app a Spotify link from outside, a canonical URI as
     /// [`crate::link::parse`] makes it: the window comes forward and the
     /// page opens once the account is signed in.
+    /// Whether a plugin switched profile pages on.
+    pub fn profiles_enabled(&self) -> bool {
+        self.plugins.enabled(crate::plugins::Feature::Profiles)
+    }
+
+    /// [`crate::link::parse`], except that a profile link is no link while
+    /// profiles are off, as before profile pages existed.
+    pub(crate) fn parse_link(&self, text: &str) -> Option<String> {
+        crate::link::parse(text).filter(|uri| self.profiles_enabled() || !is_profile(uri))
+    }
+
+    /// [`Page::from_uri`], without profiles while they are off.
+    fn page_of_uri(&self, uri: &str) -> Option<Page> {
+        Page::from_uri(uri).filter(|page| self.profiles_enabled() || !matches!(page, Page::User(_)))
+    }
+
     pub fn open_link(&mut self, uri: String) {
         self.actions.push(Action::OpenLink(uri));
     }
@@ -10139,6 +10160,10 @@ impl App {
             self.pending_link = None;
             self.actions.push(Action::Search(query));
             self.actions.push(Action::FocusSearch);
+            return;
+        }
+        if is_profile(&uri) && !self.profiles_enabled() {
+            self.pending_link = None;
             return;
         }
         if let Some(page) = Page::from_uri(&uri) {
@@ -12726,7 +12751,7 @@ impl App {
                 }
             }
             Action::OpenUri(uri) => {
-                if let Some(page) = Page::from_uri(&uri) {
+                if let Some(page) = self.page_of_uri(&uri) {
                     self.open(page);
                 }
             }
@@ -13448,7 +13473,7 @@ impl App {
                 self.search.query = query.clone();
                 self.search.typed_at = None;
                 // A link pasted into the field opens what it points at.
-                if typed && let Some(uri) = crate::link::parse(&query) {
+                if typed && let Some(uri) = self.parse_link(&query) {
                     self.actions.push(Action::OpenLink(uri));
                     return;
                 }

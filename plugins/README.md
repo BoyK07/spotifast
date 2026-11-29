@@ -47,7 +47,7 @@ current host (plugin API version 1) provides.
 | [Theme](docs/theme.md) | Reading the palette and overriding its colours |
 | [Drawing](docs/drawing.md) | Overlay, panel, page and mini-player window; the `ui` and `painter` objects |
 | [Slots and animation](docs/slots.md) | Wrapping or replacing the cover, now-playing block, lyrics and playbar; tweens |
-| [Buttons, menus, shortcuts, dialogs](docs/interface.md) | Everything that adds controls to the app, plus toasts |
+| [Buttons, menus, shortcuts, dialogs](docs/interface.md) | Everything that adds controls to the app, switches built-in features on, plus toasts |
 | [Storage and settings](docs/storage-settings.md) | `spotifast.storage` and `spotifast.settings` |
 | [Network](docs/network.md) | `spotifast.http` and the network permission |
 | [Graphics driver](docs/gpu-driver.md) | `spotifast.gpu` and the `gpu_driver` permission |
@@ -61,7 +61,9 @@ plugins to read: [`spicy-lyrics`](spicy-lyrics), [`pip-lyrics`](pip-lyrics)
 and [`mini-lyrics`](mini-lyrics), the plugins that ship with Spotifast. They
 share the files in their `lib` folders, which a test keeps identical.
 [`nvidia-resize-fix`](nvidia-resize-fix), also shipped, is the one that uses
-the [graphics driver](docs/gpu-driver.md) permission. The
+the [graphics driver](docs/gpu-driver.md) permission, and
+[`profiles`](profiles), a single call to `spotifast.enable`, switches the
+profile pages on. The
 smallest possible plugin is in [Getting started](docs/getting-started.md) and
 a complete one in the [worked example](docs/example.md).
 

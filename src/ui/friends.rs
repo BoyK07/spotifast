@@ -167,6 +167,7 @@ fn row(
     now: jiff::Timestamp,
 ) -> Option<Action> {
     let mut action = None;
+    let profiles = app.profiles_enabled();
     // Whether this song is the one here, and if so whether it plays.
     let playing_here = app
         .now_playing()
@@ -230,7 +231,7 @@ fn row(
             ui.spacing_mut().interact_size.y = 0.0;
             egui::Sides::new().shrink_left().show(
                 ui,
-                |ui| match Page::from_uri(&friend.user_uri) {
+                |ui| match Page::from_uri(&friend.user_uri).filter(|_| profiles) {
                     Some(page) => {
                         if theme::link(ui, &friend.user_name, theme::semibold(13.5), palette.text)
                             .clicked()
