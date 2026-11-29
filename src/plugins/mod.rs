@@ -49,8 +49,9 @@ pub use draw::{
 };
 pub use events::{Event, Snapshot};
 pub use extend::{
-    Answer, BUTTON_EDGE, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView, Place,
-    button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons, topbar_buttons,
+    Answer, BUTTON_EDGE, Builtin, ButtonView, Call, DialogKind, DialogView, MenuTarget, MenuView,
+    Place, button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons,
+    topbar_buttons,
 };
 pub use host::{Chip, Listed, Notice, Origin, PluginHost, PluginInfo, Request, Status};
 pub use location::{plugins_dir, starter_dir, state_file, storage_dir};

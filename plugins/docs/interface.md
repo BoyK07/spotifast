@@ -143,3 +143,26 @@ spotifast.dialog.input("Name this playlist", function(name)
   end
 end, "My playlist")
 ```
+
+## Hiding built-in buttons
+
+```lua
+spotifast.hide(name)
+```
+
+Takes one of the app's own buttons away while the plugin runs. When the
+plugin is switched off, reloaded without calling `hide` again, or stops with
+an error, the button comes back. What the button opens keeps working through
+its shortcut and Settings; only the button goes.
+
+| `name` | What goes |
+|---|---|
+| `"milkdrop"` | The MilkDrop button in the top bar |
+
+Any other name raises an error that lists the names above. Calling it twice
+for the same name does nothing more.
+
+```lua
+-- The whole of the shipped hide-milkdrop plugin.
+spotifast.hide("milkdrop")
+```

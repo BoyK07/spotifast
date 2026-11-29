@@ -598,6 +598,7 @@ fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
     assert_eq!(
         ids,
         [
+            "hide-milkdrop",
             "mini-lyrics",
             "nvidia-resize-fix",
             "pip-lyrics",
@@ -682,6 +683,7 @@ fn author_docs_show_every_public_function_in_an_example() {
     let api = [
         "spotifast.on(",
         "spotifast.toast(",
+        "spotifast.hide(",
         "spotifast.log(",
         "spotifast.json.decode(",
         "spotifast.json.encode(",

@@ -1,5 +1,6 @@
 //! Extension points a plugin can add to the app: playbar and top-bar
-//! buttons, context-menu items, keyboard shortcuts and simple modal dialogs.
+//! buttons, context-menu items, keyboard shortcuts and simple modal dialogs,
+//! and built-in buttons it can hide.
 //!
 //! A plugin only registers Lua callbacks here. The app's own UI code draws
 //! the buttons and menu items, matches the keys and shows the dialogs, and
@@ -32,6 +33,32 @@ const MAX_LABEL_CHARS: usize = 40;
 const MAX_TOOLTIP_CHARS: usize = 80;
 const MAX_DIALOG_CHARS: usize = 400;
 const MAX_INPUT_CHARS: usize = 200;
+
+/// A built-in part of the app a plugin may hide while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    /// The MilkDrop button in the top bar.
+    Milkdrop,
+}
+
+impl Builtin {
+    const ALL: [(&'static str, Self); 1] = [("milkdrop", Self::Milkdrop)];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, builtin)| *builtin)
+    }
+
+    fn names() -> String {
+        Self::ALL
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -149,6 +176,7 @@ pub struct Registry {
     menu: RefCell<Vec<MenuItem>>,
     shortcuts: RefCell<Vec<Shortcut>>,
     dialogs: RefCell<VecDeque<Pending>>,
+    hidden: RefCell<Vec<Builtin>>,
 }
 
 impl Registry {
@@ -197,6 +225,10 @@ impl Registry {
         Some(self.shortcuts.borrow().get(index)?.on_press.clone())
     }
 
+    pub fn hides(&self, builtin: Builtin) -> bool {
+        self.hidden.borrow().contains(&builtin)
+    }
+
     pub fn front_dialog(&self) -> Option<(DialogKind, String, String)> {
         self.dialogs
             .borrow()
@@ -235,8 +267,8 @@ fn non_empty(text: String, what: &str) -> mlua::Result<String> {
     Ok(text)
 }
 
-/// Adds `spotifast.button`, `spotifast.menu`, `spotifast.shortcut` and
-/// `spotifast.dialog` and returns the registry they fill.
+/// Adds `spotifast.button`, `spotifast.menu`, `spotifast.shortcut`,
+/// `spotifast.dialog` and `spotifast.hide` and returns the registry they fill.
 pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
     let registry = Rc::new(Registry::default());
     let api: Table = lua.globals().get("spotifast")?;
@@ -344,6 +376,24 @@ pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
         )?,
     )?;
     api.set("dialog", dialog)?;
+
+    let store = Rc::clone(&registry);
+    api.set(
+        "hide",
+        lua.create_function(move |_, name: String| {
+            let builtin = Builtin::parse(&name).ok_or_else(|| {
+                mlua::Error::runtime(format!(
+                    "cannot hide {name:?}: use one of {}",
+                    Builtin::names()
+                ))
+            })?;
+            let mut hidden = store.hidden.borrow_mut();
+            if !hidden.contains(&builtin) {
+                hidden.push(builtin);
+            }
+            Ok(())
+        })?,
+    )?;
     Ok(registry)
 }
 
