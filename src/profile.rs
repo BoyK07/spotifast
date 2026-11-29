@@ -117,6 +117,18 @@ pub(crate) fn take_drawn() -> Vec<(String, u32, Duration)> {
     })
 }
 
+/// The span times since the last call, for benchmarks.
+#[cfg(test)]
+pub(crate) fn take_spans() -> Vec<(&'static str, Duration)> {
+    TALLY.with(|tally| {
+        let mut spans: Vec<_> = std::mem::take(&mut tally.borrow_mut().spans)
+            .into_iter()
+            .collect();
+        spans.sort();
+        spans
+    })
+}
+
 fn report(tally: &Tally, over: Duration) -> String {
     let seconds = over.as_secs_f64().max(f64::EPSILON);
     let mut line = format!("{:.0} passes/s", f64::from(tally.passes) / seconds);

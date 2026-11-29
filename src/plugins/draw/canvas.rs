@@ -341,6 +341,7 @@ fn blurred_text(
     look: &glyphs::Look,
     radius: f32,
 ) -> Option<egui::epaint::Mesh> {
+    let _span = crate::profile::span("painter.blur");
     let quads = glyphs::texel_quads(galley, at);
     let atlas = blur_atlas::of(ctx);
     let mut atlas = atlas
@@ -350,6 +351,56 @@ fn blurred_text(
     let mut mesh = glyphs::shaped(quads, at, look);
     mesh.texture_id = texture;
     Some(mesh)
+}
+
+/// The options of one `painter:text` call, read in a single walk over the
+/// table: a text call per word makes reading each key by name the largest
+/// cost of drawing lyrics.
+#[derive(Default)]
+struct TextOptions {
+    size: Option<f32>,
+    bold: Option<bool>,
+    weight: Option<String>,
+    family: Option<String>,
+    align: Option<String>,
+    tint: Option<Value>,
+    blur: Option<f32>,
+    scale: Option<f32>,
+    origin_x: Option<f32>,
+    origin_y: Option<f32>,
+    glow: Option<Table>,
+    sweep: Option<Table>,
+}
+
+impl TextOptions {
+    fn read(lua: &Lua, options: &Option<Table>) -> mlua::Result<Self> {
+        let mut read = Self::default();
+        let Some(table) = options else {
+            return Ok(read);
+        };
+        for pair in table.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            let Value::String(key) = key else {
+                continue;
+            };
+            match &*key.as_bytes() {
+                b"size" => read.size = Some(f32::from_lua(value, lua)?),
+                b"bold" => read.bold = Some(bool::from_lua(value, lua)?),
+                b"weight" => read.weight = Some(String::from_lua(value, lua)?),
+                b"font" => read.family = Some(String::from_lua(value, lua)?),
+                b"align" => read.align = Some(String::from_lua(value, lua)?),
+                b"color" => read.tint = Some(value),
+                b"blur" => read.blur = Some(f32::from_lua(value, lua)?),
+                b"scale" => read.scale = Some(f32::from_lua(value, lua)?),
+                b"origin_x" => read.origin_x = Some(f32::from_lua(value, lua)?),
+                b"origin_y" => read.origin_y = Some(f32::from_lua(value, lua)?),
+                b"glow" => read.glow = Some(Table::from_lua(value, lua)?),
+                b"sweep" => read.sweep = Some(Table::from_lua(value, lua)?),
+                _ => {}
+            }
+        }
+        Ok(read)
+    }
 }
 
 /// What `painter:text` does to the text beyond drawing it.
@@ -362,13 +413,14 @@ struct Effects {
 }
 
 impl Effects {
-    fn read(options: &Option<Table>) -> mlua::Result<Self> {
-        let blur: Option<f32> = option(options, "blur")?;
-        let scale: Option<f32> = option(options, "scale")?;
-        let origin_x: Option<f32> = option(options, "origin_x")?;
-        let origin_y: Option<f32> = option(options, "origin_y")?;
-        let glow: Option<Table> = option(options, "glow")?;
-        let sweep: Option<Table> = option(options, "sweep")?;
+    fn new(
+        blur: Option<f32>,
+        scale: Option<f32>,
+        origin_x: Option<f32>,
+        origin_y: Option<f32>,
+        glow: Option<Table>,
+        sweep: Option<Table>,
+    ) -> mlua::Result<Self> {
         let glow = match glow {
             Some(glow) => {
                 let radius: Option<f32> = glow.get("radius")?;
@@ -729,14 +781,23 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
     );
     reg.add_method(
         "text",
-        |_, this, (x, y, text, options): (f32, f32, String, Option<Table>)| {
-            let size: Option<f32> = option(&options, "size")?;
-            let bold: Option<bool> = option(&options, "bold")?;
-            let weight: Option<String> = option(&options, "weight")?;
-            let family: Option<String> = option(&options, "font")?;
-            let align: Option<String> = option(&options, "align")?;
-            let tint: Option<Value> = option(&options, "color")?;
-            let effects = Effects::read(&options)?;
+        |lua, this, (x, y, text, options): (f32, f32, String, Option<Table>)| {
+            let _span = crate::profile::span("painter.text");
+            let TextOptions {
+                size,
+                bold,
+                weight,
+                family,
+                align,
+                tint,
+                blur,
+                scale,
+                origin_x,
+                origin_y,
+                glow,
+                sweep,
+            } = TextOptions::read(lua, &options)?;
+            let effects = Effects::new(blur, scale, origin_x, origin_y, glow, sweep)?;
             with(&this.0, |canvas| {
                 let anchor = match align.as_deref() {
                     None | Some("left") => Align2::LEFT_TOP,
