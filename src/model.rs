@@ -1149,6 +1149,10 @@ pub enum Action {
     OpenLink(String),
     Back,
     Forward,
+    /// Start Spotify DJ, when a plugin switched it on.
+    PlayDj,
+    /// Jump to the DJ's next set.
+    DjNextSet,
     PlayContext {
         uri: String,
         offset_uri: Option<String>,

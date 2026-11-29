@@ -31,6 +31,7 @@ use librespot_metadata::{
     album::AlbumType,
     audio::{AudioItem, UniqueFields},
 };
+pub use librespot_playback::player::DjSet;
 use librespot_playback::{
     audio_backend::Sink,
     config::{Bitrate, NormalisationType, PlayerConfig, VolumeCtrl},
@@ -177,6 +178,12 @@ pub struct LocalState {
     pub position_ms: u32,
     /// When `position_ms` was observed; `None` while not advancing.
     pub position_at: Option<Instant>,
+    /// The DJ speaks: the song clock stands still while it does.
+    pub narrating: bool,
+    /// The context of the DJ session this device plays, while it plays one.
+    pub dj_context: Option<String>,
+    /// The first song of the DJ's next set, when Spotify named one.
+    pub dj_next_set: Option<DjSet>,
     pub volume: u16,
     pub shuffle: bool,
     pub repeat: RepeatMode,
@@ -227,6 +234,9 @@ impl LocalState {
 
     /// The position now, interpolated from the last report while playing.
     pub fn position_now(&self) -> u32 {
+        if self.narrating {
+            return self.position_ms;
+        }
         match (self.playback, self.position_at) {
             (Playback::Playing, Some(at)) => {
                 let elapsed = at.elapsed().as_millis() as u32;
@@ -289,6 +299,8 @@ impl LoadSpec {
 pub enum PlayerCommand {
     Toggle,
     Next,
+    /// Jump to the DJ's next set, named by the uid Spotify gave it.
+    DjNextSet(String),
     Previous,
     /// Remove manually queued tracks and keep context tracks.
     ClearQueue,
@@ -898,6 +910,7 @@ impl Engine {
         match command {
             PlayerCommand::Toggle => spirc.play_pause()?,
             PlayerCommand::Next => spirc.next()?,
+            PlayerCommand::DjNextSet(uid) => spirc.dj_next_set(uid)?,
             PlayerCommand::Previous => spirc.prev()?,
             PlayerCommand::ClearQueue => spirc.clear_queue()?,
             PlayerCommand::AddToQueue(uri) => spirc.add_to_queue(SpotifyUri::from_uri(&uri)?)?,
@@ -1137,7 +1150,30 @@ fn start_replay(state: &mut LocalState) -> bool {
 
 fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
     match event {
+        PlayerEvent::DjStateChanged {
+            context_uri,
+            next_set,
+        } => {
+            let mut changed = set(&mut state.dj_context, context_uri);
+            changed |= set(&mut state.dj_next_set, next_set);
+            changed
+        }
+        PlayerEvent::DjJumpRejected => set(
+            &mut state.error,
+            Some("The DJ set changed before the request arrived. Try again".into()),
+        ),
+        PlayerEvent::Narration {
+            active,
+            position_ms,
+            ..
+        } => {
+            state.narrating = active;
+            state.position_ms = position_ms;
+            state.position_at = (!active && state.playback == Playback::Playing).then(Instant::now);
+            true
+        }
         PlayerEvent::Stopped { .. } => {
+            state.narrating = false;
             let mut changed = set(&mut state.playback, Playback::Stopped);
             changed |= set(&mut state.loading, false);
             changed |= set(&mut state.position_ms, 0);
@@ -1145,6 +1181,7 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
             changed
         }
         PlayerEvent::Loading { position_ms, .. } => {
+            state.narrating = false;
             let mut changed = if state.playback == Playback::Stopped {
                 set(&mut state.playback, Playback::Loading)
             } else {
@@ -1159,7 +1196,7 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
         PlayerEvent::Playing { position_ms, .. } => {
             set(&mut state.playback, Playback::Playing);
             set(&mut state.position_ms, position_ms);
-            state.position_at = Some(Instant::now());
+            state.position_at = (!state.narrating).then(Instant::now);
             state.loading = false;
             start_replay(state);
             true
@@ -1174,12 +1211,13 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
         PlayerEvent::PositionCorrection { position_ms, .. }
         | PlayerEvent::PositionChanged { position_ms, .. } => {
             state.position_ms = position_ms;
-            if state.playback == Playback::Playing {
+            if state.playback == Playback::Playing && !state.narrating {
                 state.position_at = Some(Instant::now());
             }
             true
         }
         PlayerEvent::Seeked { position_ms, .. } => {
+            state.narrating = false;
             state.position_ms = position_ms;
             if state.playback == Playback::Playing {
                 state.position_at = Some(Instant::now());
@@ -1188,6 +1226,7 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
             true
         }
         PlayerEvent::TrackChanged { audio_item } => {
+            state.narrating = false;
             let track = local_track(&audio_item);
             state.replay_pending = state
                 .track
@@ -1227,7 +1266,13 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
         // In librespot this event means the Connect device became inactive,
         // usually because another device took over. The engine session is
         // still alive, and `Load` activates it again before starting a track.
-        PlayerEvent::SessionDisconnected { .. } => set(&mut state.active_client, String::new()),
+        PlayerEvent::SessionDisconnected { .. } => {
+            let mut changed = set(&mut state.dj_context, None);
+            changed |= set(&mut state.dj_next_set, None);
+            changed |= set(&mut state.narrating, false);
+            changed |= set(&mut state.active_client, String::new());
+            changed
+        }
         PlayerEvent::SessionClientChanged { client_name, .. } => {
             set(&mut state.active_client, client_name)
         }
@@ -1754,6 +1799,70 @@ mod tests {
                 disc_number: 1,
             },
         }
+    }
+
+    fn dj_set(uid: &str) -> DjSet {
+        DjSet {
+            uri: "spotify:track:14XWXWv5FoCbFzLksawpEe".into(),
+            uid: uid.into(),
+            consumed: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn dj_state_is_reported_only_when_it_changes_and_cleared_on_disconnect() {
+        let mut state = LocalState::default();
+        let event = || PlayerEvent::DjStateChanged {
+            context_uri: Some("spotify:playlist:37i9dQZF1EYkqdzj48dyYq".into()),
+            next_set: Some(dj_set("u1")),
+        };
+        assert!(apply_event(&mut state, event()));
+        assert!(!apply_event(&mut state, event()));
+        assert_eq!(state.dj_next_set, Some(dj_set("u1")));
+        apply_event(
+            &mut state,
+            PlayerEvent::SessionDisconnected {
+                connection_id: String::new(),
+                user_name: String::new(),
+            },
+        );
+        assert!(state.dj_context.is_none() && state.dj_next_set.is_none());
+    }
+
+    #[test]
+    fn narration_stops_the_song_clock_until_the_song_starts() {
+        let mut state = LocalState {
+            playback: Playback::Playing,
+            ..LocalState::default()
+        };
+        let narration = |active| PlayerEvent::Narration {
+            track_id: uri(),
+            play_request_id: 1,
+            position_ms: 0,
+            active,
+        };
+        apply_event(&mut state, narration(true));
+        assert!(state.narrating && state.position_at.is_none());
+        apply_event(
+            &mut state,
+            PlayerEvent::PositionChanged {
+                track_id: uri(),
+                play_request_id: 1,
+                position_ms: 0,
+            },
+        );
+        assert!(state.position_at.is_none());
+        state.position_at = Some(Instant::now() - Duration::from_secs(5));
+        assert_eq!(state.position_now(), 0, "speech is not song progress");
+        apply_event(&mut state, narration(false));
+        assert!(!state.narrating && state.position_at.is_some());
+    }
+
+    #[test]
+    fn a_rejected_dj_jump_says_so() {
+        let mut state = LocalState::default();
+        assert!(apply_event(&mut state, PlayerEvent::DjJumpRejected));
+        assert!(state.error.as_deref().is_some_and(|e| e.contains("DJ")));
     }
 
     #[test]
