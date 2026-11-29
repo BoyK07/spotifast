@@ -35,12 +35,13 @@ pub fn canonical_context_uri(uri: &str) -> String {
 }
 
 /// The canonical `spotify:<kind>:<id>` behind `text`, or `None` when it is
-/// not a link to a track, album, artist, playlist, show, episode, prerelease, or search.
+/// not a link to a track, album, artist, playlist, show, episode, prerelease, user, or search.
 ///
 /// Accepted: `spotify:track:ID`, the old `spotify:user:NAME:playlist:ID`,
 /// `spotify://track/ID`, and `https://open.spotify.com/track/ID` with or
 /// without a locale segment (`/intl-de/`), a query string, or the old
-/// `/user/NAME/playlist/ID` shape.
+/// `/user/NAME/playlist/ID` shape. A bare `spotify:user:NAME` or
+/// `/user/NAME` is a profile.
 pub fn parse(text: &str) -> Option<String> {
     if let Some(query) = search_query(text) {
         return Some(format!(
@@ -85,6 +86,9 @@ pub fn parse(text: &str) -> Option<String> {
         return None;
     };
     let kind = kind.to_ascii_lowercase();
+    if kind == "user" {
+        return (segments.len() == 2 && is_user_id(id)).then(|| format!("spotify:user:{id}"));
+    }
     if !KINDS.contains(&kind.as_str()) || !is_id(id) {
         return None;
     }
@@ -157,6 +161,17 @@ fn is_web_host(host: &str) -> bool {
 /// hands it over.
 fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// Account names are chosen by people (or are numbers), so they may carry
+/// dots, dashes and underscores besides letters and digits.
+pub fn is_user_id(id: &str) -> bool {
+    id.bytes().any(|byte| byte.is_ascii_alphanumeric())
+        && !id.starts_with('.')
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 #[cfg(test)]
@@ -238,6 +253,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn profile_links_become_the_user_uri() {
+        for link in [
+            "spotify:user:carmine",
+            "spotify://user/carmine",
+            "https://open.spotify.com/user/carmine",
+            "https://open.spotify.com/user/carmine?si=abc123",
+            "https://open.spotify.com/intl-nl/user/carmine/",
+            "  spotify:User:carmine ",
+        ] {
+            assert_eq!(
+                parse(link).as_deref(),
+                Some("spotify:user:carmine"),
+                "{link}"
+            );
+        }
+        assert_eq!(
+            parse("https://open.spotify.com/user/john.doe_99-x").as_deref(),
+            Some("spotify:user:john.doe_99-x")
+        );
+        // An old playlist link is still the playlist, not its owner.
+        assert_eq!(
+            parse("spotify:user:carmine:playlist:37i9dQZF1DXcBWIGoYBM5M").as_deref(),
+            Some("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
+        );
+    }
+
     /// What is not a page here, or not Spotify's at all, is refused rather
     /// than guessed at.
     #[test]
@@ -248,7 +290,13 @@ mod tests {
             "spotify:",
             "spotify:track",
             "spotify:track:",
-            "spotify:user:carmine",
+            "spotify:user:",
+            "spotify:user:carmine:collection",
+            "spotify:user:car mine",
+            "spotify:user:..",
+            "spotify:user:.",
+            "https://open.spotify.com/user/..",
+            "spotify:user:carmine/../etc",
             "spotify:search:bad%0Aquery",
             "spotify:station:track:4uLU6hMCjMI75M1A2tKUQC",
             "spotify:local:Artist:Album:Song:180",
@@ -256,7 +304,8 @@ mod tests {
             "spotify:track:a b",
             "https://example.com/track/4uLU6hMCjMI75M1A2tKUQC",
             "https://open.spotify.com/",
-            "https://open.spotify.com/user/carmine",
+            "https://open.spotify.com/user/",
+            "https://open.spotify.com/user/carmine/followers",
             "https://open.spotify.com/intl-it/",
             "file:///etc/passwd",
             "4uLU6hMCjMI75M1A2tKUQC",

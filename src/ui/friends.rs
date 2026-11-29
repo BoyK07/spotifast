@@ -230,8 +230,17 @@ fn row(
             ui.spacing_mut().interact_size.y = 0.0;
             egui::Sides::new().shrink_left().show(
                 ui,
-                |ui| {
-                    theme::text(ui, &friend.user_name, theme::semibold(13.5), palette.text);
+                |ui| match Page::from_uri(&friend.user_uri) {
+                    Some(page) => {
+                        if theme::link(ui, &friend.user_name, theme::semibold(13.5), palette.text)
+                            .clicked()
+                        {
+                            action = action.take().or(Some(Action::Open(page)));
+                        }
+                    }
+                    None => {
+                        theme::text(ui, &friend.user_name, theme::semibold(13.5), palette.text);
+                    }
                 },
                 |ui| {
                     if friend.playing {
@@ -402,6 +411,15 @@ fn when(locale: crate::i18n::Locale, timestamp_ms: i64, now: jiff::Timestamp) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_friends_user_uri_opens_their_profile() {
+        assert_eq!(
+            Page::from_uri("spotify:user:alice"),
+            Some(Page::User("alice".into()))
+        );
+        assert_eq!(Page::from_uri("spotify:user:alice:collection"), None);
+    }
 
     #[test]
     fn buddy_list_uris_open_their_pages() {

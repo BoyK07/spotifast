@@ -25,6 +25,7 @@ pub mod skin_cards;
 mod soloist;
 pub mod topbar;
 mod update;
+pub mod user;
 pub mod widgets;
 pub mod winamp;
 
@@ -283,6 +284,12 @@ fn page_tint(app: &mut App) -> Option<Color32> {
             .or_else(|| app.known_artist(id))
             .and_then(|artist| pick_image(&artist.images, 64))
             .map(str::to_string),
+        Page::User(id) => app
+            .user_pages
+            .get(id)
+            .and_then(|page| page.profile.get())
+            .and_then(|profile| pick_image(&profile.images, 64))
+            .map(str::to_string),
         Page::Show(id) => app
             .show_pages
             .get(id)
@@ -382,6 +389,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             Page::Album(id) => collection::album(app, ui, &id),
                             Page::Artist(id) => artist::show(app, ui, &id),
                             Page::Show(id) => show::show(app, ui, &id),
+                            Page::User(id) => user::show(app, ui, &id),
                             Page::Radio(seed) => radio::radio(app, ui, &seed),
                             Page::Queue => queue::page(app, ui),
                             Page::Settings => settings::show(app, ui),

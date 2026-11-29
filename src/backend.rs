@@ -316,6 +316,10 @@ pub enum ApiRequest {
     Artist {
         id: String,
     },
+    /// A person's public profile page.
+    UserProfile {
+        id: String,
+    },
     ArtistTopTracks {
         id: String,
         generation: u64,
@@ -578,6 +582,10 @@ pub enum ApiResponse {
     Artist {
         id: String,
         result: ApiResult<Artist>,
+    },
+    UserProfile {
+        id: String,
+        result: ApiResult<ProfileView>,
     },
     ArtistTopTracks {
         id: String,
@@ -5158,6 +5166,7 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         }
         ApiRequest::ArtistTopTracks { .. } => Operation::ArtistTopTracks,
         ApiRequest::RelatedArtists { .. } => Operation::RelatedArtists,
+        ApiRequest::UserProfile { .. } => Operation::UserProfile,
         ApiRequest::Recommendations { .. } => Operation::UnsupportedDevelopmentMode,
         ApiRequest::Artist { .. }
         | ApiRequest::ArtistAlbums { .. }
@@ -5911,6 +5920,10 @@ async fn handle(
             result: routed!(artist(&id)),
             id,
         },
+        ApiRequest::UserProfile { id } => ApiResponse::UserProfile {
+            result: routed!(user_profile(&id)),
+            id,
+        },
         ApiRequest::ArtistTopTracks { id, generation } => ApiResponse::ArtistTopTracks {
             generation,
             result: routed!(artist_top_tracks(&id)),
@@ -6287,6 +6300,9 @@ async fn over_session(
             SessionRead::Library => {
                 SessionAnswer::Library(settle(session_reads::library(session).await)?)
             }
+            SessionRead::User { id } => {
+                SessionAnswer::User(settle(session_reads::profile_view(session, id).await)?)
+            }
         })
     };
     let Ok(answer) = tokio::time::timeout(SESSION_READ_TIMEOUT, read).await else {
@@ -6321,6 +6337,9 @@ enum SessionRead<'a> {
     },
     /// The whole playlist library, whichever page was asked for.
     Library,
+    User {
+        id: &'a str,
+    },
 }
 
 fn session_read(request: &ApiRequest) -> Option<SessionRead<'_>> {
@@ -6337,6 +6356,7 @@ fn session_read(request: &ApiRequest) -> Option<SessionRead<'_>> {
             offset: *offset,
         },
         ApiRequest::MyPlaylists { .. } => SessionRead::Library,
+        ApiRequest::UserProfile { id } => SessionRead::User { id },
         _ => return None,
     })
 }
@@ -6349,6 +6369,7 @@ enum SessionAnswer {
     Header(Box<ApiResult<Playlist>>),
     Rows(ApiResult<Page<PlaylistItem>>),
     Library(ApiResult<Vec<Playlist>>),
+    User(ApiResult<ProfileView>),
 }
 
 /// The response a session answer becomes, carrying the request's own id,
@@ -6361,6 +6382,10 @@ fn session_response(request: &ApiRequest, answer: SessionAnswer) -> Option<ApiRe
                 result,
             }
         }
+        (ApiRequest::UserProfile { id }, SessionAnswer::User(result)) => ApiResponse::UserProfile {
+            id: id.clone(),
+            result,
+        },
         (ApiRequest::ArtistTopTracks { id, generation }, SessionAnswer::ArtistTop(result)) => {
             ApiResponse::ArtistTopTracks {
                 id: id.clone(),

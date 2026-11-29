@@ -1240,6 +1240,24 @@ impl ApiClient {
         .await
     }
 
+    /// A person's public profile: the user, and the playlists they share.
+    /// The playlists are optional: a profile still shows without them.
+    pub async fn user_profile(&self, id: &str) -> Result<ProfileView> {
+        let path = format!(
+            "/users/{}",
+            percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
+        );
+        let user: PublicUser = self.get(&path, &[]).await?;
+        let playlists = self
+            .get(&format!("{path}/playlists"), &[("limit", "50".to_string())])
+            .await
+            .unwrap_or_else(|error| {
+                log::debug!("public playlists of a profile are unavailable: {error}");
+                Page::default()
+            });
+        Ok(ProfileView::from_web(user, id, playlists))
+    }
+
     pub async fn artist(&self, id: &str) -> Result<Artist> {
         self.get(&format!("/artists/{id}"), &[]).await
     }

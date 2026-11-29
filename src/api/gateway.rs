@@ -94,6 +94,8 @@ pub enum Operation {
     Catalog,
     ArtistTopTracks,
     RelatedArtists,
+    /// A person's public profile and playlists.
+    UserProfile,
     PlaylistMetadata(PlaylistAccess),
     PlaylistItems(PlaylistAccess),
     PlaylistMutation(PlaylistAccess),
@@ -108,7 +110,7 @@ pub enum Operation {
 fn session_serves(operation: Operation, personal_ready: bool) -> bool {
     if matches!(
         operation,
-        Operation::ArtistTopTracks | Operation::RelatedArtists
+        Operation::ArtistTopTracks | Operation::RelatedArtists | Operation::UserProfile
     ) {
         return true;
     }
@@ -128,6 +130,7 @@ fn plan(operation: Operation, personal_ready: bool) -> ApiSource {
         | PlaylistSearch
         | ArtistTopTracks
         | RelatedArtists
+        | UserProfile
         | UnsupportedDevelopmentMode => ApiSource::Shared,
         PlaylistMetadata(PlaylistAccess::External | PlaylistAccess::Unknown)
         | PlaylistItems(PlaylistAccess::External | PlaylistAccess::Unknown)
@@ -623,6 +626,14 @@ mod tests {
         for personal in [false, true] {
             assert!(session_serves(Operation::RelatedArtists, personal));
             assert_eq!(plan(Operation::RelatedArtists, personal), ApiSource::Shared);
+        }
+    }
+
+    #[test]
+    fn profiles_prefer_the_session_and_keep_the_shared_fallback() {
+        for personal in [false, true] {
+            assert!(session_serves(Operation::UserProfile, personal));
+            assert_eq!(plan(Operation::UserProfile, personal), ApiSource::Shared);
         }
     }
 

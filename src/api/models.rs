@@ -835,6 +835,58 @@ impl SearchResults {
     }
 }
 
+/// A user as `/users/{id}` answers: the public part of an account.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct PublicUser {
+    #[serde(default)]
+    #[serde(deserialize_with = "null_default")]
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub images: Vec<Image>,
+    #[serde(default)]
+    pub followers: Option<Followers>,
+}
+
+/// What a profile page shows about a person, whichever way it was read:
+/// who they are, how many follow and are followed, the playlists they share
+/// publicly, and artists they play. Counts and artists are left out by
+/// whatever source does not know them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileView {
+    pub id: String,
+    pub name: Option<String>,
+    pub images: Vec<Image>,
+    pub followers: Option<u64>,
+    pub following: Option<u64>,
+    pub playlists: Vec<Playlist>,
+    pub playlists_total: Option<u32>,
+    pub artists: Vec<Artist>,
+}
+
+impl ProfileView {
+    /// The name to show: the display name, else the bare user id.
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+
+    /// A profile from the Web API's user and the public playlists listed
+    /// for them.
+    pub fn from_web(user: PublicUser, id: &str, playlists: Page<Playlist>) -> Self {
+        Self {
+            id: id.to_string(),
+            name: user.display_name.filter(|name| !name.is_empty()),
+            images: user.images,
+            followers: user.followers.map(|followers| followers.total),
+            following: None,
+            playlists_total: Some(playlists.total.max(playlists.items.len() as u32)),
+            playlists: playlists.items,
+            artists: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct User {
     #[serde(default)]
@@ -1127,5 +1179,34 @@ mod tests {
         let playlists = results.playlists.unwrap();
         assert_eq!(playlists.items.len(), 1);
         assert_eq!(playlists.next_offset(), Some(2));
+    }
+
+    #[test]
+    fn a_web_api_user_and_their_playlists_make_a_profile() {
+        let user: PublicUser = serde_json::from_str(
+            r#"{"id":"carmine","display_name":"Carmine","images":[{"url":"https://i.scdn.co/image/a","width":300,"height":300}],"followers":{"href":null,"total":42},"uri":"spotify:user:carmine"}"#,
+        )
+        .unwrap();
+        let playlists: Page<Playlist> = serde_json::from_str(
+            r#"{"items":[null,{"id":"p1","name":"Mix","uri":"spotify:playlist:p1","owner":{"id":"carmine","display_name":"Carmine"}}],"total":3,"limit":50,"offset":0,"next":null}"#,
+        )
+        .unwrap();
+        let profile = ProfileView::from_web(user, "carmine", playlists);
+        assert_eq!(profile.name(), "Carmine");
+        assert_eq!(profile.followers, Some(42));
+        assert_eq!(profile.following, None);
+        assert_eq!(profile.images.len(), 1);
+        assert_eq!(profile.playlists.len(), 1);
+        assert_eq!(profile.playlists_total, Some(3));
+    }
+
+    #[test]
+    fn a_profile_without_a_display_name_shows_its_id() {
+        let user: PublicUser =
+            serde_json::from_str(r#"{"id":"12345","display_name":null}"#).unwrap();
+        let profile = ProfileView::from_web(user, "12345", Page::default());
+        assert_eq!(profile.name(), "12345");
+        assert_eq!(profile.followers, None);
+        assert_eq!(profile.playlists_total, Some(0));
     }
 }
