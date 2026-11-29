@@ -230,3 +230,40 @@ fn the_panel_draws_the_same_shapes_at_fixed_times() {
     let kept = std::fs::read_to_string(&golden).expect("read golden");
     assert_eq!(now, kept.replace("\r\n", "\n"));
 }
+
+/// Options a plugin inherits through a metatable draw what plain ones do.
+#[test]
+fn text_options_through_a_metatable_draw_like_plain_ones() {
+    let plugin = |options: &str| {
+        format!(
+            r##"
+local defaults = {{ size = 20, weight = "bold", color = "#ff8800", blur = 2, scale = 1.1 }}
+local options = {options}
+spotifast.panel.set("Song", function(ui, painter, info)
+  ui:allocate(info.width, info.height)
+  painter:text(10, 10, "Hello", options)
+  painter:text(10, 60, "World", {{ size = 18, sweep = {{ from = 0, to = 20, color = "#ffffff" }} }})
+end)
+spotifast.panel.open()
+"##
+        )
+    };
+    let shapes = |lua: String| {
+        let (mut app, ctx) = panel_app_with(lua);
+        for frame in 0..4 {
+            run(&mut app, &ctx, 1.0 + f64::from(frame) / 60.0);
+        }
+        let output = run(&mut app, &ctx, 1.1);
+        assert_eq!(failure(&app, "song"), None);
+        let panel: Vec<_> = output
+            .shapes
+            .into_iter()
+            .filter(|shape| shape.clip_rect.min.x > 1000.0)
+            .collect();
+        assert!(panel.len() > 2);
+        digest(&panel)
+    };
+    let plain = shapes(plugin("defaults"));
+    let inherited = shapes(plugin("setmetatable({}, { __index = defaults })"));
+    assert_eq!(plain, inherited);
+}

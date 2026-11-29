@@ -55,6 +55,18 @@ pub(crate) fn phase(phase: Phase, took: Duration) {
     TALLY.with(|tally| tally.borrow_mut().phases[phase as usize] += took);
 }
 
+/// The time to measure a phase from; `None` (no clock read) when profiling is off.
+pub(crate) fn start() -> Option<Instant> {
+    enabled().then(Instant::now)
+}
+
+/// Adds the time since `started` to `phase`, if it was started.
+pub(crate) fn since(which: Phase, started: Option<Instant>) {
+    if let Some(started) = started {
+        phase(which, started.elapsed());
+    }
+}
+
 /// Notes that a pass produced an accesskit tree update.
 pub(crate) fn accesskit() {
     if !enabled() {

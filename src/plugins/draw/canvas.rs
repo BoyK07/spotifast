@@ -372,34 +372,69 @@ struct TextOptions {
     sweep: Option<Table>,
 }
 
+/// The keys `painter:text` reads, in the order they are converted (so the
+/// first bad one is the one reported).
+#[rustfmt::skip]
+const TEXT_KEYS: [&str; 12] = [
+    "size", "bold", "weight", "font", "align", "color", "blur", "scale", "origin_x", "origin_y",
+    "glow", "sweep",
+];
+
+fn convert<T: FromLua>(lua: &Lua, value: Option<Value>) -> mlua::Result<Option<T>> {
+    value.map(|value| T::from_lua(value, lua)).transpose()
+}
+
 impl TextOptions {
     fn read(lua: &Lua, options: &Option<Table>) -> mlua::Result<Self> {
-        let mut read = Self::default();
         let Some(table) = options else {
-            return Ok(read);
+            return Ok(Self::default());
         };
-        for pair in table.pairs::<Value, Value>() {
-            let (key, value) = pair?;
-            let Value::String(key) = key else {
-                continue;
-            };
-            match &*key.as_bytes() {
-                b"size" => read.size = Some(f32::from_lua(value, lua)?),
-                b"bold" => read.bold = Some(bool::from_lua(value, lua)?),
-                b"weight" => read.weight = Some(String::from_lua(value, lua)?),
-                b"font" => read.family = Some(String::from_lua(value, lua)?),
-                b"align" => read.align = Some(String::from_lua(value, lua)?),
-                b"color" => read.tint = Some(value),
-                b"blur" => read.blur = Some(f32::from_lua(value, lua)?),
-                b"scale" => read.scale = Some(f32::from_lua(value, lua)?),
-                b"origin_x" => read.origin_x = Some(f32::from_lua(value, lua)?),
-                b"origin_y" => read.origin_y = Some(f32::from_lua(value, lua)?),
-                b"glow" => read.glow = Some(Table::from_lua(value, lua)?),
-                b"sweep" => read.sweep = Some(Table::from_lua(value, lua)?),
-                _ => {}
+        let mut raw: [Option<Value>; 12] = Default::default();
+        if table.metatable().is_some() {
+            // Inherited options (`__index`) are only seen by a lookup by key.
+            for (slot, key) in raw.iter_mut().zip(TEXT_KEYS) {
+                *slot = Some(table.get::<Value>(key)?);
+            }
+        } else {
+            for pair in table.pairs::<Value, Value>() {
+                let (key, value) = pair?;
+                let Value::String(key) = key else {
+                    continue;
+                };
+                let key = key.as_bytes();
+                if let Some(at) = TEXT_KEYS.iter().position(|name| name.as_bytes() == &*key) {
+                    raw[at] = Some(value);
+                }
             }
         }
-        Ok(read)
+        let [
+            size,
+            bold,
+            weight,
+            family,
+            align,
+            tint,
+            blur,
+            scale,
+            origin_x,
+            origin_y,
+            glow,
+            sweep,
+        ] = raw.map(|value| value.filter(|value| !value.is_nil()));
+        Ok(Self {
+            size: convert(lua, size)?,
+            bold: convert(lua, bold)?,
+            weight: convert(lua, weight)?,
+            family: convert(lua, family)?,
+            align: convert(lua, align)?,
+            tint,
+            blur: convert(lua, blur)?,
+            scale: convert(lua, scale)?,
+            origin_x: convert(lua, origin_x)?,
+            origin_y: convert(lua, origin_y)?,
+            glow: convert(lua, glow)?,
+            sweep: convert(lua, sweep)?,
+        })
     }
 }
 

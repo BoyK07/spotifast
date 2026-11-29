@@ -767,11 +767,11 @@ impl GlowWinitRunning<'_> {
         // The update function, which could call immediate viewports,
         // so make sure we don't hold any locks here required by the immediate viewports rendeer.
 
-        let update_started = std::time::Instant::now();
+        let update_started = super::frame_profile::start();
         let full_output =
             self.integration
                 .update(self.app.as_mut(), viewport_ui_cb.as_deref(), raw_input);
-        super::frame_profile::phase(super::frame_profile::Phase::Update, update_started.elapsed());
+        super::frame_profile::since(super::frame_profile::Phase::Update, update_started);
 
         // ------------------------------------------------------------
 
@@ -814,14 +814,14 @@ impl GlowWinitRunning<'_> {
         let gl_surface = viewport.gl_surface.as_ref().unwrap();
         let egui_winit = viewport.egui_winit.as_mut().unwrap();
 
-        let output_started = std::time::Instant::now();
+        let output_started = super::frame_profile::start();
         if platform_output.accesskit_update.is_some() {
             super::frame_profile::accesskit();
         }
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
-        super::frame_profile::phase(super::frame_profile::Phase::Output, output_started.elapsed());
+        super::frame_profile::since(super::frame_profile::Phase::Output, output_started);
 
-        let compare_started = std::time::Instant::now();
+        let compare_started = super::frame_profile::start();
         let unchanged = is_visible
             && pending_deltas.is_empty()
             && viewport.actions_requested.is_empty()
@@ -831,7 +831,7 @@ impl GlowWinitRunning<'_> {
                     && painted.clear_color == clear_color
                     && painted.shapes == shapes
             });
-        super::frame_profile::phase(super::frame_profile::Phase::Compare, compare_started.elapsed());
+        super::frame_profile::since(super::frame_profile::Phase::Compare, compare_started);
         let painted = is_visible && !unchanged;
 
         if is_visible && !unchanged {
@@ -843,13 +843,10 @@ impl GlowWinitRunning<'_> {
                 size: window.inner_size().into(),
                 clear_color,
             };
-            let tessellate_started = std::time::Instant::now();
+            let tessellate_started = super::frame_profile::start();
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
-            super::frame_profile::phase(
-                super::frame_profile::Phase::Tessellate,
-                tessellate_started.elapsed(),
-            );
-            let paint_started = std::time::Instant::now();
+            super::frame_profile::since(super::frame_profile::Phase::Tessellate, tessellate_started);
+            let paint_started = super::frame_profile::start();
 
             {
                 // We may need to switch contexts again, because of immediate viewports:
@@ -907,7 +904,7 @@ impl GlowWinitRunning<'_> {
 
                 integration.post_rendering(&window);
             }
-            super::frame_profile::phase(super::frame_profile::Phase::Paint, paint_started.elapsed());
+            super::frame_profile::since(super::frame_profile::Phase::Paint, paint_started);
 
             {
                 // vsync - don't count as frame-time:
@@ -922,9 +919,9 @@ impl GlowWinitRunning<'_> {
                 // On Wayland this makes winit wait for the compositor's frame callback before
                 // the next `RedrawRequested`, so we don't block in a vsync swap while hidden:
                 window.pre_present_notify();
-                let swap_started = std::time::Instant::now();
+                let swap_started = super::frame_profile::start();
                 gl_surface.swap_buffers(context)?;
-                super::frame_profile::phase(super::frame_profile::Phase::Swap, swap_started.elapsed());
+                super::frame_profile::since(super::frame_profile::Phase::Swap, swap_started);
                 frame_timer.resume();
             }
             viewport.painted = Some(painting);
