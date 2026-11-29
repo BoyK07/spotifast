@@ -1,4 +1,4 @@
-# Spotify DJ (`spotifast.dj`)
+# Spotify DJ (`spotifast.enable("dj")`, `spotifast.dj`)
 
 Spotify's DJ is a generated session: its playlist has no songs of its own,
 Spotify builds sets as you listen, and between sets a voice speaks. Spotifast
@@ -11,13 +11,13 @@ switches the DJ on, asks for it to start or jump, and reads three flags.
 
 | Function | Meaning |
 |---|---|
-| `spotifast.dj.enable(on)` | Switches the DJ on (`on` defaults to `true`) or off for as long as this plugin runs. The DJ card appears first in Home's *Made for you* shelf and the DJ's playlist becomes playable (also through `spotifast.play_uri`). Stopping or disabling the plugin switches it off, and pauses a DJ that is still playing. |
-| `spotifast.dj.play()` | Starts the DJ on this computer's player, even when another device or Soloist was playing. Raises an error unless `enable` was called. |
-| `spotifast.dj.next_set()` | Skips the rest of the current DJ set. Ordinary `spotifast.next()` still skips one song. Does nothing when `state().can_next_set` is false. Raises an error unless `enable` was called. |
+| `spotifast.enable("dj")` | Switches the DJ on for as long as this plugin runs (`enable` takes the name of a built-in feature; `"dj"` is the only one so far, any other name raises an error). The DJ card appears first in Home's *Made for you* shelf and the DJ's playlist becomes playable (also through `spotifast.play_uri`). Stopping or disabling the plugin switches it off, and pauses a DJ that is still playing. |
+| `spotifast.dj.play()` | Starts the DJ on this computer's player, even when another device or Soloist was playing. Raises an error unless `spotifast.enable("dj")` was called. |
+| `spotifast.dj.next_set()` | Skips the rest of the current DJ set. Ordinary `spotifast.next()` still skips one song. Does nothing when `state().can_next_set` is false. Raises an error unless `spotifast.enable("dj")` was called. |
 | `spotifast.dj.state()` | A table: `active` (this computer plays the DJ), `narrating` (the DJ speaks right now; the song's position stands still meanwhile), `can_next_set` (Spotify named a next set). |
 
 ```lua
-spotifast.dj.enable()
+spotifast.enable("dj")
 spotifast.button.playbar("DJ", "Start Spotify DJ, or jump to its next set", function()
   local dj = spotifast.dj.state()
   if not dj.active then spotifast.dj.play()

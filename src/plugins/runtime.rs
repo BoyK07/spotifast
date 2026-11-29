@@ -175,7 +175,6 @@ pub struct Runtime {
     overrides: Overrides,
     draw: Rc<draw::Registry>,
     ext: Rc<extend::Registry>,
-    dj: Rc<dj::Registry>,
     net: Calls,
     gpu: gpu_driver::Calls,
 }
@@ -204,7 +203,6 @@ impl Runtime {
             Table,
             Rc<draw::Registry>,
             Rc<extend::Registry>,
-            Rc<dj::Registry>,
             Calls,
             gpu_driver::Calls,
         );
@@ -216,13 +214,13 @@ impl Runtime {
             let handlers = api::install(&lua, plugin_id, &toasts, link, &overrides, own)?;
             let draw = draw::install(&lua, plugin_id, link)?;
             let ext = extend::install(&lua, plugin_id)?;
-            let dj = dj::install(&lua, &lua.globals().get::<Table>("spotifast")?, link)?;
+            dj::install(&lua, &lua.globals().get::<Table>("spotifast")?, link, &ext)?;
             let calls = net::install(&lua)?;
             let gpu = gpu_driver::install(&lua)?;
             install_require(&lua, root.clone())?;
-            Ok((handlers, draw, ext, dj, calls, gpu))
+            Ok((handlers, draw, ext, calls, gpu))
         };
-        let (handlers, draw, ext, dj, net, gpu) = setup().map_err(|error| error.to_string())?;
+        let (handlers, draw, ext, net, gpu) = setup().map_err(|error| error.to_string())?;
         let runtime = Self {
             lua,
             handlers,
@@ -233,7 +231,6 @@ impl Runtime {
             overrides,
             draw,
             ext,
-            dj,
             net,
             gpu,
         };
@@ -433,7 +430,7 @@ impl Runtime {
 
     /// Whether the plugin switched Spotify DJ on.
     pub fn dj_enabled(&self) -> bool {
-        self.dj.enabled()
+        self.ext.enables(extend::Feature::Dj)
     }
 
     /// Calls a callback the plugin registered, under a fresh budget.

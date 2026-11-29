@@ -1,27 +1,15 @@
-//! `spotifast.dj`: the switch for Spotify DJ.
+//! `spotifast.dj`: controls and state for Spotify DJ.
 //!
-//! A plugin that calls `spotifast.dj.enable()` turns the DJ on for as long as
+//! A plugin switches the DJ on with `spotifast.enable("dj")`, for as long as
 //! it runs: the app then shows the DJ card and plays its context. The plugin
 //! never sees a token or a track list, only whether the DJ plays.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use mlua::{Lua, Table};
 
+use super::extend::{Feature, Registry};
 use super::player::{Control, Link};
-
-/// Whether this plugin asked for the DJ.
-#[derive(Default)]
-pub struct Registry {
-    enabled: Cell<bool>,
-}
-
-impl Registry {
-    pub fn enabled(&self) -> bool {
-        self.enabled.get()
-    }
-}
 
 /// What a plugin may know about the DJ, as of one tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,28 +22,18 @@ pub struct View {
     pub can_next_set: bool,
 }
 
-pub fn install(lua: &Lua, api: &Table, link: &Link) -> mlua::Result<Rc<Registry>> {
-    let registry = Rc::new(Registry::default());
+pub fn install(lua: &Lua, api: &Table, link: &Link, ext: &Rc<Registry>) -> mlua::Result<()> {
     let dj = lua.create_table()?;
 
-    let store = Rc::clone(&registry);
-    dj.set(
-        "enable",
-        lua.create_function(move |_, on: Option<bool>| {
-            store.enabled.set(on.unwrap_or(true));
-            Ok(())
-        })?,
-    )?;
-
     for (name, control) in [("play", Control::DjPlay), ("next_set", Control::DjNextSet)] {
-        let store = Rc::clone(&registry);
+        let ext = Rc::clone(ext);
         let link = link.clone();
         dj.set(
             name,
             lua.create_function(move |_, ()| {
-                if !store.enabled.get() {
+                if !ext.enables(Feature::Dj) {
                     return Err(mlua::Error::runtime(format!(
-                        "dj.{name}: call spotifast.dj.enable() first"
+                        "dj.{name}: call spotifast.enable(\"dj\") first"
                     )));
                 }
                 link.push(control.clone());
@@ -78,5 +56,5 @@ pub fn install(lua: &Lua, api: &Table, link: &Link) -> mlua::Result<Rc<Registry>
     )?;
 
     api.set("dj", dj)?;
-    Ok(registry)
+    Ok(())
 }

@@ -25586,7 +25586,7 @@ entry = \"main.lua\"
 ",
         )
         .unwrap();
-        let lua = if on { "spotifast.dj.enable()" } else { "" };
+        let lua = if on { "spotifast.enable(\"dj\")" } else { "" };
         std::fs::write(folder.join("main.lua"), lua).unwrap();
         let mut app = headless_app();
         app.plugins.load_dir(&root);

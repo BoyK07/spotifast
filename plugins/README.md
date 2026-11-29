@@ -51,7 +51,7 @@ current host (plugin API version 1) provides.
 | [Storage and settings](docs/storage-settings.md) | `spotifast.storage` and `spotifast.settings` |
 | [Network](docs/network.md) | `spotifast.http` and the network permission |
 | [Graphics driver](docs/gpu-driver.md) | `spotifast.gpu` and the `gpu_driver` permission |
-| [Spotify DJ](docs/dj.md) | `spotifast.dj`: the switch that shows and plays Spotify's DJ |
+| [Spotify DJ](docs/dj.md) | `spotifast.enable("dj")` and `spotifast.dj`: the switch that shows and plays Spotify's DJ |
 | [Utilities](docs/utilities.md) | `log`, `json`, `text`, `require` |
 | [Sandbox](docs/sandbox.md) | What Lua can and cannot do, every limit |
 | [Publishing](docs/publishing.md) | Packaging and the plugin catalog |

@@ -1,6 +1,6 @@
 -- Switching the DJ on is all the host needs from this plugin: it shows the
 -- DJ card and plays the DJ's playlist for as long as the plugin runs.
-spotifast.dj.enable()
+spotifast.enable("dj")
 
 spotifast.button.playbar("DJ", "Start Spotify DJ, or jump to its next set", function()
   local dj = spotifast.dj.state()

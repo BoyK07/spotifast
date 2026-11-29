@@ -717,7 +717,7 @@ fn author_docs_show_every_public_function_in_an_example() {
         "spotifast.http.get(",
         "spotifast.http.post(",
         "spotifast.gpu.native_present(",
-        "spotifast.dj.enable(",
+        "spotifast.enable(",
         "spotifast.dj.play(",
         "spotifast.dj.next_set(",
         "spotifast.dj.state(",
@@ -2508,7 +2508,9 @@ fn the_dj_is_off_until_a_plugin_switches_it_on_and_off_again() {
     assert!(error.contains("enable"), "{error}");
     assert!(link.take_controls().is_empty());
 
-    runtime.eval::<()>("spotifast.dj.enable()").expect("enable");
+    runtime
+        .eval::<()>(r#"spotifast.enable("dj")"#)
+        .expect("enable");
     assert!(runtime.dj_enabled());
     runtime
         .eval::<()>("spotifast.dj.play() spotifast.dj.next_set()")
@@ -2519,9 +2521,8 @@ fn the_dj_is_off_until_a_plugin_switches_it_on_and_off_again() {
     );
 
     runtime
-        .eval::<()>("spotifast.dj.enable(false)")
-        .expect("disable");
-    assert!(!runtime.dj_enabled());
+        .eval::<()>(r#"spotifast.enable("unknown")"#)
+        .expect_err("only known features");
 }
 
 #[test]
@@ -2548,7 +2549,7 @@ fn a_plugin_reads_the_dj_flags_and_nothing_else() {
 #[test]
 fn the_host_knows_the_dj_is_on_only_while_its_plugin_runs() {
     let root = temp_root();
-    plugin(&root, "djswitch", "spotifast.dj.enable()");
+    plugin(&root, "djswitch", r#"spotifast.enable("dj")"#);
     plugin(&root, "other", "");
     let mut host = host_for(&root);
     assert!(host.dj_enabled());

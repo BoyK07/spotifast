@@ -33,6 +33,32 @@ const MAX_TOOLTIP_CHARS: usize = 80;
 const MAX_DIALOG_CHARS: usize = 400;
 const MAX_INPUT_CHARS: usize = 200;
 
+/// A built-in feature that stays off until a plugin enables it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// Spotify DJ: its card, its playlist and its spoken parts.
+    Dj,
+}
+
+impl Feature {
+    const ALL: [(&'static str, Self); 1] = [("dj", Self::Dj)];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, feature)| *feature)
+    }
+
+    fn names() -> String {
+        Self::ALL
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Playbar,
@@ -149,6 +175,7 @@ pub struct Registry {
     menu: RefCell<Vec<MenuItem>>,
     shortcuts: RefCell<Vec<Shortcut>>,
     dialogs: RefCell<VecDeque<Pending>>,
+    enabled: RefCell<Vec<Feature>>,
 }
 
 impl Registry {
@@ -195,6 +222,11 @@ impl Registry {
 
     pub fn shortcut_callback(&self, index: usize) -> Option<Function> {
         Some(self.shortcuts.borrow().get(index)?.on_press.clone())
+    }
+
+    /// Whether this plugin enabled the feature.
+    pub fn enables(&self, feature: Feature) -> bool {
+        self.enabled.borrow().contains(&feature)
     }
 
     pub fn front_dialog(&self) -> Option<(DialogKind, String, String)> {
@@ -344,6 +376,24 @@ pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
         )?,
     )?;
     api.set("dialog", dialog)?;
+
+    let store = Rc::clone(&registry);
+    api.set(
+        "enable",
+        lua.create_function(move |_, name: String| {
+            let feature = Feature::parse(&name).ok_or_else(|| {
+                mlua::Error::runtime(format!(
+                    "cannot enable {name:?}: use one of {}",
+                    Feature::names()
+                ))
+            })?;
+            let mut enabled = store.enabled.borrow_mut();
+            if !enabled.contains(&feature) {
+                enabled.push(feature);
+            }
+            Ok(())
+        })?,
+    )?;
     Ok(registry)
 }
 
