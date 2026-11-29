@@ -103,6 +103,6 @@ spotifast.mini.set(HEIGHT, draw, { frame = true, title = "Lyrics" })
 
 -- The window's close button hides it until it is toggled again.
 local function toggle() spotifast.mini.toggle() end
-for _, combo in ipairs({ "ctrl+shift+l", "alt+l" }) do
+for _, combo in ipairs({ "ctrl+shift+y", "alt+y" }) do
   if spotifast.shortcut(combo, toggle) then break end
 end
