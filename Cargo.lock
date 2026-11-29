@@ -3469,7 +3469,6 @@ dependencies = [
 [[package]]
 name = "librespot-audio"
 version = "0.8.0"
-source = "git+https://github.com/crmne/librespot?rev=8ba22cd44168155b490e56aba80875771f27b75c#8ba22cd44168155b490e56aba80875771f27b75c"
 dependencies = [
  "aes 0.8.4",
  "bytes",
@@ -3488,7 +3487,6 @@ dependencies = [
 [[package]]
 name = "librespot-connect"
 version = "0.8.0"
-source = "git+https://github.com/crmne/librespot?rev=8ba22cd44168155b490e56aba80875771f27b75c#8ba22cd44168155b490e56aba80875771f27b75c"
 dependencies = [
  "futures-util",
  "librespot-core",
@@ -3507,7 +3505,6 @@ dependencies = [
 [[package]]
 name = "librespot-core"
 version = "0.8.0"
-source = "git+https://github.com/crmne/librespot?rev=8ba22cd44168155b490e56aba80875771f27b75c#8ba22cd44168155b490e56aba80875771f27b75c"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -3565,7 +3562,6 @@ dependencies = [
 [[package]]
 name = "librespot-metadata"
 version = "0.8.0"
-source = "git+https://github.com/crmne/librespot?rev=8ba22cd44168155b490e56aba80875771f27b75c#8ba22cd44168155b490e56aba80875771f27b75c"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3582,7 +3578,6 @@ dependencies = [
 [[package]]
 name = "librespot-oauth"
 version = "0.8.0"
-source = "git+https://github.com/crmne/librespot?rev=8ba22cd44168155b490e56aba80875771f27b75c#8ba22cd44168155b490e56aba80875771f27b75c"
 dependencies = [
  "log",
  "oauth2",
@@ -3596,15 +3591,16 @@ dependencies = [
 [[package]]
 name = "librespot-playback"
 version = "0.8.0"
-source = "git+https://github.com/crmne/librespot?rev=8ba22cd44168155b490e56aba80875771f27b75c#8ba22cd44168155b490e56aba80875771f27b75c"
 dependencies = [
  "form_urlencoded",
  "futures-util",
  "librespot-audio",
  "librespot-core",
  "librespot-metadata",
+ "librespot-protocol",
  "log",
  "portable-atomic",
+ "protobuf",
  "rand 0.9.5",
  "rand_distr",
  "shell-words",
@@ -3617,7 +3613,6 @@ dependencies = [
 [[package]]
 name = "librespot-protocol"
 version = "0.8.0"
-source = "git+https://github.com/crmne/librespot?rev=8ba22cd44168155b490e56aba80875771f27b75c#8ba22cd44168155b490e56aba80875771f27b75c"
 dependencies = [
  "protobuf",
  "protobuf-codegen",
