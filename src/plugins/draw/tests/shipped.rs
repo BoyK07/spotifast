@@ -333,7 +333,12 @@ fn the_mini_player_lyrics_draw_through_a_song_without_failing() {
     assert_eq!(failure(&app, "mini-lyrics"), None);
     assert_eq!(
         app.plugins.mini_windows(),
-        vec![("mini-lyrics".to_string(), 80)],
-        "the strip is open at its height"
+        vec![("mini-lyrics".to_string(), 100)],
+        "the window is open at its height"
+    );
+    assert_eq!(
+        app.plugins.mini_frame("mini-lyrics").as_deref(),
+        Some("Lyrics"),
+        "in the skin's frame"
     );
 }

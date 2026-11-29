@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use mlua::{Function, Lua, Table};
+use mlua::{Function, Lua, Table, Value};
 
 use super::{MAX_TITLE_CHARS, MiniSlot, PanelSlot, Registry, Surface};
 use crate::plugins::player::Link;
@@ -13,6 +13,34 @@ use crate::plugins::player::Link;
 /// The mini-player window's height in skin pixels; the player is 275 wide.
 pub const MINI_MIN_HEIGHT: u32 = 24;
 pub const MINI_MAX_HEIGHT: u32 = 480;
+/// A window in the skin's frame keeps room for the frame's title bar, sides
+/// and bottom.
+pub const MINI_FRAMED_MIN_HEIGHT: u32 = crate::skin::generic::STRIP_MIN_HEIGHT;
+/// The frame spells its title with the skin's letters, A to Z and gaps.
+const MAX_FRAME_TITLE_CHARS: usize = 24;
+
+/// The frame title `mini.set`'s options ask for: `{ frame = true,
+/// title = "Lyrics" }` frames the window, an absent `frame` leaves it bare.
+fn frame_title(options: Option<&Table>) -> mlua::Result<Option<String>> {
+    let Some(options) = options else {
+        return Ok(None);
+    };
+    match options.get::<Value>("frame")? {
+        Value::Boolean(true) => {}
+        Value::Nil | Value::Boolean(false) => return Ok(None),
+        _ => return Err(mlua::Error::runtime("mini: frame must be true or false")),
+    }
+    let title: Option<String> = options
+        .get("title")
+        .map_err(|_| mlua::Error::runtime("mini: title must be a string"))?;
+    Ok(Some(
+        title
+            .unwrap_or_default()
+            .chars()
+            .take(MAX_FRAME_TITLE_CHARS)
+            .collect(),
+    ))
+}
 
 /// What plugins ask of navigation and of the mini-player window, shared
 /// between the host and the Lua states.
@@ -54,6 +82,12 @@ impl NavState {
         } else {
             nav.mini_open.remove(plugin);
         }
+    }
+
+    /// Closes the window from the host's side, as the plugin's `close()`
+    /// would, so the choice is remembered.
+    pub fn close_mini(&self, plugin: &str) {
+        self.set_mini(plugin, false);
     }
 
     fn set_mini(&self, plugin: &str, open: bool) {
@@ -168,17 +202,26 @@ fn install_mini(
     let store = Rc::clone(registry);
     mini.set(
         "set",
-        lua.create_function(move |_, (height, draw): (f64, Function)| {
-            if !height.is_finite() {
-                return Err(mlua::Error::runtime("mini: height must be a number"));
-            }
-            let height = height.clamp(MINI_MIN_HEIGHT.into(), MINI_MAX_HEIGHT.into());
-            *store.mini.borrow_mut() = Some(MiniSlot {
-                height: height.round() as u32,
-                draw,
-            });
-            Ok(())
-        })?,
+        lua.create_function(
+            move |_, (height, draw, options): (f64, Function, Option<Table>)| {
+                if !height.is_finite() {
+                    return Err(mlua::Error::runtime("mini: height must be a number"));
+                }
+                let frame = frame_title(options.as_ref())?;
+                let lowest = if frame.is_some() {
+                    MINI_FRAMED_MIN_HEIGHT
+                } else {
+                    MINI_MIN_HEIGHT
+                };
+                let height = height.clamp(lowest.into(), MINI_MAX_HEIGHT.into());
+                *store.mini.borrow_mut() = Some(MiniSlot {
+                    height: height.round() as u32,
+                    draw,
+                    frame,
+                });
+                Ok(())
+            },
+        )?,
     )?;
     // `None` toggles.
     let switch = |wanted: Option<bool>| {

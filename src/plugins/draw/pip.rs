@@ -341,6 +341,7 @@ pub fn pip(app: &mut App, ui: &mut egui::Ui) {
                         palette,
                         art,
                         now_art,
+                        skin: None,
                     },
                 )
             })
