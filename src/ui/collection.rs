@@ -234,7 +234,7 @@ fn hero_description(app: &mut App, ui: &mut egui::Ui, palette: &Palette, html: &
     let (text, links) = util::html_links(html);
     let links: Vec<_> = links
         .into_iter()
-        .filter_map(|(range, href)| Some((range, link_action(&href)?)))
+        .filter_map(|(range, href)| Some((range, link_action(app, &href)?)))
         .collect();
     let font = theme::regular(13.5);
     if links.is_empty() || crate::bidi::has_rtl(&text) {
@@ -294,8 +294,8 @@ fn hero_description(app: &mut App, ui: &mut egui::Ui, palette: &Palette, html: &
 }
 
 /// What clicking a description's link does, if it goes anywhere.
-fn link_action(href: &str) -> Option<Action> {
-    if let Some(uri) = crate::link::parse(href) {
+fn link_action(app: &App, href: &str) -> Option<Action> {
+    if let Some(uri) = app.parse_link(href) {
         return Some(Action::OpenLink(uri));
     }
     (href.starts_with("https://") || href.starts_with("http://"))

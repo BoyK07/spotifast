@@ -942,13 +942,13 @@ const HOME_PODCAST_SHOWS: usize = 8;
 /// endpoint limit is fifty. A shorter page marks the end.
 const RECENTS_PAGE: u32 = 50;
 
-/// Who the desktop's media controls belong to. Links to Spotify, as
-/// `spotify:` URIs or web addresses, are what they may ask Spotifast to open.
 /// Whether `uri` points at a profile page.
 fn is_profile(uri: &str) -> bool {
     matches!(Page::from_uri(uri), Some(Page::User(_)))
 }
 
+/// Who the desktop's media controls belong to. Links to Spotify, as
+/// `spotify:` URIs or web addresses, are what they may ask Spotifast to open.
 fn media_app() -> fastframe_now_playing::App {
     let mut app = fastframe_now_playing::App::new("spotifast", "Spotifast");
     app.uri_schemes = vec!["spotify".into(), "https".into(), "http".into()];
@@ -3766,6 +3766,7 @@ impl App {
                     self.ensure_loaded(Page::Artist(id));
                 }
             }
+            Page::User(_) if !self.profiles_enabled() => {}
             Page::User(id) => {
                 if self
                     .user_pages
@@ -6608,6 +6609,7 @@ impl App {
                     self.request_contains(vec![format!("spotify:artist:{id}")]);
                 }
             }
+            Page::User(_) if !self.profiles_enabled() => {}
             Page::User(id) => {
                 let own = self.user_id() == Some(id.as_str());
                 let page = self.user_pages.entry(id.clone()).or_default();
@@ -10156,9 +10158,6 @@ impl App {
         self.evict_stale_pages();
     }
 
-    /// Hands the app a Spotify link from outside, a canonical URI as
-    /// [`crate::link::parse`] makes it: the window comes forward and the
-    /// page opens once the account is signed in.
     /// Whether a plugin switched profile pages on.
     pub fn profiles_enabled(&self) -> bool {
         self.plugins.enabled(crate::plugins::Feature::Profiles)
@@ -10175,6 +10174,11 @@ impl App {
         Page::from_uri(uri).filter(|page| self.profiles_enabled() || !matches!(page, Page::User(_)))
     }
 
+    /// Hands the app a Spotify link from outside, a canonical URI as
+    /// [`crate::link::parse`] makes it: the window comes forward and the
+    /// page opens once the account is signed in. A profile link from outside
+    /// is dropped while profiles are off: the launch and the single-instance
+    /// check cannot know that before the plugin runs.
     pub fn open_link(&mut self, uri: String) {
         self.actions.push(Action::OpenLink(uri));
     }
@@ -10207,6 +10211,7 @@ impl App {
             return;
         }
         if is_profile(&uri) && !self.profiles_enabled() {
+            log::info!("profile link ignored: no plugin has switched profiles on");
             self.pending_link = None;
             return;
         }

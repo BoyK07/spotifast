@@ -391,6 +391,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             Page::Show(id) => show::show(app, ui, &id),
                             Page::User(id) if app.profiles_enabled() => user::show(app, ui, &id),
                             // The plugin that switched profiles on stopped.
+                            Page::User(_) if app.can_go_back() => app.actions.push(Action::Back),
                             Page::User(_) => app.actions.push(Action::Open(Page::Home)),
                             Page::Radio(seed) => radio::radio(app, ui, &seed),
                             Page::Queue => queue::page(app, ui),
