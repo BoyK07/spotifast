@@ -25,6 +25,10 @@ const BUDGET: usize = 600_000;
 /// Seconds a full texture lives on after a new one replaced it, for
 /// drawings that are put back without being run again.
 const RETIRE: f64 = 2.0;
+/// Seconds without blurring after which the glyphs are no longer trusted:
+/// egui may have started its font texture over and filled it again meanwhile,
+/// which moves glyphs without lowering the fill this looks at.
+const UNWATCHED: f64 = 2.0;
 /// The finest step between two blurs, in pixels of the radius.
 const STEP: f32 = 0.5;
 
@@ -50,7 +54,8 @@ struct Entry {
 /// A copy of the font texture, taken when glyphs were missing from the last.
 struct Source {
     image: ColorImage,
-    fill: f32,
+    /// The pass it was taken in: at most one copy is taken a pass.
+    pass: u64,
 }
 
 #[derive(Default)]
@@ -70,6 +75,11 @@ pub struct BlurAtlas {
     budget: usize,
     /// Counts the times the texture was started over.
     generation: u64,
+    /// Glyphs whose blur costs more than a pass may spend; their text is
+    /// drawn the old way.
+    too_dear: std::collections::HashSet<Key>,
+    /// When text was last blurred, on the app clock.
+    seen: f64,
 }
 
 /// The blur atlas of `ctx`.
@@ -100,11 +110,12 @@ impl BlurAtlas {
             self.budget = BUDGET;
         }
         let fill = ctx.fonts(|fonts| fonts.font_atlas_fill_ratio());
-        if fill < self.fill {
+        if fill < self.fill || now - self.seen > UNWATCHED {
             self.start_over(now);
             self.source = None;
         }
         self.fill = fill;
+        self.seen = now;
         let generation = self.generation;
         let mut out = Vec::with_capacity(quads.len());
         for quad in quads {
@@ -126,10 +137,16 @@ impl BlurAtlas {
                 ],
                 steps: steps as u16,
             };
+            if self.too_dear.contains(&key) {
+                return None;
+            }
             let entry = match self.entries.get(&key) {
                 Some(entry) => *entry,
                 None => self.make(ctx, key, now)?,
             };
+            if entry.size == [0, 0] {
+                continue;
+            }
             let reach = entry.reach.map(|texel| texel / texels);
             let pos = Rect::from_min_max(
                 quad.pos.min - vec2(reach[0], reach[1]),
@@ -160,23 +177,48 @@ impl BlurAtlas {
         let [x0, y0, x1, y1] = key.glyph.map(usize::from);
         let radius = f32::from(key.steps) * STEP;
         let blur = Blur::new(radius, [x1.saturating_sub(x0), y1.saturating_sub(y0)]);
-        if blur.cost() > self.budget {
-            self.budget = 0;
+        if blur.cost() > BUDGET {
+            self.too_dear.insert(key);
             return None;
         }
-        self.budget -= blur.cost();
-        let stale = self
+        if blur.cost() > self.budget {
+            return None;
+        }
+        // A glyph new since the copy was taken is clear in it; one copy is
+        // taken a pass, so such a glyph waits for the next pass.
+        let missing = self
             .source
             .as_ref()
-            .is_none_or(|source| source.fill != self.fill);
-        if stale {
+            .is_none_or(|source| !covers(&source.image, key.glyph));
+        if missing {
+            if self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.pass == self.pass)
+            {
+                return None;
+            }
             let image = ctx.fonts(|fonts| fonts.image());
             self.source = Some(Source {
                 image,
-                fill: self.fill,
+                pass: self.pass,
             });
         }
         let source = self.source.as_ref()?;
+        if !covers(&source.image, key.glyph) {
+            if y1 > source.image.size[1] || x1 > source.image.size[0] {
+                return None;
+            }
+            // Clear in a copy taken just now: the glyph shows nothing.
+            let nothing = Entry {
+                at: [0, 0],
+                size: [0, 0],
+                reach: [0.0; 4],
+            };
+            self.entries.insert(key, nothing);
+            return Some(nothing);
+        }
+        self.budget -= blur.cost();
         let image = blur.run(&source.image, [x0, y0]);
         let size = image.size;
         let at = match self.place(size) {
@@ -232,6 +274,20 @@ impl BlurAtlas {
         self.shelf = 0;
         self.generation += 1;
     }
+}
+
+/// Whether `glyph` (left, top, right, bottom texels) lies on `font` and
+/// shows anything there.
+fn covers(font: &ColorImage, glyph: [u16; 4]) -> bool {
+    let [x0, y0, x1, y1] = glyph.map(usize::from);
+    if x1 > font.size[0] || y1 > font.size[1] {
+        return false;
+    }
+    (y0..y1).any(|y| {
+        font.pixels[y * font.size[0] + x0..y * font.size[0] + x1]
+            .iter()
+            .any(|pixel| pixel.a() > 0)
+    })
 }
 
 /// How one glyph of `size` texels is blurred by `radius` pixels: three box
@@ -442,6 +498,42 @@ mod tests {
             let edge = image.pixels[image.size[0] * (image.size[1] / 2) + BORDER];
             assert!(edge.a() < 8, "radius {radius}: the edge is nearly clear");
         }
+    }
+
+    /// Blurs `text` at 40 points by 4 in a pass of `ctx` and answers how
+    /// many of its glyphs came out with something to show.
+    fn blur_in_pass(ctx: &Context, text: &str) -> (usize, usize) {
+        let mut counts = (0, 0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(40.0),
+                Color32::WHITE,
+            );
+            let quads = super::super::glyphs::texel_quads(&galley, pos2(0.0, 0.0));
+            let atlas = of(ui.ctx());
+            let mut atlas = atlas
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, out)) = atlas.blurred(ui.ctx(), &quads, 4.0) {
+                counts = (quads.len(), out.len());
+            }
+        });
+        output.textures_delta.clear();
+        counts
+    }
+
+    #[test]
+    fn glyphs_new_since_the_last_copy_of_the_font_texture_are_not_blurred_empty() {
+        let ctx = Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        let (hello, shown) = blur_in_pass(&ctx, "hello");
+        assert!(hello > 0 && shown == hello);
+        let (quiz, shown) = blur_in_pass(&ctx, "quiz");
+        assert!(quiz > 0);
+        assert_eq!(shown, quiz, "every new glyph is blurred from a fresh copy");
     }
 
     #[test]
