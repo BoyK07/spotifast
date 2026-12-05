@@ -353,7 +353,8 @@ impl Runtime {
         } = target;
         self.draw.draw_or_reuse(key, ui, |ui| {
             self.draw.begin_frame(ui.ctx());
-            let (wall_start, cpu_start) = (Instant::now(), crate::profile::thread_cpu());
+            let wall_start = Instant::now();
+            let cpu_start = crate::profile::enabled().then(crate::profile::thread_cpu).flatten();
             self.guard.arm_draw();
             let target = Target {
                 ui,
@@ -368,7 +369,7 @@ impl Runtime {
                     .zip(cpu_start)
                     .map(|(end, start)| end.saturating_sub(start));
                 log::warn!(
-                    "plugin draw {key} ran out of time: wall {:?}, cpu {cpu:?}",
+                    "plugin draw {key} ran out of time: wall {:?}, cpu {cpu:?} (cpu counts in clock ticks of ~15.6 ms)",
                     wall_start.elapsed()
                 );
                 crate::profile::count("draw.deadline");

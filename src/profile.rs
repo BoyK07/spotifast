@@ -124,7 +124,8 @@ pub fn peak(name: &'static str, took: Duration) {
     });
 }
 
-/// CPU time this thread has used so far; `None` where it cannot be read.
+/// CPU time this thread has used so far, in the OS clock's ticks (about
+/// 15.6 ms on Windows); `None` where it cannot be read.
 pub fn thread_cpu() -> Option<Duration> {
     #[cfg(windows)]
     {
@@ -204,7 +205,9 @@ fn system_state() -> String {
         } else {
             "unknown".to_owned()
         };
-        format!("sys: foreground {focused}, power throttling [{throttle}], timer {timer}")
+        format!(
+            "sys: foreground {focused}, power throttling policy [{throttle}], global timer {timer}"
+        )
     }
     #[cfg(not(windows))]
     String::from("sys: n/a")
