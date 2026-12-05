@@ -247,6 +247,8 @@ enum Phase {
     Playing {
         set: Set,
         started: Instant,
+        /// A song of the set has been shown playing: the player took the set.
+        confirmed: bool,
         /// The set's last song has been shown playing.
         on_last: bool,
         /// That song is in its last seconds.
@@ -384,12 +386,13 @@ impl Dj {
         }
     }
 
-    /// The listener asks for the next set, now.
-    pub fn skip(&mut self, now: Instant) -> Vec<Step> {
+    /// The listener asks for the next set, now. `source` names what asked,
+    /// for the log.
+    pub fn skip(&mut self, source: &str, now: Instant) -> Vec<Step> {
         if !self.can_skip() {
             return Vec::new();
         }
-        log::info!("DJ: next set asked for");
+        log::info!("DJ: next set asked for by {source}");
         let mut steps = vec![Step::Silence];
         steps.extend(self.open(Opening::Jump, now));
         steps
@@ -406,6 +409,7 @@ impl Dj {
         let Phase::Playing {
             set,
             started,
+            confirmed,
             on_last,
             ending,
             last_position_ms,
@@ -414,13 +418,20 @@ impl Dj {
             return Vec::new();
         };
         let in_set = shown.filter(|shown| set.uris.contains(&shown.uri));
+        if in_set.is_some_and(|shown| shown.playing) {
+            *confirmed = true;
+        }
         let verdict = match (in_set, shown) {
             (Some(shown), _) => {
                 let remaining = Duration::from_millis(u64::from(
                     shown.duration_ms.saturating_sub(shown.position_ms),
                 ));
                 let last = set.uris.last() == Some(&shown.uri) && shown.duration_ms > 0;
-                if last {
+                if last && !*confirmed {
+                    // A state that never showed the set playing may be the
+                    // previous set's, left over: it ends nothing.
+                    Verdict::Going
+                } else if last {
                     *on_last = true;
                     if remaining <= ENDING {
                         *ending = true;
@@ -562,6 +573,7 @@ impl Dj {
         self.phase = Phase::Playing {
             set,
             started: now,
+            confirmed: false,
             on_last: false,
             ending: false,
             last_position_ms: 0,
@@ -843,7 +855,7 @@ mod tests {
         let now = Instant::now();
         let (mut dj, _) = playing(now);
         assert!(dj.can_skip());
-        let steps = dj.skip(now);
+        let steps = dj.skip("test", now);
         assert_eq!(steps[0], Step::Silence);
         assert_eq!(ssml(&steps[1]), "let us jump");
         let steps = dj.stem(serial(&steps[1]), Some(clip()), now);
@@ -857,9 +869,9 @@ mod tests {
         let (mut dj, _) = playing(now);
         // The only waiting set goes to a first skip; the next part of the
         // context is already being fetched by the one after it.
-        let steps = dj.skip(now);
+        let steps = dj.skip("test", now);
         dj.stem(serial(&steps[1]), None, now);
-        let steps = dj.skip(now);
+        let steps = dj.skip("test", now);
         assert_eq!(steps, [Step::Silence]);
         let page = Page::from_context(&context(
             vec![track(5, "c", &[("intro", "and now this")])],
@@ -901,8 +913,8 @@ mod tests {
         for _ in 0..3 {
             dj.page(Err(()), now);
         }
-        dj.skip(now);
-        let steps = dj.skip(now);
+        dj.skip("test", now);
+        let steps = dj.skip("test", now);
         assert!(matches!(steps[..], [Step::Silence, Step::Stop(Some(_))]));
     }
 
@@ -1026,8 +1038,63 @@ mod tests {
         let (mut dj, _) = playing(now);
         let page = Page::from_context(&context(vec![track(5, "b", &[])], None));
         dj.page(Ok(page), now);
-        let steps = dj.skip(now);
+        let steps = dj.skip("test", now);
         let steps = dj.stem(serial(&steps[1]), None, now);
         assert_eq!(steps[0], Step::Play(vec![uri(3), uri(4), uri(5)]));
+    }
+
+    #[test]
+    fn a_state_left_over_from_before_the_set_does_not_end_it() {
+        let now = Instant::now();
+        let (mut dj, _) = playing(now);
+        // Paused at the very end of the set's last song: not shown playing
+        // since the set was handed over, so it is not the set ending.
+        assert!(dj.observe(Some(&shown(2, 199_900, false)), now).is_empty());
+        assert!(dj.observe(Some(&shown(2, 200_000, false)), now).is_empty());
+        assert!(dj.is_playing_songs());
+    }
+
+    /// One voice, five songs, the next voice: nothing in between asks for a
+    /// set by itself.
+    #[test]
+    fn five_songs_play_between_two_voices() {
+        let now = Instant::now();
+        let songs: Vec<ContextTrack> = (1..=10)
+            .map(|n| {
+                let words: &[(&str, &str)] = match n {
+                    1 => &[("intro", "welcome")],
+                    6 => &[("intro", "next up")],
+                    _ => &[],
+                };
+                track(n, if n <= 5 { "a" } else { "b" }, words)
+            })
+            .collect();
+        let (mut dj, _) = Dj::start(DJ);
+        let steps = dj.page(Ok(Page::from_context(&context(songs, None))), now);
+        let steps = dj.stem(serial(&steps[0]), Some(clip()), now);
+        assert!(speaks(&steps));
+        let ahead = steps
+            .iter()
+            .find(|step| matches!(step, Step::FetchStem { .. }))
+            .map(serial)
+            .expect("the second voice is asked for ahead");
+        // Nothing observed while the voice speaks asks for anything.
+        assert!(dj.observe(Some(&shown(99, 0, false)), now).is_empty());
+        let play = dj.spoken(now);
+        assert_eq!(play[0], Step::Play((1..=5).map(uri).collect()));
+        assert!(dj.stem(ahead, Some(clip()), now).is_empty());
+        // The first song begins; the others follow without a word.
+        for n in 1..=5 {
+            for (position, playing) in [(500, true), (100_000, true), (197_000, true)] {
+                assert!(
+                    dj.observe(Some(&shown(n, position, playing)), now)
+                        .is_empty(),
+                    "song {n} at {position}"
+                );
+            }
+        }
+        let steps = dj.observe(Some(&shown(5, 199_000, true)), now);
+        assert!(speaks(&steps));
+        assert_eq!(dj.spoken(now)[0], Step::Play((6..=10).map(uri).collect()));
     }
 }

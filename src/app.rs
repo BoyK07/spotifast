@@ -560,6 +560,9 @@ pub struct App {
     dj_speaker: Option<crate::speaker::Speaker>,
     /// The DJ is handing its own songs to the player, which must not end it.
     dj_playing: bool,
+    /// What queued the Next that is waiting to be applied, when it was not
+    /// a click on the player bar. Only the DJ's log reads it.
+    next_origin: Option<&'static str>,
     pub soloist_update: Option<String>,
     soloist_select: bool,
     /// When `soloist_status` last became what it is now.
@@ -1405,6 +1408,7 @@ impl App {
             dj_run: 0,
             dj_speaker: None,
             dj_playing: false,
+            next_origin: None,
             soloist_update: None,
             soloist_select: false,
             soloist_status_at: Instant::now(),
@@ -2166,9 +2170,13 @@ impl App {
     }
 
     /// Skips the rest of the current set. Ordinary Next skips one song.
-    fn change_dj_set(&mut self) {
+    fn change_dj_set(&mut self, source: &str) {
         let now = Instant::now();
-        let steps = self.dj.as_mut().map(|dj| dj.skip(now)).unwrap_or_default();
+        let steps = self
+            .dj
+            .as_mut()
+            .map(|dj| dj.skip(source, now))
+            .unwrap_or_default();
         self.run_dj(steps);
     }
 
@@ -5688,7 +5696,10 @@ impl App {
     fn milkdrop_command(&mut self, command: &str) {
         match command {
             "previous" => self.actions.push(Action::Previous),
-            "next" => self.actions.push(Action::Next),
+            "next" => {
+                self.next_origin = Some("the MilkDrop window");
+                self.actions.push(Action::Next);
+            }
             "play-pause" => self.actions.push(Action::TogglePlay),
             "mute" => self.actions.push(Action::ToggleMute),
             "save-toggle" => {
@@ -5914,7 +5925,10 @@ impl App {
                 }
                 self.actions.push(Action::Seek(0));
             }
-            Command::Next => self.actions.push(Action::Next),
+            Command::Next => {
+                self.next_origin = Some("the media player skin");
+                self.actions.push(Action::Next);
+            }
             Command::Previous => self.actions.push(Action::Previous),
             Command::Seek(position) => self.actions.push(Action::Seek(position)),
             Command::SeekBy(by) => self.actions.push(Action::SeekBy(by)),
@@ -6318,7 +6332,10 @@ impl App {
                     }
                 }
                 Event::Menu(TRAY_PLAY_PAUSE) => Action::TogglePlay,
-                Event::Menu(TRAY_NEXT) => Action::Next,
+                Event::Menu(TRAY_NEXT) => {
+                    self.next_origin = Some("the tray menu");
+                    Action::Next
+                }
                 Event::Menu(TRAY_PREVIOUS) => Action::Previous,
                 Event::Menu(TRAY_QUIT) => Action::Quit,
                 Event::Menu(_) => continue,
@@ -6334,7 +6351,10 @@ impl App {
         for command in crate::mac_menu::drain_dock_commands() {
             match command {
                 MenuCommand::PlayPause => self.actions.push(Action::TogglePlay),
-                MenuCommand::Next => self.actions.push(Action::Next),
+                MenuCommand::Next => {
+                    self.next_origin = Some("the Dock menu");
+                    self.actions.push(Action::Next);
+                }
                 MenuCommand::Previous => self.actions.push(Action::Previous),
                 _ => {}
             }
@@ -6363,7 +6383,10 @@ impl App {
                 ControlCommand::PlayPause => Some(Action::TogglePlay),
                 ControlCommand::Play => (!playing).then_some(Action::TogglePlay),
                 ControlCommand::Pause => playing.then_some(Action::TogglePlay),
-                ControlCommand::Next => Some(Action::Next),
+                ControlCommand::Next => {
+                    self.next_origin = Some("the control socket");
+                    Some(Action::Next)
+                }
                 ControlCommand::Previous => Some(Action::Previous),
                 ControlCommand::SeekBy(offset) => Some(Action::SeekBy(offset)),
                 ControlCommand::VolumeBy(delta) => Some(Action::VolumeBy(delta)),
@@ -6415,7 +6438,10 @@ impl App {
                 MediaCommand::Play => (!playing).then_some(Action::TogglePlay),
                 MediaCommand::Pause | MediaCommand::Stop => playing.then_some(Action::TogglePlay),
                 MediaCommand::PlayPause => Some(Action::TogglePlay),
-                MediaCommand::Next => Some(Action::Next),
+                MediaCommand::Next => {
+                    self.next_origin = Some("a media key or the system media controls");
+                    Some(Action::Next)
+                }
                 MediaCommand::Previous => Some(Action::Previous),
                 MediaCommand::SeekBy(offset) => Some(Action::SeekBy(offset)),
                 MediaCommand::SetPosition { track_id, position } => self
@@ -13367,10 +13393,17 @@ impl App {
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
         // Covers buttons, row double-clicks, keyboard/media shortcuts and IPC
         // before any optimistic state or queued request can change.
+        let next_origin = if matches!(action, Action::Next) {
+            self.next_origin.take()
+        } else {
+            None
+        };
         if self.dj_narrating() {
             match action {
                 Action::TogglePlay => return self.toggle_play(),
-                Action::Next => return self.change_dj_set(),
+                Action::Next => {
+                    return self.change_dj_set(next_origin.unwrap_or("the player controls"));
+                }
                 Action::Previous | Action::Seek(_) | Action::SeekBy(_) => return,
                 _ => {}
             }
@@ -13515,7 +13548,7 @@ impl App {
                     self.toggle_play();
                 }
             }
-            Action::DjNextSet => self.change_dj_set(),
+            Action::DjNextSet => self.change_dj_set("a plugin"),
             Action::PlayContext {
                 uri,
                 offset_uri,
