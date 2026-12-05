@@ -104,6 +104,11 @@ struct GlutinWindowContext {
     egui_ctx: egui::Context,
 
     swap_interval: glutin::surface::SwapInterval,
+
+    /// Wait for the desktop compositor after each swap, instead of swapping with vsync.
+    /// See `GlutinWindowContext::new`.
+    pace_with_compositor: bool,
+
     gl_config: glutin::config::Config,
 
     max_texture_side: Option<usize>,
@@ -802,6 +807,7 @@ impl GlowWinitRunning<'_> {
             viewports,
             current_gl_context,
             not_current_gl_context,
+            pace_with_compositor,
             ..
         } = &mut *glutin;
 
@@ -921,6 +927,9 @@ impl GlowWinitRunning<'_> {
                 window.pre_present_notify();
                 let swap_started = super::frame_profile::start();
                 gl_surface.swap_buffers(context)?;
+                if *pace_with_compositor {
+                    wait_for_compositor();
+                }
                 super::frame_profile::since(super::frame_profile::Phase::Swap, swap_started);
                 frame_timer.resume();
             }
@@ -1148,11 +1157,18 @@ impl GlutinWindowContext {
                 .display_handle()
                 .is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)))
         };
-        let swap_interval = if native_options.glow_options.vsync && !is_wayland {
-            glutin::surface::SwapInterval::Wait(NonZeroU32::MIN)
-        } else {
-            glutin::surface::SwapInterval::DontWait
-        };
+        // On Windows, a vsync swap on NVIDIA's default OpenGL present method (a DXGI swapchain
+        // composed by DWM) sometimes puts a frame on screen before anything is drawn on it:
+        // the window flashes its clear color for one frame. Swapping without vsync and then
+        // waiting for DWM's next composition has the same pacing, without the flashes.
+        // See <https://github.com/crmne/zapfast/issues/945>.
+        let pace_with_compositor = native_options.glow_options.vsync && cfg!(windows);
+        let swap_interval =
+            if native_options.glow_options.vsync && !is_wayland && !pace_with_compositor {
+                glutin::surface::SwapInterval::Wait(NonZeroU32::MIN)
+            } else {
+                glutin::surface::SwapInterval::DontWait
+            };
         /*  opengl setup flow goes like this:
             1. we create a configuration for opengl "Display" / "Config" creation
             2. choose between special extensions like glx or egl or wgl and use them to create config/display
@@ -1289,6 +1305,7 @@ impl GlutinWindowContext {
         let mut slf = Self {
             egui_ctx: egui_ctx.clone(),
             swap_interval,
+            pace_with_compositor,
             gl_config,
             current_gl_context: None,
             not_current_gl_context,
@@ -1411,6 +1428,29 @@ impl GlutinWindowContext {
                         height_px,
                     )
             };
+
+            // A compositor can close the connection while no window is shown
+            // (mutter does when a client binds an output it removed more than
+            // ten seconds earlier). EGL then fails to make the surface without
+            // an error code, and glutin panics on the missing code.
+            #[cfg(all(
+                feature = "wayland",
+                any(
+                    target_os = "linux",
+                    target_os = "dragonfly",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd"
+                )
+            ))]
+            if let Some(errno) = lost_wayland_connection(window) {
+                log::error!(
+                    "The Wayland compositor closed the connection (error {errno}), so no window can be made on it"
+                );
+                return Err(
+                    glutin::error::Error::from(glutin::error::ErrorKind::BadNativeWindow).into(),
+                );
+            }
 
             log::trace!("creating surface with attributes: {surface_attributes:?}");
             let gl_surface = unsafe {
@@ -1760,6 +1800,7 @@ fn render_immediate_viewport(
         current_gl_context,
         not_current_gl_context,
         viewports,
+        pace_with_compositor,
         ..
     } = &mut *glutin;
 
@@ -1819,6 +1860,9 @@ fn render_immediate_viewport(
         if let Err(err) = gl_surface.swap_buffers(current_gl_context) {
             log::error!("swap_buffers failed: {err}");
         }
+        if *pace_with_compositor {
+            wait_for_compositor();
+        }
     }
 
     egui_winit.handle_platform_output(window, platform_output);
@@ -1827,6 +1871,21 @@ fn render_immediate_viewport(
         glutin.handle_viewport_output(event_loop, egui_ctx, &viewport_output);
     });
 }
+
+/// Blocks until the desktop compositor has composed its next frame.
+///
+/// This is how frames are paced on Windows when vsync is wanted, see `GlutinWindowContext::new`.
+#[cfg(windows)]
+#[expect(unsafe_code)]
+fn wait_for_compositor() {
+    profiling::function_scope!();
+    // SAFETY: `DwmFlush` takes no arguments. It fails harmlessly (and at once) when DWM
+    // composition is off, which it never is on Windows 8 and later.
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+}
+
+#[cfg(not(windows))]
+fn wait_for_compositor() {}
 
 /// The OpenGL contexts to ask for, in order of preference.
 ///
@@ -1901,6 +1960,179 @@ fn save_screenshot_and_exit(
 
     #[expect(clippy::exit)]
     std::process::exit(0);
+}
+
+/// The error that closed `window`'s Wayland connection, if it is a Wayland
+/// window and the connection is gone.
+#[cfg(all(
+    feature = "wayland",
+    any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+#[expect(unsafe_code)]
+fn lost_wayland_connection(window: &Window) -> Option<i32> {
+    use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+
+    let RawDisplayHandle::Wayland(handle) = window.display_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: `display` is winit's live connection, which outlives `window`.
+    unsafe { wayland_connection_error(handle.display.as_ptr().cast()) }
+}
+
+/// The error that closed the Wayland connection `display`, if any.
+///
+/// A round trip on a queue of its own reads what the compositor has sent
+/// without dispatching any other queue's events, so a fatal error that is
+/// still in the socket is seen before a surface is made.
+///
+/// # Safety
+///
+/// `display` must be a live `wl_display`.
+#[cfg(all(
+    feature = "wayland",
+    any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+#[expect(unsafe_code)]
+unsafe fn wayland_connection_error(display: *mut wayland_sys::client::wl_display) -> Option<i32> {
+    use wayland_sys::{client::wayland_client_option, ffi_dispatch};
+
+    let client = wayland_client_option()?;
+    // SAFETY: the caller hands a live display. The queue is created, used and
+    // destroyed here, on one thread.
+    let errno = unsafe {
+        let queue = ffi_dispatch!(client, wl_display_create_queue, display);
+        if !queue.is_null() {
+            ffi_dispatch!(client, wl_display_roundtrip_queue, display, queue);
+            ffi_dispatch!(client, wl_event_queue_destroy, queue);
+        }
+        ffi_dispatch!(client, wl_display_get_error, display)
+    };
+    (errno != 0).then_some(errno)
+}
+
+/// [`wayland_connection_error`] against a stand-in compositor on a socket pair.
+#[cfg(all(
+    test,
+    feature = "wayland",
+    any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+mod wayland_connection_tests {
+    #![expect(unsafe_code)]
+
+    use std::io::{Read as _, Write as _};
+    use std::os::{fd::IntoRawFd as _, unix::net::UnixStream};
+
+    use wayland_sys::{client::wayland_client_option, ffi_dispatch};
+
+    use super::wayland_connection_error;
+
+    enum Answer {
+        /// `wl_callback.done` and `wl_display.delete_id`, as a live compositor does.
+        Done,
+        /// `wl_display.error`, as a compositor that ends the connection does.
+        ProtocolError,
+        /// Nothing: the compositor has closed its end.
+        Hangup,
+    }
+
+    fn message(object: u32, opcode: u16, args: &[u32]) -> Vec<u8> {
+        let size = 8 + 4 * args.len() as u32;
+        [object, (size << 16) | u32::from(opcode)]
+            .iter()
+            .chain(args)
+            .flat_map(|word| word.to_ne_bytes())
+            .collect()
+    }
+
+    /// The connection's error after one round trip, or `Err(())` on a
+    /// machine without libwayland-client, where there is nothing to test.
+    fn error_after_round_trip(answer: Answer) -> Result<Option<i32>, ()> {
+        let client = wayland_client_option().ok_or(())?;
+        let (ours, mut compositor) = UnixStream::pair().expect("socket pair");
+        let server = std::thread::Builder::new()
+            .name("stand-in compositor".to_owned())
+            .spawn(move || {
+                if matches!(answer, Answer::Hangup) {
+                    return;
+                }
+                // wl_display.sync(callback): object 1, opcode 0, one new id.
+                let mut sync = [0_u8; 12];
+                compositor.read_exact(&mut sync).expect("sync request");
+                let callback = u32::from_ne_bytes(sync[8..12].try_into().expect("four bytes"));
+                let reply = match answer {
+                    Answer::Done => {
+                        [message(callback, 0, &[0]), message(1, 1, &[callback])].concat()
+                    }
+                    Answer::ProtocolError => {
+                        // An error on an object other than the display, as
+                        // mutter's on the registry: code 0, and "gone" with
+                        // its terminating NUL, padded to a word.
+                        let text = u32::from_ne_bytes(*b"gone");
+                        message(1, 0, &[callback, 0, 5, text, 0])
+                    }
+                    Answer::Hangup => unreachable!(),
+                };
+                compositor.write_all(&reply).expect("reply");
+                // Keep the socket open until the client has read the reply.
+                let _ = compositor.read(&mut [0_u8; 1]);
+            })
+            .expect("spawn the stand-in compositor");
+        // SAFETY: the display owns the fd from here on, and is disconnected
+        // below, after its last use.
+        let result = unsafe {
+            let display = ffi_dispatch!(client, wl_display_connect_to_fd, ours.into_raw_fd());
+            assert!(!display.is_null(), "a display on the socket");
+            let error = wayland_connection_error(display);
+            ffi_dispatch!(client, wl_display_disconnect, display);
+            error
+        };
+        server.join().expect("the stand-in compositor");
+        Ok(result)
+    }
+
+    #[test]
+    fn a_live_connection_has_no_error() {
+        if let Ok(error) = error_after_round_trip(Answer::Done) {
+            assert_eq!(error, None);
+        }
+    }
+
+    #[test]
+    fn a_protocol_error_from_the_compositor_is_reported() {
+        if let Ok(error) = error_after_round_trip(Answer::ProtocolError) {
+            // libwayland reports a protocol error as EPROTO.
+            if cfg!(target_os = "linux") {
+                assert_eq!(error, Some(71));
+            } else {
+                assert!(error.is_some(), "a protocol error is an error");
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_connection_is_reported() {
+        if let Ok(error) = error_after_round_trip(Answer::Hangup) {
+            assert!(error.is_some(), "a hung-up compositor is an error");
+        }
+    }
 }
 
 #[cfg(test)]

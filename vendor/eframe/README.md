@@ -1,7 +1,7 @@
 # eframe, vendored
 
 This is eframe 0.36.2 from https://github.com/crmne/egui at revision
-`96c9740d53bb388f4dd7d8303d404a8148836909` (the revision every other egui
+`df1eace6bd5b30e4764d8dfcf4ef0132477630a0` (the revision every other egui
 crate in `Cargo.toml` comes from), as `cargo vendor` writes it, with:
 
 - `Cargo.toml`: the `path = "../..."` lines of its egui dependencies removed,

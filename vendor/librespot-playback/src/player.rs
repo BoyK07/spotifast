@@ -617,7 +617,8 @@ impl Player {
 
             // TODO: it would be neat if we could watch for added or modified files in the
             // specified directories, and dynamically update the lookup. Currently, a new player
-            // must be created for any new local files to be playable.
+            // must be created for any new local files to be playable. That rescan reads only the
+            // files added or changed since the last one in this process.
             let local_file_lookup =
                 create_local_file_lookup(config.local_file_directories.as_slice());
 
@@ -885,6 +886,29 @@ impl LoadError {
             Self::AudioKeyUnavailable
         } else {
             Self::Unavailable
+        }
+    }
+}
+
+/// What a load does when the decoder cannot read the audio file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DecoderFailure {
+    /// Remove the file from the cache and download it again.
+    DownloadAgain,
+    Fail(LoadError),
+}
+
+impl DecoderFailure {
+    /// A cached file the decoder cannot read is taken for broken and
+    /// downloaded again, unless Spotify refused its audio key: then it was
+    /// read without being decrypted, which says nothing about the file, and
+    /// downloading it again would only ask for the refused key once more,
+    /// waiting out the back-off a second time.
+    fn new(is_cached: bool, audio_key_unavailable: bool) -> Self {
+        if is_cached && !audio_key_unavailable {
+            Self::DownloadAgain
+        } else {
+            Self::Fail(LoadError::after_decoder_failure(audio_key_unavailable))
         }
     }
 }
@@ -1518,7 +1542,10 @@ impl PlayerTrackLoader {
 
             let mut decoder = match decoder_type {
                 Ok(decoder) => decoder,
-                Err(e) if is_cached => {
+                Err(e)
+                    if DecoderFailure::new(is_cached, audio_key_unavailable)
+                        == DecoderFailure::DownloadAgain =>
+                {
                     warn!("Unable to read cached audio file: {e}. Trying to download it.");
 
                     match self.session.cache() {
@@ -3180,7 +3207,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{LoadError, PlayerEvent, PlayerTrackLoader};
+    use super::{DecoderFailure, LoadError, PlayerEvent, PlayerTrackLoader};
     use crate::core::{Error, SpotifyUri, audio_key::AudioKeyError};
 
     #[test]
@@ -3197,6 +3224,26 @@ mod tests {
         assert_eq!(
             LoadError::after_decoder_failure(false),
             LoadError::Unavailable
+        );
+    }
+
+    #[test]
+    fn a_cached_file_read_without_its_refused_key_is_kept() {
+        assert_eq!(
+            DecoderFailure::new(true, true),
+            DecoderFailure::Fail(LoadError::AudioKeyUnavailable)
+        );
+        assert_eq!(
+            DecoderFailure::new(true, false),
+            DecoderFailure::DownloadAgain
+        );
+        assert_eq!(
+            DecoderFailure::new(false, true),
+            DecoderFailure::Fail(LoadError::AudioKeyUnavailable)
+        );
+        assert_eq!(
+            DecoderFailure::new(false, false),
+            DecoderFailure::Fail(LoadError::Unavailable)
         );
     }
 

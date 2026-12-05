@@ -87,6 +87,7 @@ wayland = [
     "egui_glow?/wayland",
     "glutin?/wayland",
     "glutin-winit?/wayland",
+    "dep:wayland-sys",
 ]
 web_screen_reader = [
     "web-sys/SpeechSynthesis",
@@ -170,6 +171,15 @@ version = "1.1"
 [dependencies.web-time]
 version = "1.1"
 
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies.wayland-sys]
+version = "0.31.11"
+features = [
+    "client",
+    "dlopen",
+]
+optional = true
+default-features = false
+
 [target.'cfg(any(target_os = "macos"))'.dependencies.objc2]
 version = "0.6.4"
 
@@ -206,6 +216,7 @@ default-features = false
 version = "0.61.2"
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_System_Com",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
