@@ -1,0 +1,822 @@
+//! Spotify DJ in two parts: the songs of each set play on the player in use,
+//! and the DJ's spoken parts play on this computer, ahead of the set.
+//!
+//! Spotify's DJ context cannot be played by Soloist, and the built-in player
+//! may be refused audio keys, but the context still resolves for a signed-in
+//! session and the narration comes from a service that needs no audio key.
+//! [`Dj`] is the plan that joins the two: it asks for what it needs
+//! ([`Step`]) and is told what came back, and never touches a device or the
+//! network itself.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use librespot_protocol::{
+    client_tts::TtsRequest,
+    context::Context,
+    tts_resolve::resolve_request::{AudioFormat, TtsProvider, TtsVoice},
+};
+use protobuf::Enum;
+
+use crate::speaker::Clip;
+
+/// Sets to keep loaded ahead of the one playing.
+const SETS_AHEAD: usize = 2;
+/// Failed loads in a row before the DJ gives up.
+const MAX_FAILURES: u8 = 3;
+/// How close to its end the last song of a set is "ending".
+const ENDING: Duration = Duration::from_secs(4);
+/// The next set starts when the last song has this much left.
+const HAND_OVER: Duration = Duration::from_millis(400);
+/// A stopped last song this near its end has finished.
+const STOPPED_NEAR_END: Duration = Duration::from_millis(1500);
+/// How long a set may go without a song of it playing before the DJ takes it
+/// that something else took over.
+const GRACE: Duration = Duration::from_secs(20);
+/// Target loudness of the songs after Spotify's own normalisation, in LUFS.
+const SONG_LOUDNESS: f64 = -14.0;
+/// Headroom kept under full scale for a loud clip, in dBTP.
+const CEILING: f64 = -1.0;
+
+/// One spoken part: what to ask Spotify to say, and how loud it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Script {
+    request: TtsRequest,
+    loudness: f64,
+    true_peak: f64,
+}
+
+impl Script {
+    fn parse(metadata: &HashMap<String, String>, prefix: &str) -> Option<Self> {
+        let get = |key| metadata.get(&format!("{prefix}.{key}")).map(String::as_str);
+        let ssml = get("ssml").filter(|text| !text.trim().is_empty() && text.len() <= 64 * 1024)?;
+        let mut request = TtsRequest {
+            audio_format: AudioFormat::MP3.into(),
+            tts_voice: get("voice")
+                .map_or(Some(TtsVoice::VOICE1), TtsVoice::from_str)?
+                .into(),
+            tts_provider: get("tts_provider")
+                .map_or(Some(TtsProvider::SONANTIC_FAST), TtsProvider::from_str)?
+                .into(),
+            sample_rate_hz: 44_100,
+            ..Default::default()
+        };
+        request.set_ssml(ssml.to_owned());
+        let level = |name, fallback| {
+            get(name)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && (-120.0..=6.0).contains(value))
+                .unwrap_or(fallback)
+        };
+        Some(Self {
+            request,
+            loudness: level("loudness", -16.0),
+            true_peak: level("true_peak", -3.0),
+        })
+    }
+
+    pub fn request(&self) -> &TtsRequest {
+        &self.request
+    }
+
+    /// The factor that brings the clip to the songs' loudness, without
+    /// clipping.
+    pub fn gain(&self) -> f32 {
+        let db = (SONG_LOUDNESS - self.loudness).min(CEILING - self.true_peak);
+        10f64.powf(db / 20.0) as f32
+    }
+}
+
+/// A song of the DJ's context and the spoken parts Spotify attached to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    uri: String,
+    segment: Option<String>,
+    intro: Option<Script>,
+    jump: Option<Script>,
+}
+
+/// What one request for the DJ's context brought: songs in order, and where
+/// the following ones are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    tracks: Vec<Track>,
+    next: Option<String>,
+}
+
+impl Page {
+    pub fn from_context(context: &Context) -> Self {
+        let tracks = context
+            .pages
+            .iter()
+            .flat_map(|page| &page.tracks)
+            .filter(|track| track.uri().starts_with("spotify:track:"))
+            .map(|track| Track {
+                uri: track.uri().to_owned(),
+                segment: track.metadata.get("segment").cloned(),
+                intro: Script::parse(&track.metadata, "narration.intro"),
+                jump: Script::parse(&track.metadata, "narration.jump"),
+            })
+            .collect();
+        let next = context
+            .pages
+            .last()
+            .map(|page| page.next_page_url())
+            .filter(|url| url.starts_with("hm://"))
+            .map(str::to_owned);
+        Self { tracks, next }
+    }
+}
+
+/// The songs Spotify chose to follow one introduction, with the DJ's words
+/// for the first of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Set {
+    segment: Option<String>,
+    uris: Vec<String>,
+    intro: Option<Script>,
+    jump: Option<Script>,
+}
+
+fn sets(tracks: Vec<Track>) -> Vec<Set> {
+    let mut sets: Vec<Set> = Vec::new();
+    for track in tracks {
+        match sets.last_mut() {
+            Some(set) if set.segment == track.segment => set.uris.push(track.uri),
+            _ => sets.push(Set {
+                segment: track.segment,
+                uris: vec![track.uri],
+                intro: track.intro,
+                jump: track.jump,
+            }),
+        }
+    }
+    sets
+}
+
+/// Which words open a set: the lead-in of one that follows another, or the
+/// words of a deliberate jump to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    Follow,
+    Jump,
+}
+
+impl Set {
+    fn script(&self, opening: Opening) -> Option<&Script> {
+        match opening {
+            Opening::Follow => self.intro.as_ref().or(self.jump.as_ref()),
+            Opening::Jump => self.jump.as_ref().or(self.intro.as_ref()),
+        }
+    }
+}
+
+/// What the player shows right now, as far as the DJ needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observed {
+    pub uri: String,
+    pub position_ms: u32,
+    pub duration_ms: u32,
+    pub playing: bool,
+}
+
+/// What the DJ needs done. The caller does it and reports back through the
+/// matching method of [`Dj`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// Read the context, or a later part of it, at this address
+    /// ([`Dj::page`]).
+    Fetch(String),
+    /// Get the speech of `script` ([`Dj::stem`] with the same `serial`).
+    FetchStem { serial: u64, script: Script },
+    /// Say a clip at this gain, then report [`Dj::spoken`].
+    Speak { clip: Arc<Clip>, gain: f32 },
+    /// Play these songs, in this order, on the player in use.
+    Play(Vec<String>),
+    /// Pause the player, if it plays.
+    Pause,
+    /// Cut off any speech.
+    Silence,
+    /// The DJ is over, for this reason if there is one to tell.
+    Stop(Option<&'static str>),
+}
+
+#[derive(Debug)]
+enum Speech {
+    Pending,
+    Ready(Arc<Clip>),
+    Missing,
+}
+
+#[derive(Debug)]
+struct Stem {
+    serial: u64,
+    gain: f32,
+    speech: Speech,
+}
+
+#[derive(Debug)]
+enum Phase {
+    /// Waiting for the first part of the context.
+    Loading,
+    /// Waiting for a set to be loaded, to open it as `Opening`.
+    Waiting(Opening),
+    /// A set is chosen and its speech is on its way.
+    Preparing(Set, Stem),
+    Speaking(Set),
+    Playing {
+        set: Set,
+        started: Instant,
+        ending: bool,
+    },
+}
+
+/// One run of the DJ, from its start to its stop.
+#[derive(Debug)]
+pub struct Dj {
+    phase: Phase,
+    sets: VecDeque<Set>,
+    /// Where the sets after the loaded ones are.
+    cursor: Option<String>,
+    fetching: bool,
+    failures: u8,
+    serial: u64,
+    /// The speech for the first of `sets`, asked for ahead of time.
+    ahead: Option<Stem>,
+}
+
+impl Dj {
+    pub fn start(context: &str) -> (Self, Vec<Step>) {
+        let dj = Self {
+            phase: Phase::Loading,
+            sets: VecDeque::new(),
+            cursor: None,
+            fetching: true,
+            failures: 0,
+            serial: 0,
+            ahead: None,
+        };
+        (dj, vec![Step::Fetch(context.to_owned())])
+    }
+
+    pub fn is_speaking(&self) -> bool {
+        matches!(self.phase, Phase::Speaking(_))
+    }
+
+    /// Whether the speech or the songs are being waited for, so the caller
+    /// should look in again soon.
+    pub fn is_hurrying(&self) -> bool {
+        matches!(self.phase, Phase::Speaking(_))
+            || matches!(self.phase, Phase::Playing { ending: true, .. })
+    }
+
+    /// Whether the DJ has a set to jump to, or may soon.
+    pub fn can_skip(&self) -> bool {
+        !matches!(self.phase, Phase::Loading)
+            && (!self.sets.is_empty() || self.cursor.is_some() || self.fetching)
+    }
+
+    /// Whether songs of a set were handed to the player.
+    pub fn is_playing_songs(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+    }
+
+    /// The answer to a [`Step::Fetch`].
+    pub fn page(&mut self, result: Result<Page, ()>, now: Instant) -> Vec<Step> {
+        self.fetching = false;
+        let page = match result {
+            Ok(page) => page,
+            Err(()) => return self.failed(),
+        };
+        let added = sets(page.tracks);
+        self.cursor = page.next;
+        if added.is_empty() {
+            return self.failed();
+        }
+        self.failures = 0;
+        for set in added {
+            match self.sets.back_mut() {
+                Some(last) if last.segment.is_some() && last.segment == set.segment => {
+                    last.uris.extend(set.uris);
+                }
+                _ => self.sets.push_back(set),
+            }
+        }
+        match self.phase {
+            Phase::Loading => self.open(Opening::Follow, now),
+            Phase::Waiting(opening) => self.open(opening, now),
+            _ => self.top_up(),
+        }
+    }
+
+    fn failed(&mut self) -> Vec<Step> {
+        self.failures += 1;
+        let waiting = matches!(self.phase, Phase::Loading | Phase::Waiting(_));
+        if waiting
+            && self.sets.is_empty()
+            && (self.failures >= MAX_FAILURES || self.cursor.is_none())
+        {
+            return vec![Step::Stop(Some("Spotify's DJ could not be loaded"))];
+        }
+        self.top_up()
+    }
+
+    /// The answer to a [`Step::FetchStem`]: the speech, or `None` when it
+    /// could not be had and the songs go ahead without it.
+    pub fn stem(&mut self, serial: u64, clip: Option<Arc<Clip>>, now: Instant) -> Vec<Step> {
+        let speech = clip.map_or(Speech::Missing, Speech::Ready);
+        if let Some(ahead) = self.ahead.as_mut().filter(|ahead| ahead.serial == serial) {
+            ahead.speech = speech;
+            return Vec::new();
+        }
+        match std::mem::replace(&mut self.phase, Phase::Loading) {
+            Phase::Preparing(set, mut stem) if stem.serial == serial => {
+                stem.speech = speech;
+                self.present(set, stem, now)
+            }
+            other => {
+                self.phase = other;
+                Vec::new()
+            }
+        }
+    }
+
+    /// The speech has been said.
+    pub fn spoken(&mut self, now: Instant) -> Vec<Step> {
+        match std::mem::replace(&mut self.phase, Phase::Loading) {
+            Phase::Speaking(set) => self.play(set, now),
+            other => {
+                self.phase = other;
+                Vec::new()
+            }
+        }
+    }
+
+    /// The listener asks for the next set, now.
+    pub fn skip(&mut self, now: Instant) -> Vec<Step> {
+        if !self.can_skip() {
+            return Vec::new();
+        }
+        let mut steps = vec![Step::Silence];
+        steps.extend(self.open(Opening::Jump, now));
+        steps
+    }
+
+    /// Looks at what the player shows while the set plays: hands over to the
+    /// next set when the last song ends, and ends the DJ when something else
+    /// is playing.
+    pub fn observe(&mut self, shown: Option<&Observed>, now: Instant) -> Vec<Step> {
+        let Phase::Playing {
+            set,
+            started,
+            ending,
+        } = &mut self.phase
+        else {
+            return Vec::new();
+        };
+        match shown.filter(|shown| set.uris.contains(&shown.uri)) {
+            Some(shown) => {
+                let remaining = Duration::from_millis(u64::from(
+                    shown.duration_ms.saturating_sub(shown.position_ms),
+                ));
+                let last = set.uris.last() == Some(&shown.uri) && shown.duration_ms > 0;
+                if last && remaining <= ENDING {
+                    *ending = true;
+                }
+                let finished = last
+                    && *ending
+                    && (remaining <= HAND_OVER
+                        || (!shown.playing && remaining <= STOPPED_NEAR_END));
+                if finished {
+                    self.open(Opening::Follow, now)
+                } else {
+                    Vec::new()
+                }
+            }
+            None if *ending => self.open(Opening::Follow, now),
+            None if now.duration_since(*started) > GRACE => vec![Step::Stop(None)],
+            None => Vec::new(),
+        }
+    }
+
+    /// Takes the next set and opens it with its speech, or with the songs
+    /// when it has none.
+    fn open(&mut self, opening: Opening, now: Instant) -> Vec<Step> {
+        let ahead = self.ahead.take();
+        let Some(set) = self.sets.pop_front() else {
+            if self.cursor.is_none() && !self.fetching {
+                return vec![Step::Stop(Some("Spotify's DJ has no more sets"))];
+            }
+            self.phase = Phase::Waiting(opening);
+            return self.top_up();
+        };
+        let (stem, mut steps) = match (opening, ahead) {
+            // What was asked for ahead of time is the lead-in.
+            (Opening::Follow, Some(ahead)) => (ahead, Vec::new()),
+            _ => self.ask(&set, opening),
+        };
+        steps.extend(self.present(set, stem, now));
+        steps
+    }
+
+    /// Asks for the speech that opens `set`; with none to ask for, the
+    /// answer is that it is missing.
+    fn ask(&mut self, set: &Set, opening: Opening) -> (Stem, Vec<Step>) {
+        self.serial += 1;
+        let serial = self.serial;
+        match set.script(opening) {
+            Some(script) => (
+                Stem {
+                    serial,
+                    gain: script.gain(),
+                    speech: Speech::Pending,
+                },
+                vec![Step::FetchStem {
+                    serial,
+                    script: script.clone(),
+                }],
+            ),
+            None => (
+                Stem {
+                    serial,
+                    gain: 1.0,
+                    speech: Speech::Missing,
+                },
+                Vec::new(),
+            ),
+        }
+    }
+
+    /// Does what the state of the speech of a chosen set calls for.
+    fn present(&mut self, set: Set, stem: Stem, now: Instant) -> Vec<Step> {
+        match stem.speech {
+            Speech::Pending => {
+                self.phase = Phase::Preparing(set, stem);
+                Vec::new()
+            }
+            Speech::Ready(clip) => {
+                self.phase = Phase::Speaking(set);
+                let mut steps = vec![
+                    Step::Pause,
+                    Step::Speak {
+                        clip,
+                        gain: stem.gain,
+                    },
+                ];
+                steps.extend(self.top_up());
+                steps
+            }
+            Speech::Missing => self.play(set, now),
+        }
+    }
+
+    fn play(&mut self, set: Set, now: Instant) -> Vec<Step> {
+        let mut steps = vec![Step::Play(set.uris.clone())];
+        self.phase = Phase::Playing {
+            set,
+            started: now,
+            ending: false,
+        };
+        steps.extend(self.top_up());
+        steps
+    }
+
+    /// Loads more of the context while fewer than [`SETS_AHEAD`] sets are
+    /// waiting, and asks for the speech of the set that comes next.
+    fn top_up(&mut self) -> Vec<Step> {
+        let mut steps = Vec::new();
+        if !self.fetching
+            && self.failures < MAX_FAILURES
+            && self.sets.len() < SETS_AHEAD
+            && let Some(cursor) = self.cursor.clone()
+        {
+            self.fetching = true;
+            steps.push(Step::Fetch(cursor));
+        }
+        if self.ahead.is_none()
+            && let Some(front) = self.sets.front().cloned()
+        {
+            let (stem, ask) = self.ask(&front, Opening::Follow);
+            self.ahead = Some(stem);
+            steps.extend(ask);
+        }
+        steps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use librespot_protocol::{context_page::ContextPage, context_track::ContextTrack};
+
+    const DJ: &str = "spotify:playlist:dj";
+
+    fn track(n: u32, segment: &str, words: &[(&str, &str)]) -> ContextTrack {
+        let mut track = ContextTrack {
+            uri: Some(format!("spotify:track:{n:022}")),
+            ..Default::default()
+        };
+        track.metadata.insert("segment".into(), segment.into());
+        for (kind, text) in words {
+            track
+                .metadata
+                .insert(format!("narration.{kind}.ssml"), (*text).into());
+        }
+        track
+    }
+
+    fn uri(n: u32) -> String {
+        format!("spotify:track:{n:022}")
+    }
+
+    fn context(tracks: Vec<ContextTrack>, next: Option<&str>) -> Context {
+        Context {
+            pages: vec![ContextPage {
+                tracks,
+                next_page_url: next.map(str::to_owned),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// Two sets of two songs, each opened by words; a cursor to more.
+    fn first_page() -> Page {
+        Page::from_context(&context(
+            vec![
+                track(1, "a", &[("intro", "welcome")]),
+                track(2, "a", &[]),
+                track(3, "b", &[("intro", "next up"), ("jump", "let us jump")]),
+                track(4, "b", &[]),
+            ],
+            Some("hm://lexicon/page2"),
+        ))
+    }
+
+    fn clip() -> Arc<Clip> {
+        Arc::new(Clip::new(vec![0.0; 8], 44_100, 1))
+    }
+
+    fn shown(n: u32, position_ms: u32, playing: bool) -> Observed {
+        Observed {
+            uri: uri(n),
+            position_ms,
+            duration_ms: 200_000,
+            playing,
+        }
+    }
+
+    fn ssml(step: &Step) -> String {
+        match step {
+            Step::FetchStem { script, .. } => script.request().ssml().to_owned(),
+            other => panic!("not a speech request: {other:?}"),
+        }
+    }
+
+    fn serial(step: &Step) -> u64 {
+        match step {
+            Step::FetchStem { serial, .. } => *serial,
+            other => panic!("not a speech request: {other:?}"),
+        }
+    }
+
+    fn speaks(steps: &[Step]) -> bool {
+        matches!(steps, [Step::Pause, Step::Speak { .. }, ..])
+    }
+
+    /// A DJ whose first set is playing, with the second set's speech asked
+    /// for. Returns the serial of that request.
+    fn playing(now: Instant) -> (Dj, u64) {
+        let (mut dj, steps) = Dj::start(DJ);
+        assert_eq!(steps, [Step::Fetch(DJ.into())]);
+        let steps = dj.page(Ok(first_page()), now);
+        let first = serial(&steps[0]);
+        assert_eq!(ssml(&steps[0]), "welcome");
+        let steps = dj.stem(first, Some(clip()), now);
+        assert!(speaks(&steps));
+        let ahead = steps
+            .iter()
+            .find(|step| matches!(step, Step::FetchStem { .. }))
+            .expect("the next set's speech is asked for ahead");
+        assert_eq!(ssml(ahead), "next up");
+        let ahead = serial(ahead);
+        let steps = dj.spoken(now);
+        assert_eq!(steps[0], Step::Play(vec![uri(1), uri(2)]));
+        (dj, ahead)
+    }
+
+    #[test]
+    fn a_page_becomes_sets_by_segment_and_drops_placeholders() {
+        let mut placeholder = ContextTrack {
+            uri: Some("spotify:meta:node_rules_placeholder".into()),
+            ..Default::default()
+        };
+        placeholder.metadata.insert("segment".into(), "a".into());
+        let page = Page::from_context(&context(
+            vec![placeholder, track(1, "a", &[]), track(2, "b", &[])],
+            Some("not a service address"),
+        ));
+        let found = sets(page.tracks);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].uris, [uri(1)]);
+        assert_eq!(found[1].uris, [uri(2)]);
+        assert_eq!(page.next, None);
+        assert_eq!(first_page().next.as_deref(), Some("hm://lexicon/page2"));
+    }
+
+    #[test]
+    fn an_unknown_voice_or_empty_words_are_no_speech() {
+        let mut meta = HashMap::from([("narration.intro.ssml".to_owned(), "  ".to_owned())]);
+        assert!(Script::parse(&meta, "narration.intro").is_none());
+        meta.insert("narration.intro.ssml".into(), "hello".into());
+        assert!(Script::parse(&meta, "narration.intro").is_some());
+        meta.insert("narration.intro.voice".into(), "NO_SUCH_VOICE".into());
+        assert!(Script::parse(&meta, "narration.intro").is_none());
+    }
+
+    #[test]
+    fn speech_is_brought_to_the_songs_loudness_without_clipping() {
+        let words = |loudness: &str, peak: &str| {
+            let meta = HashMap::from([
+                ("narration.intro.ssml".to_owned(), "hi".to_owned()),
+                ("narration.intro.loudness".to_owned(), loudness.to_owned()),
+                ("narration.intro.true_peak".to_owned(), peak.to_owned()),
+            ]);
+            Script::parse(&meta, "narration.intro").unwrap().gain()
+        };
+        // 4 dB quieter than the songs, with room to be raised by it.
+        assert!((words("-18", "-10") - 10f32.powf(4.0 / 20.0)).abs() < 1e-4);
+        // The same loudness, but the peak leaves only 1 dB.
+        assert!((words("-18", "-2") - 10f32.powf(1.0 / 20.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_dj_speaks_first_and_then_plays_the_set_while_the_next_one_is_made_ready() {
+        playing(Instant::now());
+    }
+
+    #[test]
+    fn a_set_without_words_plays_straight_away() {
+        let now = Instant::now();
+        let (mut dj, _) = Dj::start(DJ);
+        let page = Page::from_context(&context(vec![track(1, "a", &[]), track(2, "a", &[])], None));
+        let steps = dj.page(Ok(page), now);
+        assert_eq!(steps, [Step::Play(vec![uri(1), uri(2)])]);
+        assert!(!dj.can_skip());
+    }
+
+    #[test]
+    fn speech_that_cannot_be_had_is_left_out() {
+        let now = Instant::now();
+        let (mut dj, _) = Dj::start(DJ);
+        let steps = dj.page(Ok(first_page()), now);
+        let steps = dj.stem(serial(&steps[0]), None, now);
+        assert_eq!(steps[0], Step::Play(vec![uri(1), uri(2)]));
+    }
+
+    #[test]
+    fn an_answer_to_an_old_request_is_ignored() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        assert!(dj.stem(ahead + 7, Some(clip()), now).is_empty());
+        assert!(dj.stem(0, Some(clip()), now).is_empty());
+    }
+
+    #[test]
+    fn the_next_set_takes_over_when_the_last_song_ends() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        assert!(dj.stem(ahead, Some(clip()), now).is_empty());
+        assert!(dj.observe(Some(&shown(1, 10_000, true)), now).is_empty());
+        assert!(dj.observe(Some(&shown(2, 100_000, true)), now).is_empty());
+        assert!(!dj.is_hurrying());
+        assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
+        assert!(dj.is_hurrying(), "the end is near, so look in often");
+        let steps = dj.observe(Some(&shown(2, 199_700, true)), now);
+        assert!(speaks(&steps));
+        assert!(dj.is_speaking());
+        let steps = dj.spoken(now);
+        assert_eq!(steps[0], Step::Play(vec![uri(3), uri(4)]));
+    }
+
+    #[test]
+    fn a_last_song_that_stopped_at_its_end_hands_over_but_a_pause_midway_does_not() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 100_000, false)), now).is_empty());
+        assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
+        let steps = dj.observe(Some(&shown(2, 199_000, false)), now);
+        assert!(speaks(&steps));
+    }
+
+    #[test]
+    fn a_set_whose_speech_is_late_waits_for_it_before_the_hand_over() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.observe(Some(&shown(2, 197_000, true)), now);
+        assert!(dj.observe(Some(&shown(2, 199_700, true)), now).is_empty());
+        assert!(!dj.is_speaking());
+        let steps = dj.stem(ahead, Some(clip()), now);
+        assert!(speaks(&steps));
+    }
+
+    #[test]
+    fn the_player_moving_past_an_ending_set_counts_as_its_end() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, None, now);
+        dj.observe(Some(&shown(2, 197_000, true)), now);
+        let steps = dj.observe(Some(&shown(99, 1_000, true)), now);
+        assert_eq!(steps[0], Step::Play(vec![uri(3), uri(4)]));
+    }
+
+    #[test]
+    fn something_else_playing_ends_the_dj_once_the_set_had_time_to_start() {
+        let now = Instant::now();
+        let (mut dj, _) = playing(now);
+        assert!(dj.observe(Some(&shown(99, 1_000, true)), now).is_empty());
+        assert!(dj.observe(None, now + Duration::from_secs(5)).is_empty());
+        let later = now + GRACE + Duration::from_secs(1);
+        assert_eq!(
+            dj.observe(Some(&shown(99, 1_000, true)), later),
+            [Step::Stop(None)]
+        );
+    }
+
+    #[test]
+    fn skipping_jumps_to_the_next_set_with_its_jump_words() {
+        let now = Instant::now();
+        let (mut dj, _) = playing(now);
+        assert!(dj.can_skip());
+        let steps = dj.skip(now);
+        assert_eq!(steps[0], Step::Silence);
+        assert_eq!(ssml(&steps[1]), "let us jump");
+        let steps = dj.stem(serial(&steps[1]), Some(clip()), now);
+        assert!(speaks(&steps));
+        assert_eq!(dj.spoken(now)[0], Step::Play(vec![uri(3), uri(4)]));
+    }
+
+    #[test]
+    fn skipping_with_no_set_loaded_waits_for_the_next_part_of_the_context() {
+        let now = Instant::now();
+        let (mut dj, _) = playing(now);
+        // The only waiting set goes to a first skip; the next part of the
+        // context is already being fetched by the one after it.
+        let steps = dj.skip(now);
+        dj.stem(serial(&steps[1]), None, now);
+        let steps = dj.skip(now);
+        assert_eq!(steps, [Step::Silence]);
+        let page = Page::from_context(&context(
+            vec![track(5, "c", &[("intro", "and now this")])],
+            None,
+        ));
+        let steps = dj.page(Ok(page), now);
+        assert_eq!(ssml(&steps[0]), "and now this");
+    }
+
+    #[test]
+    fn the_dj_stops_when_the_context_runs_out() {
+        let now = Instant::now();
+        let (mut dj, _) = Dj::start(DJ);
+        let page = Page::from_context(&context(vec![track(1, "a", &[])], None));
+        dj.page(Ok(page), now);
+        dj.observe(Some(&shown(1, 197_000, true)), now);
+        let steps = dj.observe(Some(&shown(1, 199_800, true)), now);
+        assert!(matches!(steps[..], [Step::Stop(Some(_))]));
+    }
+
+    #[test]
+    fn a_context_that_will_not_load_ends_the_dj_after_three_tries() {
+        let now = Instant::now();
+        let (mut dj, _) = Dj::start(DJ);
+        assert!(matches!(dj.page(Err(()), now)[..], [Step::Stop(Some(_))]));
+        let (mut dj, _) = Dj::start(DJ);
+        let page = Page::from_context(&context(vec![], Some("hm://x/y")));
+        assert_eq!(dj.page(Ok(page), now), [Step::Fetch("hm://x/y".into())]);
+        assert_eq!(dj.page(Err(()), now), [Step::Fetch("hm://x/y".into())]);
+        assert!(matches!(dj.page(Err(()), now)[..], [Step::Stop(Some(_))]));
+    }
+
+    #[test]
+    fn a_failed_load_ahead_never_stops_a_set_that_plays() {
+        let now = Instant::now();
+        let (mut dj, _) = playing(now);
+        dj.page(Err(()), now);
+        dj.page(Err(()), now);
+        dj.page(Err(()), now);
+        assert!(dj.is_playing_songs());
+    }
+
+    #[test]
+    fn a_later_part_continues_the_set_it_began_in() {
+        let now = Instant::now();
+        let (mut dj, _) = playing(now);
+        let page = Page::from_context(&context(vec![track(5, "b", &[])], None));
+        dj.page(Ok(page), now);
+        let steps = dj.skip(now);
+        let steps = dj.stem(serial(&steps[1]), None, now);
+        assert_eq!(steps[0], Step::Play(vec![uri(3), uri(4), uri(5)]));
+    }
+}

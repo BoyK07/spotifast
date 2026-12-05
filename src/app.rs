@@ -550,6 +550,14 @@ pub struct App {
     pub soloist_device_id: Option<String>,
     /// The DJ was switched on at the last plugin tick.
     dj_was_enabled: bool,
+    /// The run of Spotify's DJ in progress: see `crate::dj`.
+    dj: Option<crate::dj::Dj>,
+    /// Which run of the DJ the answers coming in belong to.
+    dj_run: u64,
+    /// The DJ's voice, while it speaks.
+    dj_speaker: Option<crate::speaker::Speaker>,
+    /// The DJ is handing its own songs to the player, which must not end it.
+    dj_playing: bool,
     pub soloist_update: Option<String>,
     soloist_select: bool,
     /// When `soloist_status` last became what it is now.
@@ -1391,6 +1399,10 @@ impl App {
             soloist_key: String::new(),
             soloist_device_id: None,
             dj_was_enabled: false,
+            dj: None,
+            dj_run: 0,
+            dj_speaker: None,
+            dj_playing: false,
             soloist_update: None,
             soloist_select: false,
             soloist_status_at: Instant::now(),
@@ -2111,38 +2123,163 @@ impl App {
 
     /// What the DJ is doing, for plugins and the player's controls.
     pub fn dj_view(&self) -> crate::plugins::DjView {
-        let active = self.dj_enabled()
-            && self.local.dj_context.is_some()
-            && matches!(self.target(), Target::Local);
+        let active = self.dj_enabled() && self.dj.is_some();
         crate::plugins::DjView {
             active,
-            narrating: active && self.local.narrating,
-            can_next_set: active && self.local.dj_next_set.is_some(),
+            narrating: active && self.dj_speaker.is_some(),
+            can_next_set: active && self.dj.as_ref().is_some_and(crate::dj::Dj::can_skip),
         }
     }
 
-    /// Follows the plugin switch: the engine takes part in DJ sessions only
-    /// while it is on, and switching it off ends a DJ that still plays.
+    /// Follows the plugin switch: switching the DJ off ends a run, and
+    /// pauses the songs of its set that still play.
     pub fn sync_dj_switch(&mut self) {
         let enabled = self.dj_enabled();
-        librespot_playback::narration::set_enabled(enabled);
         if std::mem::replace(&mut self.dj_was_enabled, enabled) && !enabled {
-            let playing = self.local.dj_context.is_some()
-                && matches!(self.local.playback, Playback::Playing | Playback::Loading);
-            if playing {
-                self.backend.player(PlayerCommand::Toggle);
+            self.end_dj(true);
+        }
+    }
+
+    fn start_dj(&mut self) {
+        self.end_dj(false);
+        self.dj_run = self.dj_run.wrapping_add(1);
+        let (dj, steps) = crate::dj::Dj::start(crate::made_for_you::DJ_URI);
+        self.dj = Some(dj);
+        self.run_dj(steps);
+    }
+
+    /// Ends the run of the DJ and its voice; `pause` also pauses the songs
+    /// of its set.
+    fn end_dj(&mut self, pause: bool) {
+        self.dj_speaker = None;
+        let Some(dj) = self.dj.take() else {
+            return;
+        };
+        if pause && dj.is_playing_songs() && self.now_playing().is_some_and(|now| now.playing) {
+            self.toggle_play();
+        }
+    }
+
+    /// Skips the rest of the current set. Ordinary Next skips one song.
+    fn change_dj_set(&mut self) {
+        let now = Instant::now();
+        let steps = self.dj.as_mut().map(|dj| dj.skip(now)).unwrap_or_default();
+        self.run_dj(steps);
+    }
+
+    fn run_dj(&mut self, steps: Vec<crate::dj::Step>) {
+        use crate::dj::Step;
+        for step in steps {
+            match step {
+                Step::Fetch(target) => self.backend.send(Command::DjPage {
+                    generation: self.dj_run,
+                    target,
+                }),
+                Step::FetchStem { serial, script } => self.backend.send(Command::DjStem {
+                    generation: self.dj_run,
+                    serial,
+                    request: Box::new(script.request().clone()),
+                }),
+                Step::Speak { clip, gain } => self.dj_speak(clip, gain),
+                Step::Play(uris) => {
+                    self.dj_playing = true;
+                    self.play_request(PlayRequest::tracks(uris), false);
+                    self.dj_playing = false;
+                }
+                Step::Pause => {
+                    if self.now_playing().is_some_and(|now| now.playing) {
+                        self.toggle_play();
+                    }
+                }
+                Step::Silence => self.dj_speaker = None,
+                Step::Stop(reason) => {
+                    self.end_dj(false);
+                    if let Some(reason) = reason {
+                        self.toast(reason);
+                    }
+                }
             }
         }
     }
 
-    /// Skips the rest of the DJ's current set. Ordinary Next skips one song.
-    fn change_dj_set(&mut self) {
-        if !self.dj_view().can_next_set {
+    /// The voice is as loud as the same song would be at the volume the
+    /// player has now.
+    fn dj_speak(&mut self, clip: std::sync::Arc<crate::speaker::Clip>, gain: f32) {
+        use librespot_playback::{config::VolumeCtrl, mixer::mappings::MappedCtrl};
+        let percent = self.now_playing().map_or(100, |now| now.volume_percent);
+        let volume = VolumeCtrl::Cubic(VolumeCtrl::DEFAULT_DB_RANGE)
+            .to_mapped(percent_to_volume(percent)) as f32;
+        self.dj_speaker = Some(crate::speaker::Speaker::say(
+            clip,
+            gain * volume,
+            self.settings.audio_device.clone(),
+            self.settings.audio_buffer_ms,
+        ));
+    }
+
+    /// Hands the DJ what the player shows once per frame, and tells it when
+    /// its voice has finished.
+    fn dj_tick(&mut self, ctx: &egui::Context) {
+        if self.dj.is_none() {
             return;
         }
-        if let Some(next) = self.local.dj_next_set.clone() {
-            self.backend.player(PlayerCommand::DjNextSet(next.uid));
+        let now = Instant::now();
+        let spoken = self
+            .dj_speaker
+            .as_ref()
+            .is_some_and(crate::speaker::Speaker::is_over);
+        if spoken {
+            self.dj_speaker = None;
         }
+        let shown = self.now_playing().map(|now| crate::dj::Observed {
+            uri: now.uri,
+            position_ms: now.position_ms,
+            duration_ms: now.duration_ms,
+            playing: now.playing,
+        });
+        let Some(dj) = self.dj.as_mut() else {
+            return;
+        };
+        let steps = if spoken {
+            dj.spoken(now)
+        } else {
+            dj.observe(shown.as_ref(), now)
+        };
+        if dj.is_hurrying() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+        self.run_dj(steps);
+    }
+
+    fn receive_dj_page(&mut self, generation: u64, result: Result<crate::dj::Page, ()>) {
+        if generation != self.dj_run {
+            return;
+        }
+        let now = Instant::now();
+        let steps = self
+            .dj
+            .as_mut()
+            .map(|dj| dj.page(result, now))
+            .unwrap_or_default();
+        self.run_dj(steps);
+    }
+
+    fn receive_dj_stem(
+        &mut self,
+        generation: u64,
+        serial: u64,
+        clip: Option<std::sync::Arc<crate::speaker::Clip>>,
+    ) {
+        if generation != self.dj_run {
+            return;
+        }
+        let now = Instant::now();
+        let steps = self
+            .dj
+            .as_mut()
+            .map(|dj| dj.stem(serial, clip, now))
+            .unwrap_or_default();
+        self.run_dj(steps);
     }
 
     /// Soloist's own local process still uses the remote command path and
@@ -3364,6 +3501,12 @@ impl App {
                     generation,
                     result,
                 } => self.receive_radio(&seed, generation, result),
+                Event::DjPage { generation, result } => self.receive_dj_page(generation, result),
+                Event::DjStem {
+                    generation,
+                    serial,
+                    clip,
+                } => self.receive_dj_stem(generation, serial, clip),
                 Event::Prerelease {
                     uri,
                     generation,
@@ -11151,6 +11294,10 @@ impl App {
         if self.soloist_waiting() && !self.soloist_recovering() {
             return;
         }
+        // Whatever else starts ends the DJ and its voice.
+        if !self.dj_playing {
+            self.end_dj(false);
+        }
         // Whatever starts now outranks a play-search still in flight.
         self.supersede_play_search();
         // A play from a row names its row again after this.
@@ -11194,20 +11341,13 @@ impl App {
         // starts first; otherwise choose a random starting track.
         let mut request = request;
         self.queue_shuffle_pending = None;
-        // The DJ picks its own order, and only this computer's player can
-        // play it, whichever device was playing before.
-        let dj = request.context_uri.as_deref() == Some(crate::made_for_you::DJ_URI);
-        if dj && !self.dj_enabled() {
-            self.clear_play_pending();
-            return;
-        }
-        let shuffle_first = shuffle_first && !dj;
         if shuffle_first {
             self.shuffle_wanted = true;
             self.shuffle_set_at = Some(Instant::now());
             self.queue_recheck_at = Some(Instant::now() + QUEUE_RECHECK);
         }
-        let shuffle = !dj && (shuffle_first || self.shuffle_wanted);
+        // The DJ's songs follow the order Spotify chose.
+        let shuffle = !self.dj_playing && (shuffle_first || self.shuffle_wanted);
         if request.offset_uri.is_none()
             && request.offset_position.is_none()
             && request.uris.is_empty()
@@ -11271,10 +11411,10 @@ impl App {
             shuffle: shuffle.then_some(true),
             at: Instant::now(),
         });
-        let target = if dj { Target::Local } else { self.target() };
+        let target = self.target();
         self.queue_start_pending = Some(target.clone());
         // Held for Soloist, never handed to the built-in player meanwhile.
-        if self.soloist_waiting() && !dj {
+        if self.soloist_waiting() {
             self.queued_play = Some(request);
             return;
         }
@@ -13253,8 +13393,11 @@ impl App {
                 }
             }
             Action::PlayDj => {
-                if self.dj_enabled() {
-                    self.play_request(PlayRequest::context(crate::made_for_you::DJ_URI), false);
+                if !self.dj_enabled() {
+                } else if self.dj.is_none() {
+                    self.start_dj();
+                } else if self.dj_speaker.is_none() {
+                    self.toggle_play();
                 }
             }
             Action::DjNextSet => self.change_dj_set(),
@@ -15178,6 +15321,7 @@ impl App {
         drop(span);
         let span = crate::profile::span("logic.plugins");
         crate::plugins::tick(self);
+        self.dj_tick(ctx);
         crate::plugins::wake_for_requests(self, ctx);
         crate::plugins::pip_sync(self, ctx);
         // MilkDrop runs in a child process and can outlive the main window.
@@ -26613,79 +26757,109 @@ entry = \"main.lua\"
         app
     }
 
+    /// The DJ's context as Spotify sends it: one set of two songs, with no
+    /// words, so the set plays at once.
+    fn dj_page(uris: &[&str]) -> crate::dj::Page {
+        use librespot_protocol::{
+            context::Context, context_page::ContextPage, context_track::ContextTrack,
+        };
+        crate::dj::Page::from_context(&Context {
+            pages: vec![ContextPage {
+                tracks: uris
+                    .iter()
+                    .map(|uri| ContextTrack {
+                        uri: Some((*uri).into()),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
+    fn loaded_uris(app: &App) -> Vec<Vec<String>> {
+        app.backend
+            .take_player_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                PlayerCommand::Load(spec) => Some(spec.uris),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_dj_plays_only_while_a_plugin_switched_it_on() {
+    fn the_dj_runs_only_while_a_plugin_switched_it_on() {
         let ctx = egui::Context::default();
         let mut app = app_with_dj_plugin(false);
         assert!(!app.dj_enabled());
         app.apply(Action::PlayDj, &ctx);
+        assert!(app.dj.is_none());
+        assert!(!app.dj_view().active);
+
+        let mut app = app_with_dj_plugin(true);
+        assert!(app.dj_enabled());
+        app.apply(Action::PlayDj, &ctx);
+        assert!(app.dj.is_some() && app.dj_view().active);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn a_dj_set_plays_as_a_list_of_songs_on_the_player_in_use() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_dj_plugin(true);
+        app.apply(Action::PlayDj, &ctx);
+        let run = app.dj_run;
+        let songs = ["spotify:track:a", "spotify:track:b"];
+        app.receive_dj_page(run + 1, Ok(dj_page(&songs)));
+        assert!(
+            loaded_uris(&app).is_empty(),
+            "an answer to an older run is ignored"
+        );
+        app.receive_dj_page(run, Ok(dj_page(&songs)));
+        assert_eq!(loaded_uris(&app), [songs.map(String::from).to_vec()]);
+        assert!(app.dj.is_some(), "its own play does not end the DJ");
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn playing_something_else_ends_the_dj() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_dj_plugin(true);
+        app.apply(Action::PlayDj, &ctx);
+        app.receive_dj_page(app.dj_run, Ok(dj_page(&["spotify:track:a"])));
+        assert!(app.dj.is_some());
         app.apply(
             Action::PlayContext {
-                uri: crate::made_for_you::DJ_URI.into(),
+                uri: "spotify:album:other".into(),
                 offset_uri: None,
                 offset_index: None,
             },
             &ctx,
         );
-        assert!(
-            app.backend.take_player_commands().is_empty(),
-            "the DJ's playlist does not play without the plugin"
-        );
-
-        let mut app = app_with_dj_plugin(true);
-        assert!(app.dj_enabled());
-        app.apply(Action::PlayDj, &ctx);
-        let loads: Vec<_> = app
-            .backend
-            .take_player_commands()
-            .into_iter()
-            .filter_map(|command| match command {
-                PlayerCommand::Load(spec) => Some(spec),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(loads.len(), 1);
-        assert_eq!(
-            loads[0].context_uri.as_deref(),
-            Some(crate::made_for_you::DJ_URI)
-        );
-        assert!(loads[0].offset_uri.is_none() && loads[0].shuffle.is_none());
+        assert!(app.dj.is_none());
         app.backend.shutdown();
     }
 
     #[test]
-    fn the_dj_ignores_shuffle_and_plays_here_while_soloist_was_the_target() {
+    fn switching_the_dj_plugin_off_ends_the_run_and_pauses_its_songs() {
         let ctx = egui::Context::default();
         let mut app = app_with_dj_plugin(true);
-        app.shuffle_wanted = true;
-        app.soloist_device_id = Some("soloist".into());
-        app.selected_device = Some("soloist".into());
-        assert!(matches!(app.target(), Target::Remote(Some(_))));
-        app.apply(Action::PlayDj, &ctx);
-        let loads: Vec<_> = app
-            .backend
-            .take_player_commands()
-            .into_iter()
-            .filter_map(|command| match command {
-                PlayerCommand::Load(spec) => Some(spec),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(loads.len(), 1, "the built-in player got the DJ");
-        assert!(loads[0].shuffle.is_none());
-        app.backend.shutdown();
-    }
-
-    #[test]
-    fn switching_the_dj_plugin_off_pauses_a_dj_that_still_plays() {
-        let mut app = app_with_dj_plugin(true);
         app.sync_dj_switch();
-        app.local.dj_context = Some(crate::made_for_you::DJ_URI.into());
+        app.apply(Action::PlayDj, &ctx);
+        app.receive_dj_page(app.dj_run, Ok(dj_page(&["spotify:track:a"])));
+        app.backend.take_player_commands();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:a".into(),
+            ..Default::default()
+        });
         app.local.playback = Playback::Playing;
         app.sync_dj_switch();
-        assert!(app.backend.take_player_commands().is_empty());
+        assert!(app.dj.is_some() && app.backend.take_player_commands().is_empty());
         app.plugins.set_enabled("djswitch", false);
         app.sync_dj_switch();
+        assert!(app.dj.is_none());
         assert!(matches!(
             app.backend.take_player_commands().as_slice(),
             [PlayerCommand::Toggle]
@@ -26696,27 +26870,24 @@ entry = \"main.lua\"
     }
 
     #[test]
-    fn dj_controls_need_this_computers_dj_session_and_a_named_next_set() {
+    fn the_dj_card_pauses_a_dj_that_plays_and_the_button_needs_a_set_to_jump_to() {
+        let ctx = egui::Context::default();
         let mut app = app_with_dj_plugin(true);
-        assert!(!app.dj_view().active);
-        app.local.dj_context = Some(crate::made_for_you::DJ_URI.into());
-        app.local.narrating = true;
-        app.local.dj_next_set = Some(crate::player::DjSet {
-            uri: "spotify:track:next".into(),
-            uid: "uid-1".into(),
-            consumed: vec!["spotify:track:a".into()],
+        app.apply(Action::PlayDj, &ctx);
+        assert!(!app.dj_view().can_next_set, "nothing is loaded yet");
+        app.receive_dj_page(app.dj_run, Ok(dj_page(&["spotify:track:a"])));
+        app.backend.take_player_commands();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:a".into(),
+            ..Default::default()
         });
         app.local.playback = Playback::Playing;
-        let view = app.dj_view();
-        assert!(view.active && view.narrating && view.can_next_set);
-        app.change_dj_set();
+        app.apply(Action::PlayDj, &ctx);
         assert!(matches!(
             app.backend.take_player_commands().as_slice(),
-            [PlayerCommand::DjNextSet(uid)] if uid == "uid-1"
+            [PlayerCommand::Toggle]
         ));
-        app.local.dj_next_set = None;
-        app.change_dj_set();
-        assert!(app.backend.take_player_commands().is_empty());
+        assert!(app.dj.is_some());
         app.backend.shutdown();
     }
 

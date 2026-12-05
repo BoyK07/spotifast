@@ -14,6 +14,7 @@ pub mod credentials;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod device_history;
+pub mod dj;
 pub mod emoji;
 pub mod eq;
 pub mod frame_pacing;
@@ -60,6 +61,7 @@ pub mod skin;
 pub mod skin_previews;
 pub mod soloist;
 pub mod sonos;
+pub mod speaker;
 mod storage;
 pub mod system_fonts;
 pub mod terminate;

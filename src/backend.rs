@@ -44,6 +44,8 @@ const MAX_PENDING_ALBUM_TYPES: usize = 50;
 const AUDIOBOOK_BATCH: usize = 50;
 /// How long resolving a radio station and its songs may take.
 const RADIO_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the DJ waits for one answer of the streaming session.
+const DJ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The songs in `folder` and its subfolders by the `spotify:local:` URIs
 /// they play for, found exactly as the player finds them, so the songs a
@@ -962,6 +964,18 @@ pub enum Command {
         seed: String,
         generation: u64,
     },
+    /// Read part of the DJ's context, by its playlist or a cursor into it,
+    /// through the streaming session.
+    DjPage {
+        generation: u64,
+        target: String,
+    },
+    /// Get one spoken part of the DJ as a clip through the streaming session.
+    DjStem {
+        generation: u64,
+        serial: u64,
+        request: Box<librespot_protocol::client_tts::TtsRequest>,
+    },
     SetPrereleaseSaved {
         uri: String,
         saved: bool,
@@ -1178,6 +1192,17 @@ pub enum Event {
         seed: String,
         generation: u64,
         result: Result<Vec<crate::api::models::Track>, String>,
+    },
+    /// What the DJ's context said, for the DJ run `generation`.
+    DjPage {
+        generation: u64,
+        result: Result<crate::dj::Page, ()>,
+    },
+    /// The clip of one spoken part, or `None` when it could not be had.
+    DjStem {
+        generation: u64,
+        serial: u64,
+        clip: Option<Arc<crate::speaker::Clip>>,
     },
     Prerelease {
         uri: String,
@@ -3017,6 +3042,12 @@ impl Worker {
                     self.radio_waiting.insert(seed, generation);
                     self.start_radio();
                 }
+                Command::DjPage { generation, target } => self.fetch_dj_page(generation, target),
+                Command::DjStem {
+                    generation,
+                    serial,
+                    request,
+                } => self.fetch_dj_stem(generation, serial, *request),
                 Command::RadioResolved {
                     session_generation,
                     seed,
@@ -4710,6 +4741,70 @@ impl Worker {
             self.emit(Event::PlaylistHeader(Box::new(header)));
         }
         self.start_playlist_header_lookup();
+    }
+
+    /// Reads the DJ's context over the streaming session. The session needs
+    /// no audio key for it, so it works where the built-in player is refused.
+    fn fetch_dj_page(&self, generation: u64, target: String) {
+        let Some(engine) = self.engine.clone().filter(|_| self.signed_in) else {
+            self.emit(Event::DjPage {
+                generation,
+                result: Err(()),
+            });
+            return;
+        };
+        let (events, waker) = (self.events.clone(), self.waker.clone());
+        tokio::spawn(async move {
+            let read = engine.session().spclient().get_context(&target);
+            let result = match tokio::time::timeout(DJ_TIMEOUT, read).await {
+                Ok(Ok(context)) => Ok(crate::dj::Page::from_context(&context)),
+                Ok(Err(error)) => {
+                    log::warn!("the DJ's context could not be read: {error}");
+                    Err(())
+                }
+                Err(_) => {
+                    log::warn!("the DJ's context took too long");
+                    Err(())
+                }
+            };
+            let _ = events.send(Event::DjPage { generation, result });
+            waker.wake();
+        });
+    }
+
+    /// Gets and decodes one spoken part of the DJ.
+    fn fetch_dj_stem(
+        &self,
+        generation: u64,
+        serial: u64,
+        request: librespot_protocol::client_tts::TtsRequest,
+    ) {
+        let engine = self.engine.clone().filter(|_| self.signed_in);
+        let (events, waker) = (self.events.clone(), self.waker.clone());
+        tokio::spawn(async move {
+            let clip = match engine {
+                Some(engine) => {
+                    let get = engine.session().spclient().get_narration_audio(&request);
+                    match tokio::time::timeout(DJ_TIMEOUT, get).await {
+                        Ok(Ok(mp3)) => tokio::task::spawn_blocking(move || {
+                            crate::speaker::Clip::decode(mp3.to_vec())
+                        })
+                        .await
+                        .ok()
+                        .and_then(|decoded| decoded.map_err(|error| log::warn!("{error}")).ok()),
+                        _ => None,
+                    }
+                }
+                None => None,
+            };
+            let clip = clip.map(Arc::new);
+            let _ = events.send(Event::DjStem {
+                generation,
+                serial,
+                clip,
+            });
+            waker.wake();
+        });
     }
 
     /// Resolves the waiting radios once the streaming session is ready; the

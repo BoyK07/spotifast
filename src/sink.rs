@@ -978,7 +978,7 @@ impl Saved {
     /// Reads the saved device against the outputs there are now. Listing
     /// asks the sound system, so this runs where opening the device does,
     /// never on the UI thread; nothing is listed for the default.
-    fn now(saved: Option<&str>) -> Self {
+    pub(crate) fn now(saved: Option<&str>) -> Self {
         let Some(saved) = saved.map(str::trim).filter(|saved| !saved.is_empty()) else {
             return Self::Default;
         };
@@ -1001,7 +1001,7 @@ impl Saved {
         }
     }
 
-    fn device(&self) -> fastframe_audio::Device {
+    pub(crate) fn device(&self) -> fastframe_audio::Device {
         match self {
             Self::Default => fastframe_audio::Device::Default,
             Self::Id(id) => fastframe_audio::Device::Id(id.clone()),
