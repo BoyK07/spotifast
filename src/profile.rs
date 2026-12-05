@@ -31,6 +31,10 @@ struct Tally {
     spans: HashMap<&'static str, Duration>,
     /// Plugin drawings put back instead of run.
     reused: HashMap<String, u32>,
+    /// Events counted by name, e.g. draws that ran out of time.
+    counts: HashMap<&'static str, u32>,
+    /// The longest single time noted per name.
+    peaks: HashMap<&'static str, Duration>,
 }
 
 thread_local! {
@@ -74,7 +78,11 @@ pub fn pass(ctx: &egui::Context) {
         }
         let since = *tally.since.get_or_insert_with(Instant::now);
         if since.elapsed() >= EVERY {
-            log::info!("profile: {}", report(&tally, since.elapsed()));
+            log::info!(
+                "profile: {}; {}",
+                report(&tally, since.elapsed()),
+                system_state()
+            );
             *tally = Tally {
                 since: Some(Instant::now()),
                 ..Tally::default()
@@ -94,6 +102,118 @@ pub fn drawn(key: &str, took: Duration) {
         entry.0 += 1;
         entry.1 += took;
     });
+}
+
+/// Counts one occurrence of `name` in the current second.
+pub fn count(name: &'static str) {
+    if !enabled() {
+        return;
+    }
+    TALLY.with(|tally| *tally.borrow_mut().counts.entry(name).or_default() += 1);
+}
+
+/// Remembers `took` if it is the longest noted for `name` this second.
+pub fn peak(name: &'static str, took: Duration) {
+    if !enabled() {
+        return;
+    }
+    TALLY.with(|tally| {
+        let mut tally = tally.borrow_mut();
+        let entry = tally.peaks.entry(name).or_default();
+        *entry = (*entry).max(took);
+    });
+}
+
+/// CPU time this thread has used so far; `None` where it cannot be read.
+pub fn thread_cpu() -> Option<Duration> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut create, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the pseudo handle of the current thread is always valid and
+        // the four out-pointers refer to live FILETIMEs.
+        let read = unsafe {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut create,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        let ticks =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        (read != 0).then(|| Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// What the OS is doing to this process, for telling a slow app from a
+/// throttled one: whether one of its windows has the focus, whether power
+/// throttling is switched on for it, and the timer resolution in force.
+fn system_state() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentProcessId, GetProcessInformation,
+            PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let mut foreground_pid = 0u32;
+        // SAFETY: a null foreground window just yields pid 0; the out-pointer
+        // is live.
+        let focused = unsafe {
+            GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground_pid);
+            foreground_pid == GetCurrentProcessId()
+        };
+        let mut throttling = PROCESS_POWER_THROTTLING_STATE {
+            Version: 1,
+            ControlMask: 0,
+            StateMask: 0,
+        };
+        // SAFETY: `throttling` is a writable state struct of the size passed.
+        let read = unsafe {
+            GetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                (&raw mut throttling).cast(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        };
+        let throttle = if read == 0 {
+            "unknown".to_owned()
+        } else {
+            format!(
+                "control {:#x} state {:#x}",
+                throttling.ControlMask, throttling.StateMask
+            )
+        };
+        let (mut least, mut most, mut current) = (0u32, 0u32, 0u32);
+        // SAFETY: ntdll's NtQueryTimerResolution writes three u32s.
+        let status = unsafe { NtQueryTimerResolution(&mut least, &mut most, &mut current) };
+        let timer = if status == 0 {
+            format!("{:.2} ms", f64::from(current) / 10_000.0)
+        } else {
+            "unknown".to_owned()
+        };
+        format!("sys: foreground {focused}, power throttling [{throttle}], timer {timer}")
+    }
+    #[cfg(not(windows))]
+    String::from("sys: n/a")
+}
+
+#[cfg(windows)]
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryTimerResolution(minimum: *mut u32, maximum: *mut u32, current: *mut u32) -> i32;
 }
 
 /// Notes that a plugin drawing for `key` was put back instead of run.
@@ -149,6 +269,16 @@ fn report(tally: &Tally, over: Duration) -> String {
             " {name} {:.2}",
             took.as_secs_f64() * 1000.0 / f64::from(tally.passes.max(1))
         );
+    }
+    let mut counts: Vec<_> = tally.counts.iter().collect();
+    counts.sort();
+    for (name, count) in counts {
+        let _ = write!(line, "; {name} x{count}");
+    }
+    let mut peaks: Vec<_> = tally.peaks.iter().collect();
+    peaks.sort();
+    for (name, took) in peaks {
+        let _ = write!(line, "; {name} max {:.1} ms", took.as_secs_f64() * 1000.0);
     }
     let mut drawn: Vec<_> = tally.drawn.iter().collect();
     drawn.sort_by(|a, b| a.0.cmp(b.0));

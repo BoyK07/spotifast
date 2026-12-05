@@ -41,6 +41,11 @@ pub fn begin_pass(input: &mut egui::RawInput) {
     wait_for_compositor();
     drop(span);
     let started = Instant::now();
+    let waited = started.duration_since(start);
+    crate::profile::peak("pace.dwm_wait", waited);
+    if waited > Duration::from_millis(25) {
+        crate::profile::count("pace.dwm_wait>25ms");
+    }
     PASS_START.with(|cell| cell.set(Some(started)));
     if let Some(time) = input.time.as_mut() {
         *time += started.duration_since(start).as_secs_f64();

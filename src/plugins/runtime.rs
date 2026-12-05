@@ -353,6 +353,7 @@ impl Runtime {
         } = target;
         self.draw.draw_or_reuse(key, ui, |ui| {
             self.draw.begin_frame(ui.ctx());
+            let (wall_start, cpu_start) = (Instant::now(), crate::profile::thread_cpu());
             self.guard.arm_draw();
             let target = Target {
                 ui,
@@ -361,7 +362,18 @@ impl Runtime {
                 now_art,
                 skin,
             };
-            match draw::call(&self.lua, function, target, &self.draw, part) {
+            let outcome = draw::call(&self.lua, function, target, &self.draw, part);
+            if outcome.is_err() && self.guard.timed_out.get() {
+                let cpu = crate::profile::thread_cpu()
+                    .zip(cpu_start)
+                    .map(|(end, start)| end.saturating_sub(start));
+                log::warn!(
+                    "plugin draw {key} ran out of time: wall {:?}, cpu {cpu:?}",
+                    wall_start.elapsed()
+                );
+                crate::profile::count("draw.deadline");
+            }
+            match outcome {
                 Err(_) if self.guard.timed_out.get() && self.forgive_slow_draw(Instant::now()) => {
                     Ok(false)
                 }
