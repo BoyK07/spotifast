@@ -142,7 +142,7 @@ impl Render for ClipRender {
                 } else {
                     now
                 };
-                *slot = (now + (next - now) * fraction) * self.gain;
+                *slot = ((now + (next - now) * fraction) * self.gain).clamp(-1.0, 1.0);
             }
             self.position += self.step;
         }

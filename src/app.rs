@@ -2182,6 +2182,15 @@ impl App {
                 }),
                 Step::Speak { clip, gain } => self.dj_speak(clip, gain),
                 Step::Play(uris) => {
+                    if self.soloist_waiting() && !self.soloist_recovering() {
+                        self.end_dj(false);
+                        self.toast(self.soloist_wait_message().into_owned());
+                        return;
+                    }
+                    // The set plays in the order Spotify chose.
+                    if self.shuffle_wanted || self.now_playing().is_some_and(|now| now.shuffle) {
+                        self.set_shuffle(false);
+                    }
                     self.dj_playing = true;
                     self.play_request(PlayRequest::tracks(uris), false);
                     self.dj_playing = false;
@@ -11294,6 +11303,13 @@ impl App {
         if self.soloist_waiting() && !self.soloist_recovering() {
             return;
         }
+        // The DJ's playlist plays through the DJ, never as a bare context.
+        if request.context_uri.as_deref() == Some(crate::made_for_you::DJ_URI) && !self.dj_playing {
+            if self.dj_enabled() {
+                self.start_dj();
+            }
+            return;
+        }
         // Whatever else starts ends the DJ and its voice.
         if !self.dj_playing {
             self.end_dj(false);
@@ -13396,7 +13412,12 @@ impl App {
                 if !self.dj_enabled() {
                 } else if self.dj.is_none() {
                     self.start_dj();
-                } else if self.dj_speaker.is_none() {
+                } else if self.dj_speaker.is_none()
+                    && self
+                        .dj
+                        .as_ref()
+                        .is_some_and(crate::dj::Dj::is_playing_songs)
+                {
                     self.toggle_play();
                 }
             }
@@ -15608,7 +15629,7 @@ impl App {
     /// media keys and backend events wake the loop at once.
     fn headless_wait(&self) -> fastframe_shell::Headless {
         use fastframe_shell::{HEADLESS_TICK, Headless};
-        if self.settings.milkdrop_open {
+        if self.settings.milkdrop_open || self.dj.as_ref().is_some_and(crate::dj::Dj::is_hurrying) {
             return Headless::Wait;
         }
         let wait = self
@@ -26820,6 +26841,23 @@ entry = \"main.lua\"
         app.receive_dj_page(run, Ok(dj_page(&songs)));
         assert_eq!(loaded_uris(&app), [songs.map(String::from).to_vec()]);
         assert!(app.dj.is_some(), "its own play does not end the DJ");
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn the_djs_playlist_plays_through_the_dj_or_not_at_all() {
+        let ctx = egui::Context::default();
+        let play = || Action::PlayContext {
+            uri: crate::made_for_you::DJ_URI.into(),
+            offset_uri: None,
+            offset_index: None,
+        };
+        let mut app = app_with_dj_plugin(false);
+        app.apply(play(), &ctx);
+        assert!(app.dj.is_none() && app.backend.take_player_commands().is_empty());
+        let mut app = app_with_dj_plugin(true);
+        app.apply(play(), &ctx);
+        assert!(app.dj.is_some() && app.backend.take_player_commands().is_empty());
         app.backend.shutdown();
     }
 

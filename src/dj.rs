@@ -84,7 +84,7 @@ impl Script {
     /// clipping.
     pub fn gain(&self) -> f32 {
         let db = (SONG_LOUDNESS - self.loudness).min(CEILING - self.true_peak);
-        10f64.powf(db / 20.0) as f32
+        10f64.powf(db.clamp(-30.0, 12.0) / 20.0) as f32
     }
 }
 
@@ -228,6 +228,9 @@ enum Phase {
     Playing {
         set: Set,
         started: Instant,
+        /// The set's last song has been shown playing.
+        on_last: bool,
+        /// That song is in its last seconds.
         ending: bool,
     },
 }
@@ -251,7 +254,7 @@ impl Dj {
         let dj = Self {
             phase: Phase::Loading,
             sets: VecDeque::new(),
-            cursor: None,
+            cursor: Some(context.to_owned()),
             fetching: true,
             failures: 0,
             serial: 0,
@@ -370,6 +373,7 @@ impl Dj {
         let Phase::Playing {
             set,
             started,
+            on_last,
             ending,
         } = &mut self.phase
         else {
@@ -381,11 +385,11 @@ impl Dj {
                     shown.duration_ms.saturating_sub(shown.position_ms),
                 ));
                 let last = set.uris.last() == Some(&shown.uri) && shown.duration_ms > 0;
+                *on_last |= last;
                 if last && remaining <= ENDING {
                     *ending = true;
                 }
                 let finished = last
-                    && *ending
                     && (remaining <= HAND_OVER
                         || (!shown.playing && remaining <= STOPPED_NEAR_END));
                 if finished {
@@ -394,7 +398,7 @@ impl Dj {
                     Vec::new()
                 }
             }
-            None if *ending => self.open(Opening::Follow, now),
+            None if *on_last => self.open(Opening::Follow, now),
             None if now.duration_since(*started) > GRACE => vec![Step::Stop(None)],
             None => Vec::new(),
         }
@@ -405,7 +409,7 @@ impl Dj {
     fn open(&mut self, opening: Opening, now: Instant) -> Vec<Step> {
         let ahead = self.ahead.take();
         let Some(set) = self.sets.pop_front() else {
-            if self.cursor.is_none() && !self.fetching {
+            if !self.fetching && (self.cursor.is_none() || self.failures >= MAX_FAILURES) {
                 return vec![Step::Stop(Some("Spotify's DJ has no more sets"))];
             }
             self.phase = Phase::Waiting(opening);
@@ -476,6 +480,7 @@ impl Dj {
         self.phase = Phase::Playing {
             set,
             started: now,
+            on_last: false,
             ending: false,
         };
         steps.extend(self.top_up());
@@ -791,12 +796,49 @@ mod tests {
     fn a_context_that_will_not_load_ends_the_dj_after_three_tries() {
         let now = Instant::now();
         let (mut dj, _) = Dj::start(DJ);
+        assert_eq!(dj.page(Err(()), now), [Step::Fetch(DJ.into())]);
+        assert_eq!(dj.page(Err(()), now), [Step::Fetch(DJ.into())]);
         assert!(matches!(dj.page(Err(()), now)[..], [Step::Stop(Some(_))]));
         let (mut dj, _) = Dj::start(DJ);
         let page = Page::from_context(&context(vec![], Some("hm://x/y")));
         assert_eq!(dj.page(Ok(page), now), [Step::Fetch("hm://x/y".into())]);
         assert_eq!(dj.page(Err(()), now), [Step::Fetch("hm://x/y".into())]);
         assert!(matches!(dj.page(Err(()), now)[..], [Step::Stop(Some(_))]));
+    }
+
+    #[test]
+    fn waiting_for_a_set_ends_when_loading_has_failed_for_good() {
+        let now = Instant::now();
+        let (mut dj, _) = playing(now);
+        for _ in 0..3 {
+            dj.page(Err(()), now);
+        }
+        dj.skip(now);
+        let steps = dj.skip(now);
+        assert!(matches!(steps[..], [Step::Silence, Step::Stop(Some(_))]));
+    }
+
+    #[test]
+    fn leaving_the_set_after_its_last_song_began_is_the_end_of_the_set() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 5_000, true)), now).is_empty());
+        let steps = dj.observe(Some(&shown(99, 0, true)), now);
+        assert!(
+            speaks(&steps),
+            "a Next on the last song moves on to the next set"
+        );
+    }
+
+    #[test]
+    fn a_tick_that_only_saw_the_end_still_hands_over() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 100_000, true)), now).is_empty());
+        let steps = dj.observe(Some(&shown(2, 200_000, false)), now);
+        assert!(speaks(&steps));
     }
 
     #[test]
