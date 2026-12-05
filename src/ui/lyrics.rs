@@ -328,7 +328,11 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             let rect = ui.max_rect();
             let slot =
                 crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Lyrics, rect, "backdrop");
-            background(app, ui, rect);
+            // A replaced backdrop would be blanked, and drawing it still
+            // starts MilkDrop and wakes the window for every frame of it.
+            if !slot.replaced() {
+                background(app, ui, rect);
+            }
             crate::plugins::slot_end(ui, slot);
             // The empty space is the backdrop's switch, as the player bar's
             // is its visualizer's. Everything drawn after this takes its own

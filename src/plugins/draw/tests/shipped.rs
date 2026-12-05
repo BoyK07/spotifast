@@ -43,6 +43,33 @@ fn sung_lines() -> crate::lyrics::Lyrics {
     }
 }
 
+/// A plugin that replaces the lyrics backdrop covers MilkDrop, so the app
+/// must not start it behind the lyrics.
+#[cfg(feature = "milkdrop")]
+#[test]
+fn a_replaced_lyrics_backdrop_does_not_start_milkdrop() {
+    for (with_plugin, asked) in [(true, false), (false, true)] {
+        let (mut app, ctx) = app_from(|plugins| {
+            if with_plugin {
+                copy_dir(&shipped("lumen-lyrics"), &plugins.join("lumen-lyrics"));
+            }
+        });
+        app.show_lyrics_panel = true;
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
+        app.lyrics = crate::model::Loadable::Loaded(Some(sung_lines()));
+        app.lyrics_fullscreen = Some(false);
+        // The plugin sees the song a frame or two after the window does.
+        for frame in 0..8 {
+            if frame == 4 {
+                app.set_milkdrop_behind_lyrics(true);
+            }
+            let time = 1.0 + f64::from(frame) * 0.5;
+            run_frame_sized(&mut app, &ctx, Some(time), false, 1400.0);
+        }
+        assert_eq!(app.milkdrop_picture_asked(), asked, "plugin: {with_plugin}");
+    }
+}
+
 #[test]
 fn shipped_lumen_lyrics_draws_the_panel_and_full_screen_without_failing() {
     for (width, fullscreen) in [(1000.0, false), (1400.0, true), (800.0, true)] {

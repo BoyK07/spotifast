@@ -1038,6 +1038,22 @@ const STARTS_WINDOWED: bool =
 /// How long a returning listener may see the loading screen for one step of
 /// Soloist's start. Past this the app opens and a banner carries on.
 const SOLOIST_LOADING_GRACE: Duration = Duration::from_secs(10);
+/// How often the loading screen looks for a connection once the grace is over.
+const SOLOIST_LOADING_RECHECK: Duration = Duration::from_millis(250);
+
+/// How long the loading screen waits before looking again after `waited`
+/// seconds, or `None` once it can give way to the app. Never zero: that would
+/// make the window run passes back to back while Soloist is down.
+fn soloist_loading_wait(waited: Duration, connected: bool) -> Option<Duration> {
+    if waited < SOLOIST_LOADING_GRACE {
+        Some(SOLOIST_LOADING_GRACE - waited)
+    } else if connected {
+        None
+    } else {
+        Some(SOLOIST_LOADING_RECHECK)
+    }
+}
+
 /// Every start reports pairing until Soloist answers, and a dropped session
 /// usually comes back. Only past this does it need the listener.
 pub(crate) const SOLOIST_PAIRING_GRACE: Duration = Duration::from_secs(20);
@@ -4592,11 +4608,9 @@ impl App {
             self.soloist_give_up();
         }
         if self.soloist_view() == SoloistView::Loading {
-            let waited = self.soloist_status_at.elapsed();
-            if self.is_connected() && waited >= SOLOIST_LOADING_GRACE {
-                self.soloist_settled = true;
-            } else {
-                ctx.request_repaint_after(SOLOIST_LOADING_GRACE.saturating_sub(waited));
+            match soloist_loading_wait(self.soloist_status_at.elapsed(), self.is_connected()) {
+                Some(wait) => ctx.request_repaint_after(wait),
+                None => self.soloist_settled = true,
             }
         } else if self.soloist_recovering()
             && self.soloist_status_at.elapsed() < SOLOIST_PAIRING_GRACE
@@ -5023,6 +5037,19 @@ impl App {
     /// Whether full screen lyrics want MilkDrop behind them.
     pub fn milkdrop_behind_lyrics(&self) -> bool {
         self.milkdrop_backdrop && self.lyrics_fullscreen.is_some()
+    }
+
+    /// Turns MilkDrop behind full screen lyrics on or off, as the owner's
+    /// click on the backdrop does.
+    #[cfg(all(test, feature = "milkdrop"))]
+    pub(crate) fn set_milkdrop_behind_lyrics(&mut self, on: bool) {
+        self.milkdrop_backdrop = on;
+    }
+
+    /// Whether a drawn frame asked for MilkDrop's picture.
+    #[cfg(all(test, feature = "milkdrop"))]
+    pub(crate) fn milkdrop_picture_asked(&self) -> bool {
+        self.milkdrop_pane.is_some()
     }
 
     /// MilkDrop's picture for a pane this many physical pixels big. Called
@@ -24350,6 +24377,20 @@ mod tests {
             assert_eq!(app.selected_device.is_some(), id == "speaker");
             assert_eq!(app.remote_poll_seq, seq + u64::from(id == "soloist"));
         }
+    }
+
+    #[test]
+    fn the_loading_screen_never_asks_for_an_immediate_pass() {
+        let grace = SOLOIST_LOADING_GRACE;
+        assert_eq!(
+            soloist_loading_wait(Duration::from_secs(4), true),
+            Some(grace - Duration::from_secs(4))
+        );
+        assert_eq!(soloist_loading_wait(grace, true), None);
+        assert_eq!(
+            soloist_loading_wait(grace + Duration::from_secs(30), false),
+            Some(SOLOIST_LOADING_RECHECK)
+        );
     }
 
     fn test_app(name: &str) -> App {
