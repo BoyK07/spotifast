@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::{app_from, failure, write_plugin};
 
 fn shipped_lib() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/spicy-lyrics/lib")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/lumen-lyrics/lib")
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -23,7 +23,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// The panel of Spicy Lyrics over a generated word-timed song: lines of six
+/// The panel of Lumen Lyrics over a generated word-timed song: lines of six
 /// words every three seconds, a held word and a background vocal in each
 /// fourth line, the clock being the app's time.
 const PANEL: &str = r##"

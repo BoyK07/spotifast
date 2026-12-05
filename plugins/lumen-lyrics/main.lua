@@ -1,5 +1,4 @@
--- Animated lyrics for the lyrics panel and full-screen lyrics, in the look
--- of the Spicetify extension Spicy Lyrics.
+-- Animated lyrics for the lyrics panel and full-screen lyrics.
 local motion = require("lib.motion")
 local source = require("lib.source")
 local stages = require("lib.stage")

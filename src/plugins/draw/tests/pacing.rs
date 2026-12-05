@@ -20,12 +20,12 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// Full-screen Spicy Lyrics over a song whose lines keep coming.
+/// Full-screen Lumen Lyrics over a song whose lines keep coming.
 fn full_screen_lyrics() -> (App, egui::Context) {
     let (mut app, ctx) = app_from(|plugins| {
         copy_dir(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/spicy-lyrics"),
-            &plugins.join("spicy-lyrics"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/lumen-lyrics"),
+            &plugins.join("lumen-lyrics"),
         );
     });
     app.lyrics_uri = app.now_playing().map(|now| now.uri);
@@ -122,16 +122,16 @@ fn full_screen_lyrics_run_one_pass_per_frame_on_a_sixty_hertz_vsync_swap() {
 fn bench_frame_costs() {
     use std::time::Instant;
     for (name, fullscreen, plugin, width, height) in [
-        ("full spicy", true, true, 2560.0, 1352.0),
+        ("full lumen", true, true, 2560.0, 1352.0),
         ("full app", true, false, 2560.0, 1352.0),
-        ("panel spicy", false, true, 1920.0, 1040.0),
+        ("panel lumen", false, true, 1920.0, 1040.0),
         ("panel app", false, false, 1920.0, 1040.0),
     ] {
         let (mut app, ctx) = app_from(|plugins| {
             if plugin {
                 copy_dir(
-                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/spicy-lyrics"),
-                    &plugins.join("spicy-lyrics"),
+                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/lumen-lyrics"),
+                    &plugins.join("lumen-lyrics"),
                 );
             }
         });

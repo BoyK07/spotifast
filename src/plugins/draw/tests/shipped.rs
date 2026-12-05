@@ -44,10 +44,10 @@ fn sung_lines() -> crate::lyrics::Lyrics {
 }
 
 #[test]
-fn shipped_spicy_lyrics_draws_the_panel_and_full_screen_without_failing() {
+fn shipped_lumen_lyrics_draws_the_panel_and_full_screen_without_failing() {
     for (width, fullscreen) in [(1000.0, false), (1400.0, true), (800.0, true)] {
         let (mut app, ctx) = app_from(|plugins| {
-            copy_dir(&shipped("spicy-lyrics"), &plugins.join("spicy-lyrics"));
+            copy_dir(&shipped("lumen-lyrics"), &plugins.join("lumen-lyrics"));
         });
         app.show_lyrics_panel = true;
         app.lyrics_uri = app.now_playing().map(|now| now.uri);
@@ -59,7 +59,7 @@ fn shipped_spicy_lyrics_draws_the_panel_and_full_screen_without_failing() {
             let time = 1.0 + f64::from(frame) * 0.5;
             run_frame_sized(&mut app, &ctx, Some(time), false, width);
         }
-        assert_eq!(failure(&app, "spicy-lyrics"), None, "{width} {fullscreen}");
+        assert_eq!(failure(&app, "lumen-lyrics"), None, "{width} {fullscreen}");
     }
 }
 
@@ -154,7 +154,7 @@ fn shipped_lyric_libraries_read_word_times_and_draw_a_song_through() {
     let (mut app, ctx) = app_from(|plugins| {
         write_plugin(plugins, "song", WORD_TIMED_SONG);
         copy_dir(
-            &shipped("spicy-lyrics").join("lib"),
+            &shipped("lumen-lyrics").join("lib"),
             &plugins.join("song").join("lib"),
         );
     });
@@ -197,7 +197,7 @@ fn lyric_plugins_carry_the_same_library_files() {
 
 fn same_library(other: &str) {
     let (first, second) = (
-        shipped("spicy-lyrics").join("lib"),
+        shipped("lumen-lyrics").join("lib"),
         shipped(other).join("lib"),
     );
     let names = |folder: &Path| -> Vec<String> {

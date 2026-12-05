@@ -58,7 +58,7 @@ current host (plugin API version 1) provides.
 | [Worked example](docs/example.md) | A complete plugin (`listening-log`), annotated |
 
 The plugin catalog format is described in [CATALOG.md](CATALOG.md). Working
-plugins to read: [`spicy-lyrics`](spicy-lyrics), [`pip-lyrics`](pip-lyrics)
+plugins to read: [`lumen-lyrics`](lumen-lyrics), [`pip-lyrics`](pip-lyrics)
 and [`mini-lyrics`](mini-lyrics), the plugins that ship with Spotifast. They
 share the files in their `lib` folders, which a test keeps identical.
 [`nvidia-resize-fix`](nvidia-resize-fix), also shipped, is the one that uses
