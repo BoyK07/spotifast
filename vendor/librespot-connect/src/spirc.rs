@@ -218,6 +218,8 @@ struct SpircTask {
     /// is set when transferring, and used after resolving the contexts to finish the transfer
     pub transfer_state: Option<TransferState>,
     pending_dj_transfer: bool,
+    /// The shuffle option last published to the player events for a DJ session.
+    dj_shuffle_published: Option<bool>,
 
     /// when set to true, it will update the volume after [VOLUME_UPDATE_DELAY],
     /// when no other future resolves, otherwise resets the delay
@@ -501,6 +503,7 @@ impl Spirc {
 
             context_resolver: ContextResolver::new(session.clone()),
             pending_dj_transfer: false,
+            dj_shuffle_published: None,
 
             emit_set_queue_events,
 
@@ -2640,9 +2643,14 @@ impl SpircTask {
         let dj = self.connect_state.is_active() && self.connect_state.is_dj();
         if dj {
             // Loads and transfers normalize shuffle without a Shuffle command.
-            // Publish the effective option before the DJ button's availability.
-            self.player
-                .emit_shuffle_changed_event(self.connect_state.shuffling_context());
+            // Publish the effective option before the DJ button's availability,
+            // once per change: every shuffle event schedules another notify.
+            let shuffle = self.connect_state.shuffling_context();
+            if self.dj_shuffle_published.replace(shuffle) != Some(shuffle) {
+                self.player.emit_shuffle_changed_event(shuffle);
+            }
+        } else {
+            self.dj_shuffle_published = None;
         }
         self.player.emit_dj_state(
             dj.then(|| self.connect_state.context_uri().clone()),
