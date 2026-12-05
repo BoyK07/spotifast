@@ -55,6 +55,8 @@ const SUSPEND_FLUSH_TIMEOUT: Duration = Duration::from_millis(1500);
 const SESSION_REFRESH: Duration = Duration::from_secs(30);
 /// The longest the app sleeps in the tray with nothing due.
 const HEADLESS_SLEEP: Duration = Duration::from_secs(2);
+/// How often a paused DJ is looked at.
+const PAUSED_DJ_WATCH: Duration = Duration::from_secs(2);
 /// How long a playlist list Spotify turned away waits before it is asked
 /// for again.
 const PLAYLISTS_RETRY: Duration = Duration::from_secs(60);
@@ -2257,10 +2259,10 @@ impl App {
         } else {
             dj.observe(shown.as_ref(), now)
         };
-        if let Some(watch) = dj.watch_interval() {
+        self.run_dj(steps);
+        if let Some(watch) = self.dj_watch() {
             ctx.request_repaint_after(watch);
         }
-        self.run_dj(steps);
     }
 
     fn receive_dj_page(&mut self, generation: u64, result: Result<crate::dj::Page, ()>) {
@@ -2678,6 +2680,21 @@ impl App {
             .or_else(|| self.requested_track_preview())
             .or_else(|| self.now_playing_live())
             .or_else(|| self.resume_preview());
+    }
+
+    /// How soon the DJ wants another look; a paused voice or a paused set
+    /// changes nothing by itself, so it is looked at less.
+    fn dj_watch(&self) -> Option<Duration> {
+        let watch = self.dj.as_ref()?.watch_interval()?;
+        let paused = self.dj_speaker.as_ref().map_or_else(
+            || self.now_playing_live().is_some_and(|now| !now.playing),
+            crate::speaker::Speaker::is_paused,
+        );
+        Some(if paused {
+            watch.max(PAUSED_DJ_WATCH)
+        } else {
+            watch
+        })
     }
 
     fn dj_narrating(&self) -> bool {
@@ -5016,6 +5033,11 @@ impl App {
         let Some(now) = self.now_playing() else {
             return;
         };
+        if now.uri == crate::dj::NARRATION_URI {
+            self.lyrics_uri = Some(now.uri);
+            self.lyrics = Loadable::Loaded(None);
+            return;
+        }
         if self.lyrics_uri.as_deref() == Some(now.uri.as_str())
             && !matches!(self.lyrics, Loadable::NotLoaded | Loadable::Failed(_))
         {
@@ -13345,6 +13367,14 @@ impl App {
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
         // Covers buttons, row double-clicks, keyboard/media shortcuts and IPC
         // before any optimistic state or queued request can change.
+        if self.dj_narrating() {
+            match action {
+                Action::TogglePlay => return self.toggle_play(),
+                Action::Next => return self.change_dj_set(),
+                Action::Previous | Action::Seek(_) | Action::SeekBy(_) => return,
+                _ => {}
+            }
+        }
         let held = self.soloist_recovering()
             && matches!(
                 &action,
@@ -13617,8 +13647,6 @@ impl App {
                 self.play_request(PlayRequest::context(uri), true);
             }
             Action::TogglePlay => self.toggle_play(),
-            Action::Next if self.dj_narrating() => self.change_dj_set(),
-            Action::Previous | Action::Seek(_) | Action::SeekBy(_) if self.dj_narrating() => {}
             Action::Next if self.resume_only() => {
                 self.step_resume(true);
             }
@@ -15701,7 +15729,7 @@ impl App {
         let mut wait = self
             .next_pass()
             .map_or(HEADLESS_SLEEP, |due| due.min(HEADLESS_SLEEP));
-        if let Some(watch) = self.dj.as_ref().and_then(crate::dj::Dj::watch_interval) {
+        if let Some(watch) = self.dj_watch() {
             wait = wait.min(watch);
         }
         if wait <= HEADLESS_TICK {

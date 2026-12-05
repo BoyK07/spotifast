@@ -32,6 +32,8 @@ const HAND_OVER: Duration = Duration::from_millis(1200);
 /// How far back the position of a stopped last song has to jump to count as
 /// the player starting over.
 const RESET_JUMP_MS: u32 = 2000;
+/// A song this near its start has only just begun.
+const FRESH_START_MS: u32 = 5000;
 /// How often to look in while a set plays.
 const WATCH: Duration = Duration::from_secs(1);
 /// How often to look in while the end of a set is near or the voice speaks.
@@ -412,8 +414,8 @@ impl Dj {
             return Vec::new();
         };
         let in_set = shown.filter(|shown| set.uris.contains(&shown.uri));
-        let verdict = match in_set {
-            Some(shown) => {
+        let verdict = match (in_set, shown) {
+            (Some(shown), _) => {
                 let remaining = Duration::from_millis(u64::from(
                     shown.duration_ms.saturating_sub(shown.position_ms),
                 ));
@@ -422,9 +424,13 @@ impl Dj {
                     *on_last = true;
                     if remaining <= ENDING {
                         *ending = true;
+                    } else if shown.playing {
+                        // Wound back while playing: the end is not near.
+                        *ending = false;
                     }
                     let started_over = *ending
                         && !shown.playing
+                        && shown.position_ms <= RESET_JUMP_MS
                         && shown.position_ms.saturating_add(RESET_JUMP_MS) < *last_position_ms;
                     *last_position_ms = shown.position_ms;
                     if remaining <= HAND_OVER {
@@ -442,9 +448,21 @@ impl Dj {
                     Verdict::Going
                 }
             }
-            None if *on_last => Verdict::Ended("the player moved past the set"),
-            None if now.duration_since(*started) > GRACE => Verdict::Abandoned,
-            None => Verdict::Going,
+            // Something else began right after the last song: Spotify's
+            // continuation, or a Next. Something else already under way is
+            // another listener's doing.
+            (None, Some(other)) if *on_last => {
+                if *ending || other.position_ms <= FRESH_START_MS {
+                    Verdict::Ended("the player moved past the set")
+                } else {
+                    Verdict::Abandoned
+                }
+            }
+            (None, None) if *on_last && *ending => {
+                Verdict::Ended("the player showed nothing after the set")
+            }
+            _ if now.duration_since(*started) > GRACE => Verdict::Abandoned,
+            _ => Verdict::Going,
         };
         match verdict {
             Verdict::Going => Vec::new(),
@@ -950,7 +968,36 @@ mod tests {
         let (mut dj, ahead) = playing(now);
         dj.stem(ahead, Some(clip()), now);
         assert!(dj.observe(Some(&shown(2, 100_000, true)), now).is_empty());
+        assert!(
+            dj.observe(None, now).is_empty(),
+            "a blink mid-song is not the end"
+        );
+        assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
         assert!(speaks(&dj.observe(None, now)));
+    }
+
+    #[test]
+    fn something_already_playing_elsewhere_stops_the_dj_instead_of_being_talked_over() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 100_000, true)), now).is_empty());
+        assert_eq!(
+            dj.observe(Some(&shown(99, 80_000, true)), now),
+            [Step::Stop(None)]
+        );
+    }
+
+    #[test]
+    fn winding_the_last_song_back_and_pausing_there_is_not_an_end() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
+        assert!(dj.observe(Some(&shown(2, 50_000, true)), now).is_empty());
+        assert_eq!(dj.watch_interval(), Some(WATCH));
+        assert!(dj.observe(Some(&shown(2, 50_000, false)), now).is_empty());
+        assert!(dj.observe(Some(&shown(1, 10_000, true)), now).is_empty());
     }
 
     #[test]
