@@ -427,7 +427,7 @@ impl Dj {
                     shown.duration_ms.saturating_sub(shown.position_ms),
                 ));
                 let last = set.uris.last() == Some(&shown.uri) && shown.duration_ms > 0;
-                if last && !*confirmed {
+                if last && !*confirmed && now.duration_since(*started) <= GRACE {
                     // A state that never showed the set playing may be the
                     // previous set's, left over: it ends nothing.
                     Verdict::Going
@@ -1052,6 +1052,15 @@ mod tests {
         assert!(dj.observe(Some(&shown(2, 199_900, false)), now).is_empty());
         assert!(dj.observe(Some(&shown(2, 200_000, false)), now).is_empty());
         assert!(dj.is_playing_songs());
+    }
+
+    #[test]
+    fn a_set_never_shown_playing_ends_by_its_last_song_after_the_grace() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        let late = now + GRACE + Duration::from_secs(1);
+        assert!(speaks(&dj.observe(Some(&shown(2, 199_900, false)), late)));
     }
 
     /// One voice, five songs, the next voice: nothing in between asks for a
