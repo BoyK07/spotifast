@@ -41,6 +41,9 @@ struct Tally {
     painted: u32,
     accesskit: u32,
     phases: [Duration; 9],
+    last_paint: Option<Instant>,
+    /// Seconds between consecutive painted frames this second.
+    gaps: Vec<f32>,
 }
 
 thread_local! {
@@ -84,16 +87,27 @@ pub(crate) fn pass(painted: bool) {
         let mut tally = tally.borrow_mut();
         tally.passes += 1;
         tally.painted += u32::from(painted);
+        if painted {
+            let now = Instant::now();
+            if let Some(last) = tally.last_paint.replace(now) {
+                tally.gaps.push(now.duration_since(last).as_secs_f32());
+            }
+        }
         let since = *tally.since.get_or_insert_with(Instant::now);
         let over = since.elapsed().as_secs_f64();
         if over < 1.0 {
             return;
         }
+        tally.gaps.sort_by(f32::total_cmp);
         let ms = |phase: Phase, count: u32| {
             tally.phases[phase as usize].as_secs_f64() * 1000.0 / f64::from(count.max(1))
         };
+        let gap = |share: f32| {
+            let at = ((tally.gaps.len() as f32 * share) as usize).min(tally.gaps.len().saturating_sub(1));
+            tally.gaps.get(at).copied().unwrap_or(0.0) * 1000.0
+        };
         log::info!(
-            "eframe profile: {:.0} passes/s, {:.0} painted/s; per pass update {:.2} ms, compare {:.2} ms; per painted frame tessellate {:.2} ms, paint {:.2} ms, swap {:.2} ms; per pass inside update: hook {:.2} ms, egui run {:.2} ms (app logic+ui {:.2} ms), platform output {:.2} ms; {:.0} accesskit updates/s",
+            "eframe profile: {:.0} passes/s, {:.0} painted/s; per pass update {:.2} ms, compare {:.2} ms; per painted frame tessellate {:.2} ms, paint {:.2} ms, swap {:.2} ms; per pass inside update: hook {:.2} ms, egui run {:.2} ms (app logic+ui {:.2} ms), platform output {:.2} ms; {:.0} accesskit updates/s; gaps between painted frames p50 {:.1} p95 {:.1} max {:.1} ms",
             f64::from(tally.passes) / over,
             f64::from(tally.painted) / over,
             ms(Phase::Update, tally.passes),
@@ -106,9 +120,13 @@ pub(crate) fn pass(painted: bool) {
             ms(Phase::App, tally.passes),
             ms(Phase::Output, tally.passes),
             f64::from(tally.accesskit) / over,
+            gap(0.5),
+            gap(0.95),
+            gap(1.0),
         );
         *tally = Tally {
             since: Some(Instant::now()),
+            last_paint: tally.last_paint,
             ..Tally::default()
         };
     });
