@@ -13,6 +13,6 @@ network = ["lrclib.net"]
 key = "frame_rate"
 type = "choice"
 label = "Frame rate"
-description = "Lyrics for the lyrics panel and full-screen lyrics: words that fill as they are sung, blurred rows around the one being sung, bouncing letters on held notes, dots in instrumental gaps and a background in the cover's colours. Word timing comes from LRCLIB when it has it."
+description = "Frames a second while the lyrics move. Lower it when the computer struggles; it uses less processor and graphics power."
 choices = ["60", "30", "24", "15"]
 default = "60"

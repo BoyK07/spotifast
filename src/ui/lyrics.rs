@@ -330,7 +330,9 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Lyrics, rect, "backdrop");
             // A replaced backdrop would be blanked, and drawing it still
             // starts MilkDrop and wakes the window for every frame of it.
-            if !slot.replaced() {
+            if slot.replaced() {
+                theme::apply_local(ui, &theme::Palette::dark());
+            } else {
                 background(app, ui, rect);
             }
             crate::plugins::slot_end(ui, slot);
