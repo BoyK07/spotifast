@@ -28,7 +28,18 @@ const MAX_FAILURES: u8 = 3;
 /// How close to its end the last song of a set is "ending".
 const ENDING: Duration = Duration::from_secs(4);
 /// The next set starts when the last song has this much left.
-const HAND_OVER: Duration = Duration::from_millis(400);
+const HAND_OVER: Duration = Duration::from_millis(1200);
+/// How far back the position of a stopped last song has to jump to count as
+/// the player starting over.
+const RESET_JUMP_MS: u32 = 2000;
+/// How often to look in while a set plays.
+const WATCH: Duration = Duration::from_secs(1);
+/// How often to look in while the end of a set is near or the voice speaks.
+const WATCH_CLOSE: Duration = Duration::from_millis(100);
+/// Title and artist the player bar shows while the voice speaks.
+pub const NARRATION_URI: &str = "spotify:dj:narration";
+pub const NARRATION_TITLE: &str = "DJ";
+pub const NARRATION_ARTIST: &str = "Spotify DJ";
 /// A stopped last song this near its end has finished.
 const STOPPED_NEAR_END: Duration = Duration::from_millis(1500);
 /// How long a set may go without a song of it playing before the DJ takes it
@@ -202,6 +213,12 @@ pub enum Step {
     Stop(Option<&'static str>),
 }
 
+enum Verdict {
+    Going,
+    Ended(&'static str),
+    Abandoned,
+}
+
 #[derive(Debug)]
 enum Speech {
     Pending,
@@ -232,6 +249,8 @@ enum Phase {
         on_last: bool,
         /// That song is in its last seconds.
         ending: bool,
+        /// Where that song was last seen, to notice the player starting over.
+        last_position_ms: u32,
     },
 }
 
@@ -267,11 +286,15 @@ impl Dj {
         matches!(self.phase, Phase::Speaking(_))
     }
 
-    /// Whether the speech or the songs are being waited for, so the caller
-    /// should look in again soon.
-    pub fn is_hurrying(&self) -> bool {
-        matches!(self.phase, Phase::Speaking(_))
-            || matches!(self.phase, Phase::Playing { ending: true, .. })
+    /// When the caller should look in again at the latest: the player may
+    /// not draw a frame for a long time, and the end of a set must not wait
+    /// for one.
+    pub fn watch_interval(&self) -> Option<Duration> {
+        match self.phase {
+            Phase::Speaking(_) | Phase::Playing { ending: true, .. } => Some(WATCH_CLOSE),
+            Phase::Playing { .. } => Some(WATCH),
+            _ => None,
+        }
     }
 
     /// Whether the DJ has a set to jump to, or may soon.
@@ -348,7 +371,10 @@ impl Dj {
     /// The speech has been said.
     pub fn spoken(&mut self, now: Instant) -> Vec<Step> {
         match std::mem::replace(&mut self.phase, Phase::Loading) {
-            Phase::Speaking(set) => self.play(set, now),
+            Phase::Speaking(set) => {
+                log::info!("DJ: voice done");
+                self.play(set, now)
+            }
             other => {
                 self.phase = other;
                 Vec::new()
@@ -361,6 +387,7 @@ impl Dj {
         if !self.can_skip() {
             return Vec::new();
         }
+        log::info!("DJ: next set asked for");
         let mut steps = vec![Step::Silence];
         steps.extend(self.open(Opening::Jump, now));
         steps
@@ -369,38 +396,70 @@ impl Dj {
     /// Looks at what the player shows while the set plays: hands over to the
     /// next set when the last song ends, and ends the DJ when something else
     /// is playing.
+    ///
+    /// The end of the last song has several faces: its time runs out, the
+    /// player moves on to something outside the set (Spotify's own
+    /// continuation, when it is not stopped), or it stops and starts over.
     pub fn observe(&mut self, shown: Option<&Observed>, now: Instant) -> Vec<Step> {
         let Phase::Playing {
             set,
             started,
             on_last,
             ending,
+            last_position_ms,
         } = &mut self.phase
         else {
             return Vec::new();
         };
-        match shown.filter(|shown| set.uris.contains(&shown.uri)) {
+        let in_set = shown.filter(|shown| set.uris.contains(&shown.uri));
+        let verdict = match in_set {
             Some(shown) => {
                 let remaining = Duration::from_millis(u64::from(
                     shown.duration_ms.saturating_sub(shown.position_ms),
                 ));
                 let last = set.uris.last() == Some(&shown.uri) && shown.duration_ms > 0;
-                *on_last |= last;
-                if last && remaining <= ENDING {
-                    *ending = true;
-                }
-                let finished = last
-                    && (remaining <= HAND_OVER
-                        || (!shown.playing && remaining <= STOPPED_NEAR_END));
-                if finished {
-                    self.open(Opening::Follow, now)
+                if last {
+                    *on_last = true;
+                    if remaining <= ENDING {
+                        *ending = true;
+                    }
+                    let started_over = *ending
+                        && !shown.playing
+                        && shown.position_ms.saturating_add(RESET_JUMP_MS) < *last_position_ms;
+                    *last_position_ms = shown.position_ms;
+                    if remaining <= HAND_OVER {
+                        Verdict::Ended("the last song ran out")
+                    } else if !shown.playing && remaining <= STOPPED_NEAR_END {
+                        Verdict::Ended("the player stopped at the end of the last song")
+                    } else if started_over {
+                        Verdict::Ended("the player started over after the last song")
+                    } else {
+                        Verdict::Going
+                    }
+                } else if *ending {
+                    Verdict::Ended("the player left the last song for an earlier one")
                 } else {
-                    Vec::new()
+                    Verdict::Going
                 }
             }
-            None if *on_last => self.open(Opening::Follow, now),
-            None if now.duration_since(*started) > GRACE => vec![Step::Stop(None)],
-            None => Vec::new(),
+            None if *on_last => Verdict::Ended("the player moved past the set"),
+            None if now.duration_since(*started) > GRACE => Verdict::Abandoned,
+            None => Verdict::Going,
+        };
+        match verdict {
+            Verdict::Going => Vec::new(),
+            Verdict::Ended(why) => {
+                log::info!("DJ: end of the set detected: {why}");
+                self.open(Opening::Follow, now)
+            }
+            Verdict::Abandoned => {
+                log::info!(
+                    "DJ: stopped, the player showed something else for {} s after the set began (showing {})",
+                    GRACE.as_secs(),
+                    shown.map_or("nothing", |shown| shown.uri.as_str())
+                );
+                vec![Step::Stop(None)]
+            }
         }
     }
 
@@ -460,6 +519,7 @@ impl Dj {
                 Vec::new()
             }
             Speech::Ready(clip) => {
+                log::info!("DJ: voice starts, {} ms", clip.duration().as_millis());
                 self.phase = Phase::Speaking(set);
                 let mut steps = vec![
                     Step::Pause,
@@ -471,18 +531,24 @@ impl Dj {
                 steps.extend(self.top_up());
                 steps
             }
-            Speech::Missing => self.play(set, now),
+            Speech::Missing => {
+                log::info!("DJ: no voice for this set");
+                self.play(set, now)
+            }
         }
     }
 
     fn play(&mut self, set: Set, now: Instant) -> Vec<Step> {
+        let uris = set.uris.len();
         let mut steps = vec![Step::Play(set.uris.clone())];
         self.phase = Phase::Playing {
             set,
             started: now,
             on_last: false,
             ending: false,
+            last_position_ms: 0,
         };
+        log::info!("DJ: set starts, {} songs", uris);
         steps.extend(self.top_up());
         steps
     }
@@ -695,9 +761,13 @@ mod tests {
         assert!(dj.stem(ahead, Some(clip()), now).is_empty());
         assert!(dj.observe(Some(&shown(1, 10_000, true)), now).is_empty());
         assert!(dj.observe(Some(&shown(2, 100_000, true)), now).is_empty());
-        assert!(!dj.is_hurrying());
+        assert_eq!(dj.watch_interval(), Some(WATCH));
         assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
-        assert!(dj.is_hurrying(), "the end is near, so look in often");
+        assert_eq!(
+            dj.watch_interval(),
+            Some(WATCH_CLOSE),
+            "the end is near, so look in often"
+        );
         let steps = dj.observe(Some(&shown(2, 199_700, true)), now);
         assert!(speaks(&steps));
         assert!(dj.is_speaking());
@@ -829,6 +899,58 @@ mod tests {
             speaks(&steps),
             "a Next on the last song moves on to the next set"
         );
+    }
+
+    #[test]
+    fn spotify_continuing_after_the_last_song_hands_over_even_when_the_end_was_not_seen() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        // The last song was only ever seen far from its end; the next look
+        // finds Spotify's own continuation.
+        assert!(dj.observe(Some(&shown(2, 30_000, true)), now).is_empty());
+        let steps = dj.observe(Some(&shown(500, 0, true)), now);
+        assert!(speaks(&steps));
+    }
+
+    #[test]
+    fn a_player_that_stops_and_starts_over_after_the_last_song_hands_over() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
+        let steps = dj.observe(Some(&shown(2, 0, false)), now);
+        assert!(speaks(&steps), "paused at the start of the same song");
+    }
+
+    #[test]
+    fn a_player_that_wraps_to_the_first_song_after_the_last_hands_over() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
+        let steps = dj.observe(Some(&shown(1, 0, true)), now);
+        assert!(speaks(&steps));
+    }
+
+    #[test]
+    fn restarting_the_last_song_by_hand_or_pausing_it_early_does_not_hand_over() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
+        assert!(dj.observe(Some(&shown(2, 197_000, false)), now).is_empty());
+        assert!(dj.observe(Some(&shown(2, 1_000, true)), now).is_empty());
+        assert!(dj.observe(Some(&shown(2, 60_000, true)), now).is_empty());
+    }
+
+    #[test]
+    fn the_state_going_blank_after_the_last_song_began_hands_over() {
+        let now = Instant::now();
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 100_000, true)), now).is_empty());
+        assert!(speaks(&dj.observe(None, now)));
     }
 
     #[test]

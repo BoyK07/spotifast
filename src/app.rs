@@ -2136,12 +2136,13 @@ impl App {
     pub fn sync_dj_switch(&mut self) {
         let enabled = self.dj_enabled();
         if std::mem::replace(&mut self.dj_was_enabled, enabled) && !enabled {
-            self.end_dj(true);
+            self.end_dj(true, "the DJ plugin was switched off");
         }
     }
 
     fn start_dj(&mut self) {
-        self.end_dj(false);
+        self.end_dj(false, "restarted");
+        log::info!("DJ: starts");
         self.dj_run = self.dj_run.wrapping_add(1);
         let (dj, steps) = crate::dj::Dj::start(crate::made_for_you::DJ_URI);
         self.dj = Some(dj);
@@ -2150,12 +2151,14 @@ impl App {
 
     /// Ends the run of the DJ and its voice; `pause` also pauses the songs
     /// of its set.
-    fn end_dj(&mut self, pause: bool) {
+    fn end_dj(&mut self, pause: bool, why: &str) {
         self.dj_speaker = None;
         let Some(dj) = self.dj.take() else {
             return;
         };
-        if pause && dj.is_playing_songs() && self.now_playing().is_some_and(|now| now.playing) {
+        log::info!("DJ: stopped, {why}");
+        if pause && dj.is_playing_songs() && self.now_playing_live().is_some_and(|now| now.playing)
+        {
             self.toggle_play();
         }
     }
@@ -2183,7 +2186,7 @@ impl App {
                 Step::Speak { clip, gain } => self.dj_speak(clip, gain),
                 Step::Play(uris) => {
                     if self.soloist_waiting() && !self.soloist_recovering() {
-                        self.end_dj(false);
+                        self.end_dj(false, "Soloist is not ready");
                         self.toast(self.soloist_wait_message().into_owned());
                         return;
                     }
@@ -2196,13 +2199,13 @@ impl App {
                     self.dj_playing = false;
                 }
                 Step::Pause => {
-                    if self.now_playing().is_some_and(|now| now.playing) {
+                    if self.now_playing_live().is_some_and(|now| now.playing) {
                         self.toggle_play();
                     }
                 }
                 Step::Silence => self.dj_speaker = None,
                 Step::Stop(reason) => {
-                    self.end_dj(false);
+                    self.end_dj(false, reason.unwrap_or("something else is playing"));
                     if let Some(reason) = reason {
                         self.toast(reason);
                     }
@@ -2254,8 +2257,8 @@ impl App {
         } else {
             dj.observe(shown.as_ref(), now)
         };
-        if dj.is_hurrying() {
-            ctx.request_repaint_after(Duration::from_millis(150));
+        if let Some(watch) = dj.watch_interval() {
+            ctx.request_repaint_after(watch);
         }
         self.run_dj(steps);
     }
@@ -2663,16 +2666,73 @@ impl App {
         if let Some(now) = &self.frame_now {
             return Some(now.clone());
         }
-        self.requested_track_preview()
+        self.dj_narration()
+            .or_else(|| self.requested_track_preview())
             .or_else(|| self.now_playing_live())
             .or_else(|| self.resume_preview())
     }
 
     fn refresh_frame_now(&mut self) {
         self.frame_now = self
-            .requested_track_preview()
+            .dj_narration()
+            .or_else(|| self.requested_track_preview())
             .or_else(|| self.now_playing_live())
             .or_else(|| self.resume_preview());
+    }
+
+    fn dj_narrating(&self) -> bool {
+        self.dj.is_some() && self.dj_speaker.is_some()
+    }
+
+    /// While the DJ's voice speaks, the player bar shows the voice: its
+    /// progress, and play/pause for the clip. The device details stay those
+    /// of the player the songs go to.
+    fn dj_narration(&self) -> Option<NowPlaying> {
+        let speaker = self.dj_speaker.as_ref().filter(|_| self.dj.is_some())?;
+        let mut now = self.now_playing_live().unwrap_or_else(|| NowPlaying {
+            local: false,
+            device_name: None,
+            device_kind: None,
+            uri: String::new(),
+            id: None,
+            title: String::new(),
+            artists: Vec::new(),
+            subtitle: String::new(),
+            album_name: String::new(),
+            album_id: None,
+            show_id: None,
+            art_url: None,
+            art_small: None,
+            duration_ms: 0,
+            position_ms: 0,
+            playing: false,
+            loading: false,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            volume_percent: 100,
+            can_control: true,
+            can_set_volume: true,
+            is_episode: false,
+            resuming: false,
+        });
+        now.uri = crate::dj::NARRATION_URI.to_owned();
+        now.id = None;
+        now.title = crate::dj::NARRATION_TITLE.to_owned();
+        now.artists = Vec::new();
+        now.subtitle = crate::dj::NARRATION_ARTIST.to_owned();
+        now.album_name = String::new();
+        now.album_id = None;
+        now.show_id = None;
+        now.art_url = None;
+        now.art_small = None;
+        now.duration_ms = speaker.duration_ms();
+        now.position_ms = speaker.position_ms();
+        now.playing = !speaker.is_paused();
+        now.loading = false;
+        now.can_control = true;
+        now.is_episode = false;
+        now.resuming = false;
+        Some(now)
     }
 
     /// Keep the player bar on the same requested song as the playlist marker
@@ -11312,7 +11372,7 @@ impl App {
         }
         // Whatever else starts ends the DJ and its voice.
         if !self.dj_playing {
-            self.end_dj(false);
+            self.end_dj(false, "another play request");
         }
         // Whatever starts now outranks a play-search still in flight.
         self.supersede_play_search();
@@ -11836,6 +11896,10 @@ impl App {
     }
 
     fn toggle_play(&mut self) {
+        if let Some(speaker) = self.dj_speaker.as_ref().filter(|_| self.dj.is_some()) {
+            speaker.set_paused(!speaker.is_paused());
+            return;
+        }
         let playing = self.now_playing().map(|now| now.playing);
         match self.target() {
             Target::Local => {
@@ -13412,8 +13476,8 @@ impl App {
                 if !self.dj_enabled() {
                 } else if self.dj.is_none() {
                     self.start_dj();
-                } else if self.dj_speaker.is_none()
-                    && self
+                } else if self.dj_speaker.is_some()
+                    || self
                         .dj
                         .as_ref()
                         .is_some_and(crate::dj::Dj::is_playing_songs)
@@ -13553,6 +13617,8 @@ impl App {
                 self.play_request(PlayRequest::context(uri), true);
             }
             Action::TogglePlay => self.toggle_play(),
+            Action::Next if self.dj_narrating() => self.change_dj_set(),
+            Action::Previous | Action::Seek(_) | Action::SeekBy(_) if self.dj_narrating() => {}
             Action::Next if self.resume_only() => {
                 self.step_resume(true);
             }
@@ -15629,12 +15695,15 @@ impl App {
     /// media keys and backend events wake the loop at once.
     fn headless_wait(&self) -> fastframe_shell::Headless {
         use fastframe_shell::{HEADLESS_TICK, Headless};
-        if self.settings.milkdrop_open || self.dj.as_ref().is_some_and(crate::dj::Dj::is_hurrying) {
+        if self.settings.milkdrop_open {
             return Headless::Wait;
         }
-        let wait = self
+        let mut wait = self
             .next_pass()
             .map_or(HEADLESS_SLEEP, |due| due.min(HEADLESS_SLEEP));
+        if let Some(watch) = self.dj.as_ref().and_then(crate::dj::Dj::watch_interval) {
+            wait = wait.min(watch);
+        }
         if wait <= HEADLESS_TICK {
             Headless::Wait
         } else {
@@ -26926,6 +26995,36 @@ entry = \"main.lua\"
             [PlayerCommand::Toggle]
         ));
         assert!(app.dj.is_some());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn while_the_dj_speaks_the_player_bar_shows_the_clip_and_play_pauses_it() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_dj_plugin(true);
+        app.apply(Action::PlayDj, &ctx);
+        app.dj_speaker = Some(crate::speaker::Speaker::idle(Duration::from_secs(5), 1500));
+        let now = app.now_playing().expect("the voice is shown");
+        assert_eq!(
+            (now.title.as_str(), now.subtitle.as_str()),
+            (crate::dj::NARRATION_TITLE, crate::dj::NARRATION_ARTIST)
+        );
+        assert_eq!((now.position_ms, now.duration_ms), (1500, 5000));
+        assert!(now.playing && now.artists.is_empty() && now.art_url.is_none());
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(!app.now_playing().is_some_and(|now| now.playing));
+        assert!(app.backend.take_player_commands().is_empty());
+        app.apply(Action::Seek(4000), &ctx);
+        app.apply(Action::Previous, &ctx);
+        assert_eq!(app.now_playing().map(|now| now.position_ms), Some(1500));
+        assert!(app.backend.take_player_commands().is_empty());
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(app.now_playing().is_some_and(|now| now.playing));
+        app.dj_speaker = None;
+        assert!(
+            app.now_playing()
+                .is_none_or(|now| now.title != crate::dj::NARRATION_TITLE)
+        );
         app.backend.shutdown();
     }
 

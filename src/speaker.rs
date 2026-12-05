@@ -6,7 +6,7 @@
 
 use std::io::Cursor;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use fastframe_audio::{Buffer, BufferSize, Output, OutputOptions, Render};
@@ -95,6 +95,10 @@ impl Clip {
     fn frames(&self) -> usize {
         self.samples.len() / usize::from(self.channels)
     }
+
+    pub fn duration(&self) -> Duration {
+        Duration::from_secs_f64(self.frames() as f64 / f64::from(self.rate.max(1)))
+    }
 }
 
 /// What one clip needs from the device: where it is in the clip, and how far
@@ -106,6 +110,9 @@ struct ClipRender {
     step: f64,
     channels: usize,
     played: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    /// Whole clip frames played so far, for the progress shown.
+    progress: Arc<AtomicU64>,
 }
 
 impl ClipRender {
@@ -126,7 +133,19 @@ impl Render for ClipRender {
     }
 
     fn render(&mut self, out: &mut [f32]) {
+        if self.paused.load(Ordering::Acquire) {
+            out.fill(0.0);
+            return;
+        }
         let frames = self.clip.frames();
+        self.render_frames(out, frames);
+        self.progress
+            .store((self.position as u64).min(frames as u64), Ordering::Release);
+    }
+}
+
+impl ClipRender {
+    fn render_frames(&mut self, out: &mut [f32], frames: usize) {
         for frame in out.chunks_mut(self.channels) {
             let index = self.position as usize;
             if index >= frames {
@@ -153,6 +172,10 @@ impl Render for ClipRender {
 pub struct Speaker {
     over: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    progress: Arc<AtomicU64>,
+    duration: Duration,
+    rate: u32,
 }
 
 impl Speaker {
@@ -161,14 +184,25 @@ impl Speaker {
     pub fn say(clip: Arc<Clip>, gain: f32, device: Option<String>, buffer_ms: u32) -> Self {
         let over = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU64::new(0));
         let speaker = Self {
             over: Arc::clone(&over),
             cancel: Arc::clone(&cancel),
+            paused: Arc::clone(&paused),
+            progress: Arc::clone(&progress),
+            duration: clip.duration(),
+            rate: clip.rate.max(1),
         };
         let spawned = std::thread::Builder::new().name("dj-voice".into()).spawn({
             let over = Arc::clone(&over);
             move || {
-                if let Err(error) = play(clip, gain, device, buffer_ms, &cancel) {
+                let shared = Shared {
+                    cancel: &cancel,
+                    paused,
+                    progress,
+                };
+                if let Err(error) = play(clip, gain, device, buffer_ms, &shared) {
                     log::warn!("the DJ's voice could not play: {error}");
                 }
                 over.store(true, Ordering::Release);
@@ -184,6 +218,47 @@ impl Speaker {
     pub fn is_over(&self) -> bool {
         self.over.load(Ordering::Acquire)
     }
+
+    pub fn duration_ms(&self) -> u32 {
+        u32::try_from(self.duration.as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// How far into the clip the device has come.
+    pub fn position_ms(&self) -> u32 {
+        let frames = self.progress.load(Ordering::Acquire);
+        let ms = frames.saturating_mul(1000) / u64::from(self.rate);
+        u32::try_from(ms)
+            .unwrap_or(u32::MAX)
+            .min(self.duration_ms())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn idle(duration: Duration, position_ms: u32) -> Self {
+        let rate = 1000;
+        Self {
+            over: Arc::default(),
+            cancel: Arc::default(),
+            paused: Arc::default(),
+            progress: Arc::new(AtomicU64::new(u64::from(position_ms))),
+            duration,
+            rate,
+        }
+    }
+}
+
+/// What the playing thread shares with the [`Speaker`] that owns it.
+struct Shared<'a> {
+    cancel: &'a AtomicBool,
+    paused: Arc<AtomicBool>,
+    progress: Arc<AtomicU64>,
 }
 
 impl Drop for Speaker {
@@ -197,8 +272,9 @@ fn play(
     gain: f32,
     device: Option<String>,
     buffer_ms: u32,
-    cancel: &AtomicBool,
+    shared: &Shared,
 ) -> Result<(), String> {
+    let cancel = shared.cancel;
     let device = crate::sink::Saved::now(device.as_deref()).device();
     let options = OutputOptions {
         device,
@@ -220,6 +296,8 @@ fn play(
         step: 1.0,
         channels: 2,
         played: Arc::clone(&played),
+        paused: Arc::clone(&shared.paused),
+        progress: Arc::clone(&shared.progress),
     };
     let mut output = Output::open(options, render).map_err(|error| error.to_string())?;
     while !played.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
@@ -247,6 +325,8 @@ mod tests {
             step: 1.0,
             channels: 2,
             played: Arc::default(),
+            paused: Arc::default(),
+            progress: Arc::default(),
         };
         render.configure(rate, channels);
         let mut out = vec![0.0; frames * usize::from(channels)];
@@ -275,12 +355,49 @@ mod tests {
             step: 1.0,
             channels: 1,
             played: Arc::default(),
+            paused: Arc::default(),
+            progress: Arc::default(),
         };
         let mut out = [0.0; 4];
         render.render(&mut out);
         assert!(!render.played.load(Ordering::Acquire));
         render.render(&mut out);
         assert!(render.played.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_paused_clip_is_silent_and_keeps_its_place() {
+        let mut render = ClipRender {
+            clip: Arc::new(Clip::new(vec![0.5; 8], 1000, 1)),
+            gain: 1.0,
+            position: 0.0,
+            step: 1.0,
+            channels: 1,
+            played: Arc::default(),
+            paused: Arc::default(),
+            progress: Arc::default(),
+        };
+        let mut out = [1.0; 2];
+        render.render(&mut out);
+        assert_eq!(render.progress.load(Ordering::Acquire), 2);
+        render.paused.store(true, Ordering::Release);
+        render.render(&mut out);
+        assert_eq!(out, [0.0, 0.0]);
+        assert_eq!(render.progress.load(Ordering::Acquire), 2);
+        render.paused.store(false, Ordering::Release);
+        render.render(&mut out);
+        assert_eq!(render.progress.load(Ordering::Acquire), 4);
+        assert_eq!(out, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn the_speaker_reports_progress_in_milliseconds_of_the_clip() {
+        let clip = Clip::new(vec![0.0; 2000], 1000, 1);
+        assert_eq!(clip.duration(), Duration::from_secs(2));
+        let speaker = Speaker::idle(clip.duration(), 500);
+        assert_eq!((speaker.position_ms(), speaker.duration_ms()), (500, 2000));
+        speaker.set_paused(true);
+        assert!(speaker.is_paused());
     }
 
     #[test]
