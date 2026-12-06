@@ -218,27 +218,38 @@ pub enum Step {
 }
 
 /// Whether the player shows the first song of a set, just begun, straight
-/// after the last (or next to last): Soloist wraps round to the start when
-/// Next is pressed on the last song with nothing more to play, and waits
-/// there. Previous from the last song of a longer set lands on the one
-/// before it, never on the first, so a song that is playing there is only
-/// the listener going back in a two-song set.
+/// after the last: Soloist wraps round to the start when Next is pressed on
+/// the last song with nothing more to play, and waits there. `before` is
+/// the song the player showed at the previous look (none when it showed
+/// something else, or nothing); the next to last counts too when the last
+/// went by unseen and the player has stopped.
+///
+/// A set of two cannot tell that from Previous pressed while paused on the
+/// last song; a song that is playing there is taken as the listener going
+/// back, as in any longer set (Previous lands on the song before, never on
+/// the first).
 fn wrapped_around(
     before: Option<usize>,
     index: Option<usize>,
     songs: usize,
     shown: &Observed,
+    on_last: bool,
 ) -> bool {
-    let Some(before) = before.filter(|before| *before > 0) else {
+    if songs < 2 || index != Some(0) || shown.position_ms > FRESH_START_MS {
         return false;
-    };
-    index == Some(0)
-        && shown.position_ms <= FRESH_START_MS
-        && match songs - before {
-            1 => !shown.playing || songs > 2,
-            2 => !shown.playing,
+    }
+    let stopped_or_wrapped = !shown.playing || songs > 2;
+    match before {
+        Some(before) if before > 0 => match songs.checked_sub(before) {
+            Some(1) => stopped_or_wrapped,
+            Some(2) => before >= 2 && !shown.playing,
             _ => false,
-        }
+        },
+        // The look in between showed something else: the last song has been
+        // seen, and the player stands at the start.
+        None => on_last && stopped_or_wrapped,
+        Some(_) => false,
+    }
 }
 
 enum Verdict {
@@ -554,7 +565,9 @@ impl Dj {
                     } else {
                         Verdict::Going
                     }
-                } else if *confirmed && wrapped_around(before, index, set.uris.len(), shown) {
+                } else if *confirmed
+                    && wrapped_around(before, index, set.uris.len(), shown, *on_last)
+                {
                     Verdict::Ended(
                         "the player went back to the start of the set after the last song",
                     )
@@ -984,6 +997,52 @@ mod tests {
         assert!(dj.observe(Some(&shown(1, 0, true)), now).is_empty());
         // And pausing at the start of the first song is nothing either.
         assert!(dj.observe(Some(&shown(1, 0, false)), now).is_empty());
+    }
+
+    #[test]
+    fn a_wrap_that_follows_an_empty_look_is_still_a_hand_over() {
+        let now = Instant::now();
+        let mut dj = playing_five(now);
+        for n in 1..=5 {
+            assert!(dj.observe(Some(&shown(n, 400, true)), now).is_empty());
+        }
+        // The player shows nothing for one look.
+        assert!(dj.observe(None, now).is_empty());
+        let steps = dj.observe(Some(&shown(1, 0, false)), now);
+        assert!(speaks(&steps), "{steps:?}");
+    }
+
+    #[test]
+    fn a_pause_on_the_way_back_through_a_set_is_not_a_wrap() {
+        let now = Instant::now();
+        let mut dj = playing_five(now);
+        for n in 1..=4 {
+            assert!(dj.observe(Some(&shown(n, 400, true)), now).is_empty());
+        }
+        // Next to last, paused, Previous to the song before: not the first.
+        assert!(dj.observe(Some(&shown(3, 0, false)), now).is_empty());
+        let fresh = |dj: &mut Dj, n, playing| dj.observe(Some(&shown(n, 0, playing)), now);
+        // In a set of three, Previous from the middle song while paused lands
+        // on the first, which is not a wrap either.
+        let mut dj = {
+            let (mut dj, _) = Dj::start(DJ);
+            let tracks = vec![
+                track(1, "a", &[]),
+                track(2, "a", &[]),
+                track(3, "a", &[]),
+                track(4, "b", &[]),
+            ];
+            let steps = dj.page(Ok(Page::from_context(&context(tracks, None))), now);
+            assert_eq!(steps[0], Step::Play((1..=3).map(uri).collect()));
+            dj
+        };
+        assert!(fresh(&mut dj, 1, true).is_empty());
+        assert!(fresh(&mut dj, 2, false).is_empty());
+        assert!(fresh(&mut dj, 1, false).is_empty());
+        // The last song of the three, wrapped while playing: a hand-over.
+        assert!(fresh(&mut dj, 2, true).is_empty());
+        assert!(fresh(&mut dj, 3, true).is_empty());
+        assert!(!fresh(&mut dj, 1, true).is_empty());
     }
 
     #[test]
