@@ -11945,7 +11945,13 @@ impl App {
 
     fn toggle_play(&mut self) {
         if let Some(speaker) = self.dj_speaker.as_ref().filter(|_| self.dj.is_some()) {
-            speaker.set_paused(!speaker.is_paused());
+            let paused = !speaker.is_paused();
+            speaker.set_paused(paused);
+            log::info!(
+                "DJ: voice {} at {} ms",
+                if paused { "paused" } else { "resumed" },
+                speaker.position_ms()
+            );
             return;
         }
         let playing = self.now_playing().map(|now| now.playing);

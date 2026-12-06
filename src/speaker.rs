@@ -275,6 +275,7 @@ fn play(
     shared: &Shared,
 ) -> Result<(), String> {
     let cancel = shared.cancel;
+    let opening = std::time::Instant::now();
     let device = crate::sink::Saved::now(device.as_deref()).device();
     let options = OutputOptions {
         device,
@@ -300,6 +301,10 @@ fn play(
         progress: Arc::clone(&shared.progress),
     };
     let mut output = Output::open(options, render).map_err(|error| error.to_string())?;
+    log::info!(
+        "DJ: voice output opened in {} ms",
+        opening.elapsed().as_millis()
+    );
     while !played.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
         std::thread::sleep(POLL);
         output.maintain();

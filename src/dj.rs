@@ -47,6 +47,8 @@ const STOPPED_NEAR_END: Duration = Duration::from_millis(1500);
 /// How long a set may go without a song of it playing before the DJ takes it
 /// that something else took over.
 const GRACE: Duration = Duration::from_secs(20);
+/// How often to note what the player shows while nothing about it changes.
+const NOTE_EVERY: Duration = Duration::from_secs(10);
 /// Target loudness of the songs after Spotify's own normalisation, in LUFS.
 const SONG_LOUDNESS: f64 = -14.0;
 /// Headroom kept under full scale for a loud clip, in dBTP.
@@ -215,6 +217,30 @@ pub enum Step {
     Stop(Option<&'static str>),
 }
 
+/// Whether the player shows the first song of a set, just begun, straight
+/// after the last (or next to last): Soloist wraps round to the start when
+/// Next is pressed on the last song with nothing more to play, and waits
+/// there. Previous from the last song of a longer set lands on the one
+/// before it, never on the first, so a song that is playing there is only
+/// the listener going back in a two-song set.
+fn wrapped_around(
+    before: Option<usize>,
+    index: Option<usize>,
+    songs: usize,
+    shown: &Observed,
+) -> bool {
+    let Some(before) = before.filter(|before| *before > 0) else {
+        return false;
+    };
+    index == Some(0)
+        && shown.position_ms <= FRESH_START_MS
+        && match songs - before {
+            1 => !shown.playing || songs > 2,
+            2 => !shown.playing,
+            _ => false,
+        }
+}
+
 enum Verdict {
     Going,
     Ended(&'static str),
@@ -255,6 +281,8 @@ enum Phase {
         ending: bool,
         /// Where that song was last seen, to notice the player starting over.
         last_position_ms: u32,
+        /// Which song of the set the player showed last time it showed one.
+        last_index: Option<usize>,
     },
 }
 
@@ -270,6 +298,63 @@ pub struct Dj {
     serial: u64,
     /// The speech for the first of `sets`, asked for ahead of time.
     ahead: Option<Stem>,
+    /// What the log has said about the player's state, to say it again only
+    /// when it changes.
+    noted: Noted,
+}
+
+/// What the DJ last wrote to the log about what the player shows.
+#[derive(Debug, Default)]
+struct Noted {
+    state: Option<(Option<String>, bool)>,
+    at: Option<Instant>,
+}
+
+impl Noted {
+    /// The line to log for what the player shows, if there is one: at once
+    /// when the song or play state changes, otherwise once in a while (the
+    /// second element says the line is only for a debug log).
+    fn line(
+        &mut self,
+        set: &Set,
+        shown: Option<&Observed>,
+        now: Instant,
+    ) -> Option<(String, bool)> {
+        let state = (
+            shown.map(|shown| shown.uri.clone()),
+            shown.is_some_and(|s| s.playing),
+        );
+        let changed = self.state.as_ref() != Some(&state);
+        let due = self
+            .at
+            .is_none_or(|at| now.duration_since(at) >= NOTE_EVERY);
+        if !changed && !due {
+            return None;
+        }
+        self.state = Some(state);
+        self.at = Some(now);
+        let text = match shown {
+            None => "DJ: the player shows nothing".to_owned(),
+            Some(shown) => {
+                let place = match set.uris.iter().position(|uri| *uri == shown.uri) {
+                    Some(index) => format!("song {}/{} of the set", index + 1, set.uris.len()),
+                    None => format!("a song outside the set of {}", set.uris.len()),
+                };
+                format!(
+                    "DJ: the player shows {place} ({}), {} at {}/{} ms",
+                    shown.uri,
+                    if shown.playing {
+                        "playing"
+                    } else {
+                        "not playing"
+                    },
+                    shown.position_ms,
+                    shown.duration_ms
+                )
+            }
+        };
+        Some((text, !changed))
+    }
 }
 
 impl Dj {
@@ -282,6 +367,7 @@ impl Dj {
             failures: 0,
             serial: 0,
             ahead: None,
+            noted: Noted::default(),
         };
         (dj, vec![Step::Fetch(context.to_owned())])
     }
@@ -413,11 +499,26 @@ impl Dj {
             on_last,
             ending,
             last_position_ms,
+            last_index,
         } = &mut self.phase
         else {
             return Vec::new();
         };
+        if let Some((line, quiet)) = self.noted.line(set, shown, now) {
+            if quiet {
+                log::debug!("{line}");
+            } else {
+                log::info!("{line}");
+            }
+        }
         let in_set = shown.filter(|shown| set.uris.contains(&shown.uri));
+        let index = in_set.and_then(|shown| set.uris.iter().position(|uri| *uri == shown.uri));
+        let before = *last_index;
+        match (in_set, shown) {
+            (Some(_), _) => *last_index = index,
+            (None, Some(_)) => *last_index = None,
+            (None, None) => {}
+        }
         if in_set.is_some_and(|shown| shown.playing) {
             *confirmed = true;
         }
@@ -453,6 +554,10 @@ impl Dj {
                     } else {
                         Verdict::Going
                     }
+                } else if *confirmed && wrapped_around(before, index, set.uris.len(), shown) {
+                    Verdict::Ended(
+                        "the player went back to the start of the set after the last song",
+                    )
                 } else if *ending {
                     Verdict::Ended("the player left the last song for an earlier one")
                 } else {
@@ -577,8 +682,12 @@ impl Dj {
             on_last: false,
             ending: false,
             last_position_ms: 0,
+            last_index: None,
         };
         log::info!("DJ: set starts, {} songs", uris);
+        if let Phase::Playing { set, .. } = &self.phase {
+            log::debug!("DJ: the set is {}", set.uris.join(" "));
+        }
         steps.extend(self.top_up());
         steps
     }
@@ -814,6 +923,98 @@ mod tests {
         assert!(dj.observe(Some(&shown(2, 197_000, true)), now).is_empty());
         let steps = dj.observe(Some(&shown(2, 199_000, false)), now);
         assert!(speaks(&steps));
+    }
+
+    /// A DJ whose first set of five songs plays, with the speech for the
+    /// second set ready.
+    fn playing_five(now: Instant) -> Dj {
+        let (mut dj, _) = Dj::start(DJ);
+        let mut tracks = vec![track(1, "a", &[("intro", "welcome")])];
+        tracks.extend((2..=5).map(|n| track(n, "a", &[])));
+        tracks.push(track(6, "b", &[("intro", "next up")]));
+        tracks.push(track(7, "b", &[]));
+        let steps = dj.page(Ok(Page::from_context(&context(tracks, None))), now);
+        let steps = dj.stem(serial(&steps[0]), Some(clip()), now);
+        let ahead = steps
+            .iter()
+            .find(|step| matches!(step, Step::FetchStem { .. }))
+            .map(serial)
+            .expect("the next set's speech is asked for ahead");
+        let steps = dj.spoken(now);
+        assert_eq!(steps[0], Step::Play((1..=5).map(uri).collect()));
+        assert!(dj.stem(ahead, Some(clip()), now).is_empty());
+        dj
+    }
+
+    #[test]
+    fn next_on_the_last_song_wraps_the_player_to_the_first_and_that_hands_over() {
+        let now = Instant::now();
+        let mut dj = playing_five(now);
+        for n in 1..=5 {
+            assert!(dj.observe(Some(&shown(n, 400, true)), now).is_empty());
+        }
+        // No more to play: Soloist waits at the start of the set.
+        let steps = dj.observe(Some(&shown(1, 0, false)), now);
+        assert!(speaks(&steps), "{steps:?}");
+    }
+
+    #[test]
+    fn a_wrap_is_noticed_even_when_the_last_song_went_by_unseen() {
+        let now = Instant::now();
+        let mut dj = playing_five(now);
+        for n in 1..=4 {
+            assert!(dj.observe(Some(&shown(n, 400, true)), now).is_empty());
+        }
+        let steps = dj.observe(Some(&shown(1, 0, false)), now);
+        assert!(speaks(&steps), "{steps:?}");
+    }
+
+    #[test]
+    fn going_back_to_the_first_song_is_not_a_hand_over_unless_it_follows_the_last() {
+        let now = Instant::now();
+        let mut dj = playing_five(now);
+        for n in [1, 2, 3, 2, 1] {
+            assert!(dj.observe(Some(&shown(n, 400, true)), now).is_empty());
+        }
+        assert!(dj.observe(Some(&shown(1, 0, false)), now).is_empty());
+        // In a set of two, Previous from the last song plays the first.
+        let (mut dj, ahead) = playing(now);
+        dj.stem(ahead, Some(clip()), now);
+        assert!(dj.observe(Some(&shown(2, 1000, true)), now).is_empty());
+        assert!(dj.observe(Some(&shown(1, 0, true)), now).is_empty());
+        // And pausing at the start of the first song is nothing either.
+        assert!(dj.observe(Some(&shown(1, 0, false)), now).is_empty());
+    }
+
+    #[test]
+    fn what_the_player_shows_is_logged_when_it_changes_and_rarely_otherwise() {
+        let now = Instant::now();
+        let (dj, _) = playing(now);
+        let Phase::Playing { set, .. } = &dj.phase else {
+            panic!("a set plays");
+        };
+        let set = set.clone();
+        let mut noted = Noted::default();
+        let (line, quiet) = noted.line(&set, Some(&shown(2, 1500, true)), now).unwrap();
+        assert!(!quiet);
+        assert!(line.contains("song 2/2 of the set") && line.contains("playing at 1500/200000"));
+        let soon = now + Duration::from_secs(1);
+        assert!(
+            noted
+                .line(&set, Some(&shown(2, 2500, true)), soon)
+                .is_none()
+        );
+        let (line, quiet) = noted
+            .line(&set, Some(&shown(2, 2500, false)), soon)
+            .unwrap();
+        assert!(!quiet && line.contains("not playing"));
+        let (line, _) = noted.line(&set, Some(&shown(9, 0, true)), soon).unwrap();
+        assert!(line.contains("outside the set of 2"));
+        let later = soon + NOTE_EVERY;
+        let (_, quiet) = noted.line(&set, Some(&shown(9, 0, true)), later).unwrap();
+        assert!(quiet, "a repeat is only for the debug log");
+        let (line, _) = noted.line(&set, None, later).unwrap();
+        assert!(line.contains("shows nothing"));
     }
 
     #[test]
