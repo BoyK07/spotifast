@@ -45,3 +45,79 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked --all-targets
+
+  # Test builds for pull requests (and manual runs): a Linux binary and a
+  # Windows zip as downloadable artifacts, so a PR can be tried on the
+  # laptop and the PC before it is merged. Pushes skip these; the checks
+  # above already cover them.
+  build-linux:
+    name: Build (Linux x64)
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@516c5a67e611cdaf2ef0bb5d78620e3c7d245fe6 # 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
+      - name: GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev cmake libclang-dev
+      - run: cargo build --locked --release
+      - name: Package
+        run: |
+          name="spotifast-pr-${{ github.event.pull_request.number || github.run_number }}-linux-x64"
+          mkdir -p "dist/$name"
+          cp target/release/spotifast README.md LICENSE "dist/$name/"
+          if [ -d plugins ] && [ -n "$(ls -A plugins)" ]; then cp -r plugins "dist/$name/"; fi
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-x64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows:
+    name: Build (Windows x64)
+    if: github.event_name != 'push'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CMAKE_GENERATOR: Ninja
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@516c5a67e611cdaf2ef0bb5d78620e3c7d245fe6 # 1.98.0
+        with:
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
+      # Same as fork-release.yml: libprojectM reads OpenGL through GLEW, and
+      # projectm-sys builds with Ninja inside the MSVC environment.
+      - name: GLEW for libprojectM
+        run: vcpkg install glew:x64-windows-static
+      - name: MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - run: cargo build --locked --release --target ${{ env.TARGET }}
+      - name: Package
+        shell: bash
+        run: |
+          name="spotifast-pr-${{ github.event.pull_request.number || github.run_number }}-windows-x64"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/spotifast.exe" README.md LICENSE "dist/$name/"
+          if [ -d plugins ] && [ -n "$(ls -A plugins)" ]; then cp -r plugins "dist/$name/"; fi
+          cd dist
+          7z a "$name.zip" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
