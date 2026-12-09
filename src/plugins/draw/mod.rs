@@ -10,6 +10,7 @@
 mod anim;
 mod blur_atlas;
 mod canvas;
+pub(crate) use canvas::frame_dt;
 mod glyphs;
 mod hold;
 mod hook;

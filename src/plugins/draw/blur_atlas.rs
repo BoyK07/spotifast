@@ -85,7 +85,7 @@ pub struct BlurAtlas {
 /// The blur atlas of `ctx`.
 pub fn of(ctx: &Context) -> Arc<Mutex<BlurAtlas>> {
     ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Arc<Mutex<BlurAtlas>>>(Id::new("plugin-blur-atlas"))
+        data.get_temp_mut_or_default::<Arc<Mutex<BlurAtlas>>>(Id::unique("plugin-blur-atlas"))
             .clone()
     })
 }
@@ -206,7 +206,7 @@ impl BlurAtlas {
         }
         let source = self.source.as_ref()?;
         if !covers(&source.image, key.glyph) {
-            if y1 > source.image.size[1] || x1 > source.image.size[0] {
+            if y1 > source.image.resolution()[1] || x1 > source.image.resolution()[0] {
                 return None;
             }
             // Clear in a copy taken just now: the glyph shows nothing.
@@ -220,7 +220,7 @@ impl BlurAtlas {
         }
         self.budget -= blur.cost();
         let image = blur.run(&source.image, [x0, y0]);
-        let size = image.size;
+        let size = image.resolution();
         let at = match self.place(size) {
             Some(at) => at,
             None => {
@@ -280,11 +280,11 @@ impl BlurAtlas {
 /// shows anything there.
 fn covers(font: &ColorImage, glyph: [u16; 4]) -> bool {
     let [x0, y0, x1, y1] = glyph.map(usize::from);
-    if x1 > font.size[0] || y1 > font.size[1] {
+    if x1 > font.resolution()[0] || y1 > font.resolution()[1] {
         return false;
     }
     (y0..y1).any(|y| {
-        font.pixels[y * font.size[0] + x0..y * font.size[0] + x1]
+        font.pixels()[y * font.resolution()[0] + x0..y * font.resolution()[0] + x1]
             .iter()
             .any(|pixel| pixel.a() > 0)
     })
@@ -343,9 +343,9 @@ impl Blur {
         for y in 0..self.size[1] {
             for x in 0..self.size[0] {
                 let (fx, fy) = (at[0] + x, at[1] + y);
-                if fx < font.size[0] && fy < font.size[1] {
+                if fx < font.resolution()[0] && fy < font.resolution()[1] {
                     alpha[(y + self.pad) * width + x + self.pad] =
-                        f32::from(font.pixels[fy * font.size[0] + fx].a());
+                        f32::from(font.pixels()[fy * font.resolution()[0] + fx].a());
                 }
             }
         }
@@ -372,7 +372,7 @@ impl Blur {
                     total += alpha[start..start + shrink].iter().sum::<f32>();
                 }
                 let value = (total / area).round().clamp(0.0, 255.0) as u8;
-                image.pixels[(y + BORDER) * framed[0] + x + BORDER] =
+                image.pixels_mut()[(y + BORDER) * framed[0] + x + BORDER] =
                     Color32::from_rgba_premultiplied(value, value, value, value);
             }
         }
@@ -469,7 +469,7 @@ mod tests {
         let mut font = ColorImage::filled([64, 64], Color32::TRANSPARENT);
         for y in 20..30 {
             for x in 20..30 {
-                font.pixels[y * 64 + x] = Color32::WHITE;
+                font.pixels_mut()[y * 64 + x] = Color32::WHITE;
             }
         }
         font
@@ -483,7 +483,7 @@ mod tests {
             let image = blur.run(&font, [20, 20]);
             let area = (blur.shrink * blur.shrink) as f32;
             let coverage: f32 = image
-                .pixels
+                .pixels()
                 .iter()
                 .map(|pixel| f32::from(pixel.a()) * area)
                 .sum();
@@ -494,8 +494,8 @@ mod tests {
             let reach = blur.reach();
             assert!(reach.iter().all(|&texels| texels >= radius * 1.5));
             let side = (10.0 + reach[0] + reach[2]) / blur.shrink as f32;
-            assert!((side - (image.size[0] - 2 * BORDER) as f32).abs() < 1e-3);
-            let edge = image.pixels[image.size[0] * (image.size[1] / 2) + BORDER];
+            assert!((side - (image.resolution()[0] - 2 * BORDER) as f32).abs() < 1e-3);
+            let edge = image.pixels()[image.resolution()[0] * (image.resolution()[1] / 2) + BORDER];
             assert!(edge.a() < 8, "radius {radius}: the edge is nearly clear");
         }
     }

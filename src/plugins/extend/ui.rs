@@ -44,7 +44,7 @@ pub fn button(ui: &mut egui::Ui, app: &mut App, view: &ButtonView) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(BUTTON_EDGE), Sense::click());
     let accessible = format!("{} ({})", view.label, view.plugin_name);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &accessible)
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &accessible)
     });
     if ui.is_rect_visible(rect) {
         let hot = response.hovered() || response.has_focus();
@@ -83,7 +83,12 @@ pub fn button(ui: &mut egui::Ui, app: &mut App, view: &ButtonView) {
 
 /// Adds the plugins' items for `target` to the end of a context menu body,
 /// under a separator. Each item names its plugin.
-pub fn context_menu(ui: &mut egui::Ui, app: &mut App, target: MenuTarget, uri: &str) {
+pub fn context_menu(
+    ui: &mut fastframe_ui::MenuUi<'_>,
+    app: &mut App,
+    target: MenuTarget,
+    uri: &str,
+) {
     let items = app.plugins.menu_items(target);
     if items.is_empty() {
         return;
@@ -93,7 +98,7 @@ pub fn context_menu(ui: &mut egui::Ui, app: &mut App, target: MenuTarget, uri: &
     for item in items {
         let label = format!("{}  ·  {}", item.label, item.plugin);
         if widgets::menu_item(ui, &palette, None, &label) {
-            let ctx = ui.ctx().clone();
+            let ctx = ui.ui().ctx().clone();
             queue(
                 app,
                 &ctx,
@@ -178,10 +183,10 @@ pub fn dialogs(app: &mut App, ctx: &egui::Context) {
         .stroke(Stroke::new(2.0, palette.accent))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(20));
-    let text_id = Id::new(("plugin-dialog-text", &view.plugin));
+    let text_id = Id::unique(("plugin-dialog-text", &view.plugin));
     let mut answer = None;
     let mut turned_off = false;
-    let modal = egui::Modal::new(Id::new(("plugin-dialog", &view.plugin)))
+    let modal = egui::Modal::new(Id::unique(("plugin-dialog", &view.plugin)))
         .frame(frame)
         .backdrop_color(Color32::from_black_alpha(if palette.dark {
             170

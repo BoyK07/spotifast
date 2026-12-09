@@ -324,7 +324,7 @@ pub fn pip(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.plugins.map_palette(Palette::dark());
     ui.painter().rect_filled(rect, 0.0, Palette::dark().window);
     // Under the plugin's own hit areas, which are added later and win.
-    let backdrop = ui.interact(rect, Id::new("plugin-pip-move"), Sense::drag());
+    let backdrop = ui.interact(rect, Id::unique("plugin-pip-move"), Sense::drag());
     if backdrop.drag_started_by(PointerButton::Primary) {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
@@ -359,7 +359,11 @@ pub fn pip(app: &mut App, ui: &mut egui::Ui) {
 
 fn resize_edges(ui: &mut egui::Ui, ctx: &Context, rect: Rect) {
     for (index, (zone, direction, cursor)) in resize_zones(rect).into_iter().enumerate() {
-        let response = ui.interact(zone, Id::new(("plugin-pip-resize", index)), Sense::drag());
+        let response = ui.interact(
+            zone,
+            Id::unique(("plugin-pip-resize", index)),
+            Sense::drag(),
+        );
         if response.hovered() || response.dragged() {
             ctx.set_cursor_icon(cursor);
         }
