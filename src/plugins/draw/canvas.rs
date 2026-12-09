@@ -682,7 +682,7 @@ fn register_ui<'a>(reg: &mut UserDataRegistry<UiHandle<'a>>) {
             };
             with(&this.0, |canvas| {
                 let rect = canvas.rect(x, y, w, h)?;
-                let id = canvas.ui.id().with(("plugin-hit", canvas.hits));
+                let id = canvas.ui.scope_id().with(("plugin-hit", canvas.hits));
                 canvas.hits += 1;
                 let sense = hit_sense(drag);
                 canvas.record.borrow_mut().hit(rect, id, sense);
@@ -859,7 +859,7 @@ fn register_painter<'a>(reg: &mut UserDataRegistry<PaintHandle<'a>>) {
                 if effects.scale == 1.0 {
                     at = at.round_to_pixels(painter.pixels_per_point());
                 }
-                let texture = canvas.ui.ctx().fonts(|fonts| fonts.font_image_size());
+                let texture = canvas.ui.ctx().fonts(|fonts| fonts.font_image_resolution());
                 let look = glyphs::Look {
                     color,
                     sweep: effects.sweep,

@@ -358,10 +358,10 @@ fn overlay_layer_sits_above_the_content_and_below_toasts() {
     let order: Vec<egui::LayerId> = ctx.memory(|memory| memory.layer_ids().collect());
     let overlay = order
         .iter()
-        .position(|layer| layer.id == egui::Id::new(("plugin-overlay", "layer")));
+        .position(|layer| layer.id == egui::Id::unique(("plugin-overlay", "layer")));
     let toasts = order
         .iter()
-        .position(|layer| layer.id == egui::Id::new("toasts"));
+        .position(|layer| layer.id == egui::Id::unique("toasts"));
     let content = order
         .iter()
         .rposition(|layer| layer.order == egui::Order::Background);
@@ -531,7 +531,7 @@ fn overlay_is_skipped_while_a_dialog_is_open_and_never_takes_input() {
     assert!(toasted(&app, "overlay drew"));
     let layer = ctx.layer_id_at(egui::pos2(500.0, 300.0));
     assert!(
-        layer.is_none_or(|layer| layer.id != egui::Id::new(("plugin-overlay", "cover"))),
+        layer.is_none_or(|layer| layer.id != egui::Id::unique(("plugin-overlay", "cover"))),
         "the overlay must not capture pointer input: {layer:?}"
     );
 }
