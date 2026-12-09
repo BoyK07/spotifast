@@ -25,6 +25,7 @@ pub mod skin_cards;
 mod soloist;
 pub mod topbar;
 mod update;
+pub mod user;
 pub mod widgets;
 pub mod winamp;
 
@@ -91,13 +92,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
+    let span = crate::profile::span("ui.playbar");
     player_bar::show(app, ui);
+    drop(span);
     if app.lyrics_fullscreen.is_some() {
+        let _span = crate::profile::span("ui.fullscreen");
         lyrics::fullscreen(app, ui);
     } else {
         if app.settings.sidebar_visible {
+            let _span = crate::profile::span("ui.sidebar");
             sidebar::show(app, ui);
         }
+        let span = crate::profile::span("ui.panels");
+        crate::plugins::panel(app, ui);
         if app.show_queue_panel {
             queue::side_panel(app, ui);
         }
@@ -107,16 +114,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if app.show_friends_panel {
             friends::side_panel(app, ui);
         }
+        drop(span);
+        let _span = crate::profile::span("ui.central");
         central(app, ui);
     }
+    let span = crate::profile::span("ui.overlays");
     keep_room_for_panels(app, ctx);
     devices::popup(app, ctx);
     dialogs::show(app, ctx);
     update::show(app, ctx);
     widgets::drag_ghost(ctx, &app.palette, app.locale);
+    crate::plugins::overlay(app, ctx);
+    crate::plugins::dialogs(app, ctx);
     toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
     caption_buttons(ui, &app.palette, app.locale);
     fastframe_titlebar::resize(ui);
+    drop(span);
 }
 
 /// The main window's narrowest width with these panels open: their least
@@ -151,7 +164,11 @@ fn keep_room_for_panels(app: &App, ctx: &Context) {
     let width = main_min_width(
         topbar::least_width(ctx),
         panels && app.settings.sidebar_visible,
-        panels && (app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel),
+        panels
+            && (app.show_queue_panel
+                || app.show_lyrics_panel
+                || app.show_friends_panel
+                || app.plugins.panel_open()),
     )
     .round();
     let id = Id::new("main-min-width");
@@ -276,6 +293,12 @@ fn page_tint(app: &mut App) -> Option<Color32> {
             .or_else(|| app.known_artist(id))
             .and_then(|artist| pick_image(&artist.images, 64))
             .map(str::to_string),
+        Page::User(id) => app
+            .user_pages
+            .get(id)
+            .and_then(|page| page.profile.get())
+            .and_then(|profile| pick_image(&profile.images, 64))
+            .map(str::to_string),
         Page::Show(id) => app
             .show_pages
             .get(id)
@@ -375,9 +398,15 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             Page::Album(id) => collection::album(app, ui, &id),
                             Page::Artist(id) => artist::show(app, ui, &id),
                             Page::Show(id) => show::show(app, ui, &id),
+                            Page::User(id) if app.profiles_enabled() => user::show(app, ui, &id),
+                            // The plugin that switched profiles on stopped.
+                            Page::User(_) if app.can_go_back() => app.actions.push(Action::Back),
+                            Page::User(_) => app.actions.push(Action::Open(Page::Home)),
                             Page::Radio(seed) => radio::radio(app, ui, &seed),
                             Page::Queue => queue::page(app, ui),
                             Page::Settings => settings::show(app, ui),
+                            Page::Plugin(id) => crate::plugins::page(app, ui, &id),
+                            Page::Plugins => crate::plugins::plugins_page(app, ui),
                         }
                     });
                 if app.dialog.is_none() && !app.show_devices {

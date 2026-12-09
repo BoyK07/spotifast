@@ -1,0 +1,7 @@
+id = "profiles"
+name = "Profiles"
+version = "1.0.0"
+author = "BoyK07"
+description = "Profile pages: a Profile entry in the top-bar menu, playlist owners and friends whose names open their profile, and spotify:user: links that open one. Without this plugin none of that is there."
+api_version = 1
+entry = "main.lua"

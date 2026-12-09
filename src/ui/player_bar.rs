@@ -57,6 +57,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         )
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            let slot = crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Playbar, rect, "");
+            if slot.replaced() {
+                return;
+            }
             let now = app.now_playing();
             // The whole bar, margins included, behind everything else.
             let behind = rect.expand2(vec2(16.0, 0.0));
@@ -104,7 +108,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // egui's cross-axis centring is unreliable across nested layouts of
             // mixed heights, so each region is placed in an explicit band that
             // is sized to its content and centred on the bar's midline.
+            let now_slot =
+                crate::plugins::slot_begin(app, ui, crate::plugins::Slot::NowPlaying, left, "");
             now_playing_block(app, ui, left, now.as_ref());
+            crate::plugins::slot_end(ui, now_slot);
 
             transport(app, ui, now.as_ref(), center);
 
@@ -117,6 +124,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             let transport_right = center.center().x + transport_width() / 2.0;
             extras(app, &mut right_ui, now.as_ref(), transport_right);
+            crate::plugins::slot_end(ui, slot);
         });
 }
 
@@ -418,6 +426,9 @@ fn eased_fill(ctx: &egui::Context, panel: Color32, tint: Option<Color32>) -> Col
 }
 
 fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option<&NowPlaying>) {
+    if crate::plugins::slot_replaced(app, crate::plugins::Slot::NowPlaying) {
+        return;
+    }
     let palette = app.palette;
     let cy = region.center().y;
     let cover_rect = Rect::from_min_size(pos2(region.left() + 4.0, cy - 28.0), Vec2::splat(56.0));
@@ -450,6 +461,13 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         return;
     };
 
+    let slot = crate::plugins::slot_begin(
+        app,
+        ui,
+        crate::plugins::Slot::Cover,
+        cover_rect,
+        "player_bar",
+    );
     super::widgets::playing_cover(
         ui,
         &palette,
@@ -459,6 +477,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         cover_rect,
         6.0,
     );
+    crate::plugins::slot_end(ui, slot);
     let song = app.now_playing_item();
     let drag_sense = if song.is_some() {
         Sense::click_and_drag()
@@ -1122,6 +1141,106 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     {
         app.actions.push(Action::ToggleFriendsPanel);
     }
+    stream_badge(app, ui, now, transport_right);
+    for view in crate::plugins::playbar_buttons(app) {
+        let left = ui.min_rect().left() - ui.spacing().item_spacing.x - crate::plugins::BUTTON_EDGE;
+        if left - transport_right >= TRANSPORT_GAP {
+            crate::plugins::button(ui, app, &view);
+        }
+    }
+}
+
+fn stream_badge(app: &App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {
+    let Some(stream) = now.and_then(|now| app.soloist_stream(&now.uri)) else {
+        return;
+    };
+    let palette = app.palette;
+    let colour = if stream.lossless() {
+        palette.accent
+    } else {
+        palette.secondary
+    };
+    let font = theme::semibold(12.0);
+    let galley = ui.painter().layout_no_wrap(stream.label(), font, colour);
+    let padding = vec2(6.0, 2.0);
+    let size = galley.size() + padding * 2.0;
+    let left = ui.min_rect().left() - ui.spacing().item_spacing.x - size.x;
+    if left - transport_right < TRANSPORT_GAP {
+        return;
+    }
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, colour),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + padding, galley, colour);
+    response.on_hover_text(stream_detail(
+        app.locale,
+        stream,
+        app.settings.soloist_normalize,
+    ));
+}
+
+fn stream_detail(
+    locale: crate::i18n::Locale,
+    stream: &crate::soloist::quality::Stream,
+    normalize: bool,
+) -> String {
+    let mut lines = vec![format!(
+        "{}: {}",
+        gettext(locale, "Format"),
+        if stream.lossless() {
+            format!("{} ({})", stream.codec_name(), gettext(locale, "lossless"))
+        } else {
+            stream.codec_name()
+        }
+    )];
+    if let Some(bits) = stream.bit_depth() {
+        lines.push(format!("{}: {bits}-bit", gettext(locale, "Bit depth")));
+    }
+    lines.push(format!(
+        "{}: {} kHz",
+        gettext(locale, "Sample rate"),
+        stream.khz()
+    ));
+    if stream.average_bitrate > 0 {
+        lines.push(format!(
+            "{}: {} kbps",
+            gettext(locale, "Bitrate"),
+            stream.kbps()
+        ));
+    }
+    if stream.bitrate > 0 {
+        lines.push(format!(
+            "{}: {} kbps",
+            gettext(locale, "Quality tier"),
+            stream.bitrate / 1000
+        ));
+    }
+    if !stream.sample_format.is_empty() {
+        lines.push(format!(
+            "{}: {}",
+            gettext(locale, "Decoded as"),
+            stream.sample_format
+        ));
+    }
+    if !stream.output.is_empty() {
+        lines.push(format!("{}: {}", gettext(locale, "Output"), stream.output));
+    }
+    let normalization = match stream.gain_db {
+        _ if !normalize => gettext(locale, "Off").into_owned(),
+        Some(gain) => format!("{} ({gain:+.1} dB)", stream.normalization),
+        None if stream.normalization.is_empty() => gettext(locale, "On").into_owned(),
+        None => stream.normalization.clone(),
+    };
+    lines.push(format!(
+        "{}: {normalization}",
+        gettext(locale, "Normalization")
+    ));
+    lines.join("\n")
 }
 
 #[cfg(test)]

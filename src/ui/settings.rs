@@ -130,8 +130,7 @@ fn eq_preset_controls(app: &mut App, ui: &mut egui::Ui, current: Option<&str>) {
 /// The GitHub release page of the running version, opened by About's
 /// Release notes button. Every release is tagged `v` and its version.
 const RELEASE_NOTES_URL: &str = concat!(
-    env!("CARGO_PKG_REPOSITORY"),
-    "/releases/tag/v",
+    "https://github.com/BoyK07/spotifast/releases/tag/v",
     env!("CARGO_PKG_VERSION")
 );
 
@@ -221,7 +220,7 @@ fn slider_value_style(style: &mut egui::Style, palette: &Palette) {
 /// A settings slider with its value box beside it, where egui's own slider
 /// would put it. The two are drawn apart so each keeps its own rounding;
 /// `slider` and `value` set up each part for `number` over `range`.
-fn setting_slider<N: egui::emath::Numeric>(
+pub(crate) fn setting_slider<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     palette: &Palette,
     number: &mut N,
@@ -354,7 +353,7 @@ fn skin_part(
     ui.add_space(14.0);
 }
 
-fn section(
+pub(crate) fn section(
     ui: &mut egui::Ui,
     palette: &Palette,
     title: &str,
@@ -2503,7 +2502,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let source_code = gettext(locale, "Source code");
     let about_rows = [
         RowText::new(
-            format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
+            format!("Spotifast {}", crate::version::running()),
             built_with.clone(),
         ),
         RowText::new(
@@ -2520,7 +2519,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     theme::text(
                         ui,
-                        format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
+                        format!("Spotifast {}", crate::version::running()),
                         theme::semibold(15.0),
                         palette.text,
                     );
@@ -3063,7 +3062,7 @@ mod tests {
         assert_eq!(
             RELEASE_NOTES_URL,
             format!(
-                "https://github.com/crmne/spotifast/releases/tag/v{}",
+                "https://github.com/BoyK07/spotifast/releases/tag/v{}",
                 env!("CARGO_PKG_VERSION")
             )
         );

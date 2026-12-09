@@ -52,7 +52,7 @@ fn entry_play_uri(app: &App, entry: &Entry) -> Option<String> {
     if entry.liked {
         app.user
             .as_ref()
-            .map(|user| format!("spotify:user:{}:collection", user.id))
+            .map(|user| crate::link::liked_songs_uri(&user.id))
     } else if entry.uri.is_empty() {
         None
     } else {
@@ -469,9 +469,7 @@ fn order_entries(app: &App, shelf: Filter, sort: LibrarySort, entries: &mut [Ent
         }
         LibrarySort::RecentlyPlayed => {
             let ranks = first_ranks(app.recent_contexts.iter().map(String::as_str));
-            let liked_uri = app
-                .user_id()
-                .map(|id| format!("spotify:user:{id}:collection"));
+            let liked_uri = app.user_id().map(crate::link::liked_songs_uri);
             entries.sort_by_cached_key(|entry| {
                 let key = if entry.liked {
                     liked_uri.as_deref()
@@ -548,7 +546,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let top = 12
         + theme::titlebar_inset(ui.ctx()) as i8
         + super::linux_left_controls_inset(ui.ctx()) as i8;
-    let beside = if app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel {
+    let beside = if app.show_queue_panel
+        || app.show_lyrics_panel
+        || app.show_friends_panel
+        || app.plugins.panel_open()
+    {
         theme::SIDE_PANEL_MIN_WIDTH
     } else {
         0.0
@@ -659,6 +661,7 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let album_id = now.album_id.clone();
     let show_id = now.show_id.clone();
     let palette = app.palette;
+    let slot = crate::plugins::slot_begin(app, ui, crate::plugins::Slot::Cover, rect, "sidebar");
     ui.painter().add(
         egui::epaint::Shadow {
             offset: [0, 0],
@@ -677,6 +680,7 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
         rect,
         8.0,
     );
+    crate::plugins::slot_end(ui, slot);
     let art = ui.interact(rect, egui::Id::new("sidebar-art"), Sense::click());
     let chevron_rect = Rect::from_center_size(
         pos2(rect.right() - 16.0, rect.top() + 16.0),
@@ -1060,6 +1064,12 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     {
         app.actions.push(Action::FocusSearch);
     }
+    crate::plugins::sidebar_entry(app, ui, |ui, title, active| {
+        nav_row(ui, &palette, Icon::LayoutGrid, title, active)
+    });
+    crate::plugins::sidebar_pages(app, ui, |ui, title, active| {
+        nav_row(ui, &palette, Icon::Compass, title, active)
+    });
     ui.add_space(10.0);
     ui.painter().hline(
         ui.max_rect().x_range().shrink(4.0),
@@ -2066,7 +2076,7 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
                 ) && let Some(user) = &app.user
                 {
                     app.actions.push(Action::PlayContext {
-                        uri: format!("spotify:user:{}:collection", user.id),
+                        uri: crate::link::liked_songs_uri(&user.id),
                         offset_uri: None,
                         offset_index: None,
                     });

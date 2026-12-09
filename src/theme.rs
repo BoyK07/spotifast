@@ -432,12 +432,63 @@ fn apply_to_style(style: &mut egui::Style, palette: &Palette) {
 /// installed faces for the scripts Inter lacks, drawn the way the desktop
 /// renders text.
 fn install_fonts(ctx: &egui::Context) {
-    let emoji = egui::FontData::from_static(include_bytes!("../assets/fonts/NotoEmoji.ttf"));
-    let mut fonts = fastframe_fonts::FontSetup::default()
-        .companion("noto_emoji", std::sync::Arc::new(emoji))
-        .definitions();
+    let mut fonts = font_definitions();
     text_rendering().apply_to(&mut fonts);
     ctx.set_fonts(fonts);
+}
+
+fn font_definitions() -> egui::FontDefinitions {
+    let emoji = egui::FontData::from_static(include_bytes!("../assets/fonts/NotoEmoji.ttf"));
+    fastframe_fonts::FontSetup::default()
+        .companion("noto_emoji", std::sync::Arc::new(emoji))
+        .definitions()
+}
+
+/// The family plugins reach with `font = "skin"`: the face the classic
+/// skin's playlist is drawn in, with the app's faces behind it for what it
+/// lacks.
+const SKIN_FAMILY: &str = "spotifast-skin";
+
+pub fn skin_face(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(SKIN_FAMILY.into()))
+}
+
+/// Whether text can be drawn in [`skin_face`] in this pass. The family is
+/// added the first time it is asked for, once per context, and fonts take
+/// effect from the next pass, so that first answer is no. Without an
+/// installed face to give it, it stays no and the app's face is used.
+pub fn skin_font(ctx: &egui::Context) -> bool {
+    let family = egui::FontFamily::Name(SKIN_FAMILY.into());
+    if ctx.fonts(|fonts| fonts.families().contains(&family)) {
+        return true;
+    }
+    let asked = egui::Id::new("skin-font-asked");
+    if ctx.data(|data| data.get_temp::<bool>(asked)).is_some() {
+        return false;
+    }
+    ctx.data_mut(|data| data.insert_temp(asked, true));
+    let Some(face) = crate::system_fonts::pledit_face() else {
+        return false;
+    };
+    // From the fonts in use, so nothing added since start is dropped.
+    let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+    let mut data = egui::FontData::from_static(&face.bytes);
+    data.index = face.index;
+    fonts
+        .font_data
+        .insert(SKIN_FAMILY.to_owned(), std::sync::Arc::new(data));
+    let mut chain = vec![SKIN_FAMILY.to_owned()];
+    chain.extend(
+        fonts
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default(),
+    );
+    fonts.families.insert(family, chain);
+    text_rendering().apply_to(&mut fonts);
+    ctx.set_fonts(fonts);
+    false
 }
 
 fastframe_icons::icons! {
@@ -866,10 +917,10 @@ fn soft_button_inner(
 
 /// Asks for the next frame `interval` from now.
 ///
-/// egui takes one predicted frame off every delayed repaint, and egui-winit
-/// leaves that prediction at 1/60 s whatever the display, so asking egui for
-/// 33 ms brought the frame back after 16 ms. The prediction is added back
-/// here, for animations that mean to run slower than the display.
+/// egui takes one predicted frame off every delayed repaint (the display's
+/// frame on Windows, 1/60 s elsewhere, where egui-winit leaves it), so asking
+/// egui for 33 ms brought the frame back a frame early. The prediction is
+/// added back here, for animations that mean to run slower than the display.
 pub fn repaint_after(ctx: &egui::Context, interval: std::time::Duration) {
     let predicted = ctx.input(|input| input.predicted_dt);
     ctx.request_repaint_after(interval + std::time::Duration::from_secs_f32(predicted));

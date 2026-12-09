@@ -234,7 +234,7 @@ fn hero_description(app: &mut App, ui: &mut egui::Ui, palette: &Palette, html: &
     let (text, links) = util::html_links(html);
     let links: Vec<_> = links
         .into_iter()
-        .filter_map(|(range, href)| Some((range, link_action(&href)?)))
+        .filter_map(|(range, href)| Some((range, link_action(app, &href)?)))
         .collect();
     let font = theme::regular(13.5);
     if links.is_empty() || crate::bidi::has_rtl(&text) {
@@ -294,8 +294,8 @@ fn hero_description(app: &mut App, ui: &mut egui::Ui, palette: &Palette, html: &
 }
 
 /// What clicking a description's link does, if it goes anywhere.
-fn link_action(href: &str) -> Option<Action> {
-    if let Some(uri) = crate::link::parse(href) {
+fn link_action(app: &App, href: &str) -> Option<Action> {
+    if let Some(uri) = app.parse_link(href) {
         return Some(Action::OpenLink(uri));
     }
     (href.starts_with("https://") || href.starts_with("http://"))
@@ -1915,7 +1915,10 @@ pub fn playlist(app: &mut App, ui: &mut egui::Ui, id: &str) {
             let owner_id = playlist.owner.id.as_deref();
             let others = other_adders(owner_id, &page.contributors, &user_id);
             let made_together = playlist.collaborative || !others.is_empty();
-            let mut byline = vec![(owner_name(app, playlist).to_string(), None)];
+            let mut byline = vec![(
+                owner_name(app, playlist).to_string(),
+                owner_page(app, playlist),
+            )];
             if let Some(saves) = playlist.followers.as_ref().map(|followers| followers.total) {
                 byline.push((saves_text(app.locale, saves), None));
             }
@@ -2282,7 +2285,10 @@ pub fn album(app: &mut App, ui: &mut egui::Ui, id: &str) {
 
 fn playlist_loading_hero(app: &mut App, ui: &mut egui::Ui, playlist: &Playlist) {
     let images = hero_images(&playlist.images, None, false, HeroArt::of(app));
-    let mut byline = vec![(owner_name(app, playlist).to_string(), None)];
+    let mut byline = vec![(
+        owner_name(app, playlist).to_string(),
+        owner_page(app, playlist),
+    )];
     let count = playlist.track_total();
     if count > 0 {
         byline.push((song_count(app.locale, count), None));
@@ -2539,6 +2545,10 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
         .as_ref()
         .map(|user| user.name().to_string())
         .unwrap_or_default();
+    let user_page = app
+        .user_id()
+        .filter(|id| !id.is_empty() && app.profiles_enabled())
+        .map(|id| Page::User(id.to_string()));
     let locale = app.locale;
     let count_text = if app.library.liked.is_complete() {
         songs_and_duration(locale, total, total_duration(&items))
@@ -2555,7 +2565,7 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
             kind: gettext(locale, "Playlist"),
             title: &liked_title,
             description: None,
-            byline: vec![(user, None), (count_text, None)],
+            byline: vec![(user, user_page), (count_text, None)],
             byline_tooltip: None,
             avatar: None,
             round: false,
@@ -2564,7 +2574,7 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
     let collection_uri = app
         .user
         .as_ref()
-        .map(|user| format!("spotify:user:{}:collection", user.id));
+        .map(|user| crate::link::liked_songs_uri(&user.id));
     let filter_id = egui::Id::new("liked-filter");
     let mut filter = ui
         .data(|data| data.get_temp::<String>(filter_id))
@@ -2683,6 +2693,19 @@ pub(crate) fn songs_and_duration(locale: Locale, count: u32, duration_ms: u64) -
 /// The account Spotify's own playlists belong to, and the adder id it
 /// stamps on the songs it chose itself.
 const SPOTIFY_USER: &str = "spotify";
+
+/// The owner's profile, which their name in the byline opens.
+fn owner_page(app: &App, playlist: &Playlist) -> Option<Page> {
+    if !app.profiles_enabled() {
+        return None;
+    }
+    playlist
+        .owner
+        .id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| Page::User(id.to_string()))
+}
 
 fn spotify_owned(owner_id: Option<&str>) -> bool {
     owner_id == Some(SPOTIFY_USER)

@@ -1,0 +1,18 @@
+id = "mini-lyrics"
+name = "Mini player lyrics"
+version = "1.3.2"
+author = "BoyK07"
+description = "Animated lyrics in a window under the Winamp-style mini player (Ctrl+M), framed like the skin's own windows and drawn in its playlist colours and font: the row being sung fills word by word in the skin's current-track colour. Click a row to jump to it; Ctrl+Shift+O shows or hides the window. Shows the song when there are no timed lyrics. Word timing comes from LRCLIB when it has it."
+api_version = 1
+entry = "main.lua"
+
+[permissions]
+network = ["lrclib.net"]
+
+[[settings]]
+key = "frame_rate"
+type = "choice"
+label = "Frame rate"
+description = "Frames a second while the lyrics move. Lower it when the computer struggles; it uses less processor and graphics power."
+choices = ["60", "30", "24", "15"]
+default = "60"

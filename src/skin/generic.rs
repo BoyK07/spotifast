@@ -94,11 +94,25 @@ fn down(pieces: &mut Vec<Piece>, tile: Sprite, x: u32, y: u32, height: u32) {
     }
 }
 
+/// The lowest a strip framed like a generic window goes: the title bar, the
+/// sides' feet and the bottom, with nothing tiled between them.
+pub const STRIP_MIN_HEIGHT: u32 = TOP_HEIGHT + SIDE_FOOT + BOTTOM_HEIGHT;
+
 /// Every piece of the frame of a window this big, with a title this wide
 /// (see [`title_width`]) centred on its bar. Sizes below the minimum are
 /// taken as the minimum.
 pub fn frame(width: u32, height: u32, title: u32, focused: bool) -> Vec<Piece> {
-    let (width, height) = (width.max(MIN_WIDTH), height.max(MIN_HEIGHT));
+    frame_down_to(width, height, title, focused, MIN_HEIGHT)
+}
+
+/// [`frame`] for a strip that may be lower than Winamp's windows went, down
+/// to [`STRIP_MIN_HEIGHT`].
+pub fn strip_frame(width: u32, height: u32, title: u32, focused: bool) -> Vec<Piece> {
+    frame_down_to(width, height, title, focused, STRIP_MIN_HEIGHT)
+}
+
+fn frame_down_to(width: u32, height: u32, title: u32, focused: bool, lowest: u32) -> Vec<Piece> {
+    let (width, height) = (width.max(MIN_WIDTH), height.max(lowest));
     let row = if focused { 0 } else { 21 };
     let top = |column| Sprite::new(Sheet::Gen, column, row, TOP_TILE, TOP_HEIGHT);
     let title = title.min(width - 4 * TOP_TILE);
@@ -142,7 +156,16 @@ pub fn frame(width: u32, height: u32, title: u32, focused: bool) -> Vec<Piece> {
 
 /// The part of a window this big that the frame leaves for what is in it.
 pub fn inside(width: u32, height: u32) -> Area {
-    let (width, height) = (width.max(MIN_WIDTH), height.max(MIN_HEIGHT));
+    inside_down_to(width, height, MIN_HEIGHT)
+}
+
+/// [`inside`] for a strip framed by [`strip_frame`].
+pub fn strip_inside(width: u32, height: u32) -> Area {
+    inside_down_to(width, height, STRIP_MIN_HEIGHT)
+}
+
+fn inside_down_to(width: u32, height: u32, lowest: u32) -> Area {
+    let (width, height) = (width.max(MIN_WIDTH), height.max(lowest));
     Area::new(
         LEFT_WIDTH,
         TOP_HEIGHT,
@@ -284,6 +307,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_strip_frame_covers_its_edge_down_to_the_lowest_strip() {
+        for (width, height) in [(275, 58), (275, 72), (275, 100), (275, 140)] {
+            let mut covered = vec![0u8; (width * height) as usize];
+            for (sprite, x, y) in strip_frame(width, height, 60, false) {
+                for row in y..y + sprite.height {
+                    for column in x..x + sprite.width {
+                        assert!(column < width && row < height, "past the edge");
+                        covered[(row * width + column) as usize] += 1;
+                    }
+                }
+            }
+            let hole = strip_inside(width, height);
+            for y in 0..height {
+                for x in 0..width {
+                    let expected = u8::from(!hole.contains(x, y));
+                    assert_eq!(
+                        covered[(y * width + x) as usize],
+                        expected,
+                        "at {x},{y} of {height}"
+                    );
+                }
+            }
+        }
+        assert_eq!(strip_inside(275, 40), strip_inside(275, STRIP_MIN_HEIGHT));
+        assert_eq!(strip_inside(275, 100), Area::new(11, 20, 256, 66));
     }
 
     #[test]

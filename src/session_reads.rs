@@ -24,8 +24,8 @@ use protobuf::{EnumOrUnknown, Message as _};
 
 use crate::api::ApiError;
 use crate::api::models::{
-    Album, Artist, ArtistRef, Episode, Image, Owner, Page, PlayableItem, Playlist, PlaylistItem,
-    Show, Track, TrackCount, UserRef,
+    Album, Artist, ArtistRef, Episode, Followers, Image, Owner, Page, PlayableItem, Playlist,
+    PlaylistItem, ProfileView, Show, Track, TrackCount, UserRef,
 };
 
 const IMAGE_HOST: &str = "https://i.scdn.co/image/";
@@ -1153,6 +1153,100 @@ fn profile_from_json(json: &serde_json::Value) -> UserProfile {
     }
 }
 
+/// How many public playlists and played artists a profile view is asked for.
+const PROFILE_PLAYLISTS: u32 = 50;
+const PROFILE_ARTISTS: u32 = 12;
+
+/// A person's whole profile from the view Spotify's own clients read: name,
+/// picture, follower counts, public playlists and artists they play.
+pub async fn profile_view(session: &Session, user_id: &str) -> Result<ProfileView, Failure> {
+    let bytes = session
+        .spclient()
+        .get_user_profile(user_id, Some(PROFILE_PLAYLISTS), Some(PROFILE_ARTISTS))
+        .await?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| Failure::Retry(error.into()))?;
+    Ok(profile_view_from_json(user_id, &json))
+}
+
+/// Shapes a profile view answer like the Web API's. Entries that are not
+/// what they should be are left out rather than failing the page.
+fn profile_view_from_json(requested: &str, json: &serde_json::Value) -> ProfileView {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let count =
+        |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_u64);
+    let images = |value: &serde_json::Value| {
+        text(value, "image_url")
+            .map(|url| {
+                vec![Image {
+                    url,
+                    width: None,
+                    height: None,
+                }]
+            })
+            .unwrap_or_default()
+    };
+    let entries = |key: &str| {
+        json.get(key)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let playlists: Vec<Playlist> = entries("public_playlists")
+        .filter_map(|entry| {
+            let uri = text(entry, "uri")?;
+            let id = uri.strip_prefix("spotify:playlist:")?.to_string();
+            let owner_uri = text(entry, "owner_uri");
+            Some(Playlist {
+                id,
+                uri,
+                name: text(entry, "name").unwrap_or_default(),
+                images: images(entry),
+                owner: Owner {
+                    id: owner_uri.as_deref().map(user_id),
+                    display_name: text(entry, "owner_name"),
+                    uri: owner_uri,
+                },
+                public: Some(true),
+                followers: count(entry, "followers_count").map(|total| Followers { total }),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let artists = entries("recently_played_artists")
+        .filter_map(|entry| {
+            let uri = text(entry, "uri")?;
+            let id = uri.strip_prefix("spotify:artist:")?.to_string();
+            Some(Artist {
+                id,
+                uri,
+                name: text(entry, "name")?,
+                images: images(entry),
+                followers: count(entry, "followers_count").map(|total| Followers { total }),
+                ..Default::default()
+            })
+        })
+        .collect();
+    ProfileView {
+        id: requested.to_string(),
+        name: text(json, "name"),
+        images: images(json),
+        followers: count(json, "followers_count"),
+        following: count(json, "following_count"),
+        playlists_total: count(json, "total_public_playlists_count")
+            .and_then(|total| u32::try_from(total).ok())
+            .or(Some(playlists.len() as u32)),
+        playlists,
+        artists,
+    }
+}
+
 /// What one friend is listening to, or last played, with names to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FriendActivity {
@@ -1724,6 +1818,74 @@ async fn metadata_tolerating(
     answers_tolerating(&asked, tolerated, response)
 }
 
+/// Song details looked up for queues, by URI. Bounded: a long session
+/// starts over rather than grow without end.
+static DETAILS: std::sync::Mutex<Option<HashMap<String, PlayableItem>>> =
+    std::sync::Mutex::new(None);
+const DETAILS_LIMIT: usize = 2000;
+
+/// Whether an item is only a URI: Soloist sends its later queue entries
+/// without names or lengths.
+fn bare(item: &PlayableItem) -> bool {
+    match item {
+        PlayableItem::Track(track) => track.name.is_empty(),
+        PlayableItem::Episode(episode) => episode.name.is_empty(),
+    }
+}
+
+/// Fills in the details of queue entries that came as bare URIs, from the
+/// cache or one batched metadata read. What cannot be read stays as it was.
+pub async fn fill_details(session: &Session, queue: &mut crate::api::models::Queue) {
+    let mut found: HashMap<String, PlayableItem> = HashMap::new();
+    let mut missing = Vec::new();
+    {
+        let cache = DETAILS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for item in queue.currently_playing.iter().chain(&queue.queue) {
+            if !bare(item) || found.contains_key(item.uri()) {
+                continue;
+            }
+            match cache.as_ref().and_then(|cache| cache.get(item.uri())) {
+                Some(details) => {
+                    found.insert(item.uri().to_string(), details.clone());
+                }
+                None => missing.extend(SpotifyUri::from_uri(item.uri()).ok()),
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let tolerated = missing.iter().map(SpotifyUri::to_uri).collect();
+        match metadata_tolerating(session, missing.iter(), &tolerated).await {
+            Ok(read) => {
+                let mut cache = DETAILS
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let cache = cache.get_or_insert_with(HashMap::new);
+                if cache.len() + read.len() > DETAILS_LIMIT {
+                    cache.clear();
+                }
+                for (uri, details) in read {
+                    cache.insert(uri.clone(), details.clone());
+                    found.insert(uri, details);
+                }
+            }
+            Err(error) => log::debug!("queue details unavailable: {error:?}"),
+        }
+    }
+    for item in queue
+        .currently_playing
+        .iter_mut()
+        .chain(queue.queue.iter_mut())
+    {
+        if bare(item)
+            && let Some(details) = found.get(item.uri())
+        {
+            *item = details.clone();
+        }
+    }
+}
+
 /// Every song of `albums`, album by album in the order given and each in its
 /// own order, with the album as the list knows it. Two metadata batches: one
 /// for the albums' track lists, one for the songs.
@@ -1996,6 +2158,26 @@ fn iso8601(timestamp_ms: i64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_queue_entries_without_a_name_are_looked_up() {
+        let bare_track = PlayableItem::Track(Track {
+            uri: "spotify:track:a".into(),
+            ..Default::default()
+        });
+        let named = PlayableItem::Track(Track {
+            uri: "spotify:track:b".into(),
+            name: "Song".into(),
+            ..Default::default()
+        });
+        let bare_episode = PlayableItem::Episode(Episode {
+            uri: "spotify:episode:c".into(),
+            ..Default::default()
+        });
+        assert!(bare(&bare_track));
+        assert!(bare(&bare_episode));
+        assert!(!bare(&named));
+    }
 
     /// Pathfinder's counts arrive as strings of digits; rows without a
     /// track URI or a count are left out, and every row counts toward the
@@ -2415,6 +2597,49 @@ mod tests {
 
         let json: serde_json::Value = serde_json::from_str("{}").unwrap();
         assert_eq!(profile_from_json(&json), UserProfile::default());
+    }
+
+    #[test]
+    fn a_profile_view_becomes_a_profile_with_playlists_and_artists() {
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"uri":"spotify:user:alice","name":"Alice","image_url":"https://i.scdn.co/image/avatar",
+            "followers_count":7,"following_count":12,"total_public_playlists_count":9,
+            "public_playlists":[
+              {"uri":"spotify:playlist:p1","name":"Road trip","image_url":"https://i.scdn.co/image/p1","owner_name":"Alice","owner_uri":"spotify:user:alice","followers_count":3},
+              {"uri":"spotify:user:alice:collection","name":"Not a playlist"},
+              {"uri":"spotify:playlist:p2","name":"Bare"}],
+            "recently_played_artists":[
+              {"uri":"spotify:artist:a1","name":"Band","image_url":"https://i.scdn.co/image/a1","followers_count":100,"is_following":true},
+              {"uri":"spotify:artist:a2"}]}"#,
+        )
+        .unwrap();
+        let profile = profile_view_from_json("alice", &json);
+        assert_eq!(profile.name(), "Alice");
+        assert_eq!(profile.followers, Some(7));
+        assert_eq!(profile.following, Some(12));
+        assert_eq!(profile.playlists_total, Some(9));
+        assert_eq!(profile.images.len(), 1);
+        let ids: Vec<&str> = profile
+            .playlists
+            .iter()
+            .map(|list| list.id.as_str())
+            .collect();
+        assert_eq!(ids, ["p1", "p2"]);
+        assert_eq!(profile.playlists[0].owner.id.as_deref(), Some("alice"));
+        assert_eq!(profile.playlists[0].owner_name(), "Alice");
+        assert!(profile.playlists[1].images.is_empty());
+        assert_eq!(profile.artists.len(), 1);
+        assert_eq!(profile.artists[0].id, "a1");
+    }
+
+    #[test]
+    fn an_empty_profile_view_still_names_its_user_by_id() {
+        let json: serde_json::Value = serde_json::from_str("{}").unwrap();
+        let profile = profile_view_from_json("12345", &json);
+        assert_eq!(profile.name(), "12345");
+        assert_eq!(profile.followers, None);
+        assert_eq!(profile.playlists_total, Some(0));
+        assert!(profile.playlists.is_empty() && profile.artists.is_empty());
     }
 
     #[test]
