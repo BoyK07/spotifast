@@ -196,8 +196,11 @@ fn digest(shapes: &[egui::epaint::ClippedShape]) -> u64 {
 
 /// Before a word, mid-word, across a line change, with a background vocal
 /// showing, and in a held word's letters: what the panel draws at those
-/// times must stay what `panel_golden.txt` holds. Regenerate it only for a
-/// change that is meant to alter the look: `SPOTIFAST_WRITE_GOLDEN=1`.
+/// times must stay what `panel_golden.<os>.txt` holds. Each platform keeps its
+/// own file: the shapes come out the same, but sin, cos, exp and the like
+/// differ in the last bit between the C math libraries, and the digest sees
+/// every bit. Regenerate a file only for a change that is meant to alter the
+/// look, on that platform: `SPOTIFAST_WRITE_GOLDEN=1`.
 #[test]
 fn the_panel_draws_the_same_shapes_at_fixed_times() {
     const TIMES: [f64; 8] = [0.2, 0.9, 2.95, 3.05, 4.2, 4.5, 9.4, 13.5];
@@ -221,8 +224,10 @@ fn the_panel_draws_the_same_shapes_at_fixed_times() {
         lines.push(format!("{time} {} {:016x}", panel.len(), digest(&panel)));
     }
     assert_eq!(failure(&app, "song"), None);
-    let golden =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/draw/tests/panel_golden.txt");
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "src/plugins/draw/tests/panel_golden.{}.txt",
+        std::env::consts::OS
+    ));
     let now = lines.join("\n") + "\n";
     if std::env::var_os("SPOTIFAST_WRITE_GOLDEN").is_some() {
         std::fs::write(&golden, &now).expect("write golden");
