@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Decides which fork release is due and merges the upstream tag it needs.
 
-    python3 packaging/fork-sync.py sync --released-file FILE [--bump] [--repo DIR]
-        [--branch main] [--remote upstream] [--github-output FILE]
+    python3 packaging/fork-sync.py sync --released-file FILE [--bump] [--no-merge]
+        [--repo DIR] [--branch main] [--remote upstream] [--github-output FILE]
     python3 packaging/fork-sync.py notes --upstream-tag TAG --revision N --display VERSION
         [--upstream-url URL]
 
@@ -11,7 +11,9 @@ the fork's own release tags), takes the newest stable one, and, when no fork
 release of that upstream version exists, merges it into the checked-out branch
 with a merge commit authored by the fork owner. With --bump and nothing new
 upstream it plans the next fork revision of the newest released version
-instead. It never pushes, rebases or rewrites history; a merge that conflicts
+instead. With --no-merge it never merges: it takes the newest stable tag the
+branch already holds, so upstream versions only arrive through a reviewed pull
+request. It never pushes, rebases or rewrites history; a merge that conflicts
 is aborted and reported, leaving the branch as it was.
 
 The released file lists the fork's release tags, one per line. Results print
@@ -86,6 +88,11 @@ def manifest_version(repo):
     return found.group(1)
 
 
+def contains(repo, tag):
+    result = git(repo, "merge-base", "--is-ancestor", f"{TAG_NAMESPACE}/{tag}^{{commit}}", "HEAD", check=False)
+    return result.returncode == 0
+
+
 def merge_upstream(repo, tag):
     result = git(
         repo, "merge", "--no-ff", "-m", f"Merge upstream {tag}", f"{TAG_NAMESPACE}/{tag}^{{commit}}",
@@ -99,15 +106,17 @@ def merge_upstream(repo, tag):
     raise SyncError(f"merging upstream {tag} failed: {detail}", tag)
 
 
-def sync(repo, branch, remote, released, bump):
+def sync(repo, branch, remote, released, bump, merge=True):
     current = git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     if current != branch:
         raise SyncError(f"expected {branch} to be checked out, found {current}")
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise SyncError("the working tree has uncommitted changes")
     tags = upstream_tags(repo, remote)
+    if not merge:
+        tags = [tag for tag in tags if contains(repo, tag)]
     if not tags:
-        raise SyncError(f"{remote} has no stable release tags")
+        raise SyncError(f"{remote} has no stable release tags" + ("" if merge else f" that {branch} holds"))
     tag = tags[-1]
     key = stable_key(tag)
     version = ".".join(map(str, key))
@@ -115,8 +124,7 @@ def sync(repo, branch, remote, released, bump):
     merged = False
     if not done:
         revision = 0
-        contained = git(repo, "merge-base", "--is-ancestor", f"{TAG_NAMESPACE}/{tag}^{{commit}}", "HEAD", check=False)
-        if contained.returncode != 0:
+        if not contains(repo, tag):
             merge_upstream(repo, tag)
             merged = True
     elif bump:
@@ -158,6 +166,7 @@ def main():
     run = commands.add_parser("sync")
     run.add_argument("--released-file", type=Path, required=True)
     run.add_argument("--bump", action="store_true")
+    run.add_argument("--no-merge", action="store_true")
     run.add_argument("--repo", default=".")
     run.add_argument("--branch", default="main")
     run.add_argument("--remote", default="upstream")
@@ -176,7 +185,10 @@ def main():
     try:
         released = arguments.released_file.read_text().split()
         emit(
-            sync(arguments.repo, arguments.branch, arguments.remote, released, arguments.bump),
+            sync(
+                arguments.repo, arguments.branch, arguments.remote, released, arguments.bump,
+                merge=not arguments.no_merge,
+            ),
             arguments.github_output,
         )
     except SyncError as error:

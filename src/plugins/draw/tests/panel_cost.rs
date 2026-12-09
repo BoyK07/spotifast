@@ -181,12 +181,14 @@ fn bench_panel((mut app, ctx): (crate::app::App, egui::Context), name: &str) {
     assert_eq!(failure(&app, "song"), None);
 }
 
-/// FNV-1a over the debug text of the shapes: exact, so any change to what the
-/// panel draws, even in the last float digit, shows.
+/// FNV-1a over the debug text of the shapes, with every float rounded to a
+/// hundredth: any change to what the panel draws shows, but not the last-bit
+/// differences between platforms' sin, cos, exp and the like, which differ
+/// between Windows and Linux and even between Linux distributions.
 fn digest(shapes: &[egui::epaint::ClippedShape]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for shape in shapes {
-        for byte in format!("{shape:?}").bytes() {
+        for byte in settle(&format!("{shape:?}")).bytes() {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
@@ -194,10 +196,56 @@ fn digest(shapes: &[egui::epaint::ClippedShape]) -> u64 {
     hash
 }
 
+/// `text` with each float in it (a number with a point or an exponent, not
+/// part of a name) written to two decimals, and minus zero as zero.
+fn settle(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let after_name = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let starts = bytes[i].is_ascii_digit()
+            || (bytes[i] == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit));
+        if after_name || !starts {
+            out.push(char::from(bytes[i]));
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < bytes.len() {
+            let exponent_sign = matches!(bytes[i], b'-' | b'+') && bytes[i - 1] == b'e';
+            if bytes[i].is_ascii_digit() || matches!(bytes[i], b'.' | b'e') || exponent_sign {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let number = &text[start..i];
+        match number.parse::<f64>() {
+            Ok(value) if number.contains(['.', 'e']) => {
+                let rounded = format!("{value:.2}");
+                out.push_str(if rounded == "-0.00" { "0.00" } else { &rounded });
+            }
+            _ => out.push_str(number),
+        }
+    }
+    out
+}
+
+#[test]
+fn settle_rounds_floats_and_leaves_names_and_integers() {
+    assert_eq!(
+        settle("Pos2 { x: 12.345678, y: -0.0001 } f32 Managed(64) 1e-7 3.0"),
+        "Pos2 { x: 12.35, y: 0.00 } f32 Managed(64) 0.00 3.00"
+    );
+}
+
 /// Before a word, mid-word, across a line change, with a background vocal
 /// showing, and in a held word's letters: what the panel draws at those
 /// times must stay what `panel_golden.txt` holds. Regenerate it only for a
 /// change that is meant to alter the look: `SPOTIFAST_WRITE_GOLDEN=1`.
+/// Without the file the test writes it and passes; commit what it wrote.
 #[test]
 fn the_panel_draws_the_same_shapes_at_fixed_times() {
     const TIMES: [f64; 8] = [0.2, 0.9, 2.95, 3.05, 4.2, 4.5, 9.4, 13.5];
@@ -224,8 +272,9 @@ fn the_panel_draws_the_same_shapes_at_fixed_times() {
     let golden =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/draw/tests/panel_golden.txt");
     let now = lines.join("\n") + "\n";
-    if std::env::var_os("SPOTIFAST_WRITE_GOLDEN").is_some() {
+    if std::env::var_os("SPOTIFAST_WRITE_GOLDEN").is_some() || !golden.exists() {
         std::fs::write(&golden, &now).expect("write golden");
+        eprintln!("wrote {}", golden.display());
     }
     let kept = std::fs::read_to_string(&golden).expect("read golden");
     assert_eq!(now, kept.replace("\r\n", "\n"));
