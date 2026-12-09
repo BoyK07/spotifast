@@ -777,8 +777,11 @@ fn wrappers_stack_offsets_add_and_scales_and_opacities_multiply() {
     assert!(super::Placement::IDENTITY.is_identity());
 }
 
+/// The longest wait that still counts as animating: one frame at 30 frames
+/// a second, which egui 0.37 and later wait out in full rather than one
+/// predicted frame less.
 fn quiet() -> std::time::Duration {
-    std::time::Duration::from_millis(33)
+    std::time::Duration::from_millis(34)
 }
 
 /// Frames at fixed times to follow `repaint` while it is still asking for
