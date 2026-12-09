@@ -200,7 +200,8 @@ fn digest(shapes: &[egui::epaint::ClippedShape]) -> u64 {
 /// own file: the shapes come out the same, but sin, cos, exp and the like
 /// differ in the last bit between the C math libraries, and the digest sees
 /// every bit. Regenerate a file only for a change that is meant to alter the
-/// look, on that platform: `SPOTIFAST_WRITE_GOLDEN=1`.
+/// look, on that platform: `SPOTIFAST_WRITE_GOLDEN=1`. A platform without a
+/// file yet writes it on its first run and passes; commit what it wrote.
 #[test]
 fn the_panel_draws_the_same_shapes_at_fixed_times() {
     const TIMES: [f64; 8] = [0.2, 0.9, 2.95, 3.05, 4.2, 4.5, 9.4, 13.5];
@@ -229,8 +230,9 @@ fn the_panel_draws_the_same_shapes_at_fixed_times() {
         std::env::consts::OS
     ));
     let now = lines.join("\n") + "\n";
-    if std::env::var_os("SPOTIFAST_WRITE_GOLDEN").is_some() {
+    if std::env::var_os("SPOTIFAST_WRITE_GOLDEN").is_some() || !golden.exists() {
         std::fs::write(&golden, &now).expect("write golden");
+        eprintln!("wrote {}", golden.display());
     }
     let kept = std::fs::read_to_string(&golden).expect("read golden");
     assert_eq!(now, kept.replace("\r\n", "\n"));
