@@ -17,7 +17,7 @@ pub fn viewport_builder(
     egui_zoom_factor: f32,
     event_loop: &ActiveEventLoop,
     native_options: &mut epi::NativeOptions,
-    window_settings: Option<WindowSettings>,
+    window_settings: &mut Option<WindowSettings>,
 ) -> ViewportBuilder {
     profiling::function_scope!();
 
@@ -30,7 +30,7 @@ pub fn viewport_builder(
     // Always use the default window size / position on iOS. Trying to restore the previous position
     // causes the window to be shown too small.
     #[cfg(not(target_os = "ios"))]
-    let inner_size_points = if let Some(mut window_settings) = window_settings {
+    let inner_size_points = if let Some(window_settings) = window_settings {
         // Restore pos/size from previous session
 
         // The app may change the zoom factor after the window exists, so the size may have been
@@ -45,12 +45,9 @@ pub fn viewport_builder(
         }
         window_settings.clamp_position_to_monitors(egui_zoom_factor, event_loop);
 
-        viewport_builder = window_settings.initialize_viewport_builder(
-            egui_zoom_factor,
-            event_loop,
-            viewport_builder,
-        );
-        window_settings.inner_size_points()
+        viewport_builder =
+            window_settings.initialize_viewport_builder(egui_zoom_factor, viewport_builder);
+        Some(window_settings.inner_size_points())
     } else {
         if let Some(pos) = viewport_builder.position {
             viewport_builder = viewport_builder.with_position(pos);
@@ -80,8 +77,8 @@ pub fn viewport_builder(
                 .to_logical::<f32>(egui_zoom_factor as f64 * monitor.scale_factor());
             let inner_size = inner_size_points.unwrap_or(egui::Vec2 { x: 800.0, y: 600.0 });
             if 0.0 < monitor_size.width && 0.0 < monitor_size.height {
-                let x = (monitor_size.width - inner_size.x) / 2.0;
-                let y = (monitor_size.height - inner_size.y) / 2.0;
+                let x = (monitor_size.width - inner_size.x) * 0.5;
+                let y = (monitor_size.height - inner_size.y) * 0.5;
                 viewport_builder = viewport_builder.with_position([x, y]);
             }
         }
@@ -151,6 +148,35 @@ pub fn create_storage_with_file(_file: impl Into<PathBuf>) -> Option<Box<dyn epi
 
 // ----------------------------------------------------------------------------
 
+/// Stands in for the system font provider when the `system_fonts` feature is off.
+///
+/// It never finds a font, but tells you once why nothing was even looked for,
+/// so missing CJK/Arabic/emoji glyphs don't look like an egui bug.
+#[cfg(not(feature = "system_fonts"))]
+#[derive(Default)]
+struct MissingSystemFontsWarning {
+    warned: core::sync::atomic::AtomicBool,
+}
+
+#[cfg(not(feature = "system_fonts"))]
+impl egui::FontProvider for MissingSystemFontsWarning {
+    fn font_for(&self, request: &egui::FallbackRequest<'_>) -> Option<egui::FontInsert> {
+        use core::sync::atomic::Ordering::Relaxed;
+        if !self.warned.swap(true, Relaxed) {
+            log::info!(
+                "No font has {:?}. \
+                 Enable the `system_fonts` feature in `eframe`, \
+                 add a font with `egui::Context::add_font`, \
+                 or set `NativeOptions::system_font_fallback` to `false` to silence this.",
+                request.cluster
+            );
+        }
+        None
+    }
+}
+
+// ----------------------------------------------------------------------------
+
 /// Everything needed to make a winit-based integration for [`epi`].
 ///
 /// Only one instance per app (not one per viewport).
@@ -173,6 +199,14 @@ pub struct EpiIntegration {
     can_drag_window: bool,
     #[cfg(feature = "persistence")]
     persist_window: bool,
+
+    /// Settings the root window was restored with, for the parts applied when it is first shown.
+    restored_window_settings: Option<WindowSettings>,
+
+    /// Normal (non-maximized) geometry of the root window, as last saved.
+    #[cfg(feature = "persistence")]
+    normal_geometry: Option<egui_winit::WindowGeometry>,
+
     app_icon_setter: super::app_icon::AppTitleIconSetter,
 }
 
@@ -200,10 +234,17 @@ impl EpiIntegration {
             #[cfg(feature = "glow")]
             glow_register_native_texture,
             #[cfg(feature = "wgpu_no_default_features")]
+            // We only care about the surface config if we are using wgpu
+            wgpu_surface_config: wgpu_render_state
+                .is_some()
+                .then_some(native_options.wgpu_options.surface),
+            #[cfg(feature = "wgpu_no_default_features")]
             wgpu_render_state,
             window: Some(Arc::clone(window)),
             raw_display_handle: window.display_handle().map(|h| h.as_raw()),
             raw_window_handle: window.window_handle().map(|h| h.as_raw()),
+            activation_token: None,
+            embedded_views: crate::EmbeddedViews::new(window.window_handle().map(|h| h.as_raw())),
         };
 
         let icon = native_options
@@ -221,6 +262,24 @@ impl EpiIntegration {
             Some(icon),
         );
 
+        if native_options.system_font_fallback {
+            egui_ctx.add_font_provider(cfg_select! {
+                feature = "system_fonts" => Arc::new(egui_system_font_provider::SystemFontProvider::new()),
+                _ => Arc::new(MissingSystemFontsWarning::default()),
+            });
+        }
+
+        let restored_window_settings = load_window_settings(frame.storage());
+        #[cfg(feature = "persistence")]
+        let normal_geometry = restored_window_settings
+            .map(|settings| settings.normal_geometry())
+            .or_else(|| {
+                // Nothing saved yet, so use the window's own geometry, unless it starts maximized:
+                (!window.is_maximized() && window.fullscreen().is_none()).then(|| {
+                    egui_winit::WindowGeometry::from_window(egui_ctx.zoom_factor(), window)
+                })
+            });
+
         Self {
             frame,
             last_auto_save: Instant::now(),
@@ -230,6 +289,9 @@ impl EpiIntegration {
             can_drag_window: false,
             #[cfg(feature = "persistence")]
             persist_window: native_options.persist_window,
+            restored_window_settings,
+            #[cfg(feature = "persistence")]
+            normal_geometry,
             app_icon_setter,
             beginning: Instant::now()
                 .checked_sub(web_time::Duration::from_secs_f64(egui_ctx.time()))
@@ -290,7 +352,7 @@ impl EpiIntegration {
         let run_started = super::frame_profile::start();
         let is_root_viewport = viewport_ui_cb.is_none();
 
-        let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
+        let mut full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             if let Some(viewport_ui_cb) = viewport_ui_cb {
                 // Child viewport
                 profiling::scope!("viewport_callback");
@@ -309,6 +371,11 @@ impl EpiIntegration {
             }
         });
         super::frame_profile::since(super::frame_profile::Phase::Run, run_started);
+
+        if is_root_viewport {
+            profiling::scope!("App::output_hook");
+            app.output_hook(&self.egui_ctx, &mut full_output);
+        }
 
         if is_root_viewport && close_requested {
             let canceled = full_output.viewport_output[&ViewportId::ROOT]
@@ -390,8 +457,14 @@ impl EpiIntegration {
     pub fn post_rendering(&mut self, window: &winit::window::Window) {
         profiling::function_scope!();
         if core::mem::take(&mut self.is_first_frame) {
+            if let Some(window_settings) = &self.restored_window_settings {
+                window_settings.before_first_show(window);
+            }
             // We keep hidden until we've painted something. See https://github.com/emilk/egui/pull/2279
             window.set_visible(true);
+            if let Some(window_settings) = &self.restored_window_settings {
+                window_settings.after_first_show(window);
+            }
         }
     }
 
@@ -422,11 +495,13 @@ impl EpiIntegration {
                 && self.persist_window
             {
                 profiling::scope!("native_window");
-                epi::set_value(
-                    storage,
-                    STORAGE_WINDOW_KEY,
-                    &WindowSettings::from_window(self.egui_ctx.zoom_factor(), window),
+                let window_settings = WindowSettings::from_window(
+                    self.egui_ctx.zoom_factor(),
+                    window,
+                    self.normal_geometry,
                 );
+                self.normal_geometry = Some(window_settings.normal_geometry());
+                epi::set_value(storage, STORAGE_WINDOW_KEY, &window_settings);
             }
             if app.persist_egui_memory() {
                 profiling::scope!("egui_memory");
@@ -482,7 +557,7 @@ mod tests {
 
     #[track_caller]
     fn assert_size(settings: &WindowSettings, expected: egui::Vec2) {
-        let size = settings.inner_size_points().expect("a size");
+        let size = settings.inner_size_points();
         assert!(
             (size - expected).length() < 1e-3,
             "{size:?} != {expected:?}"
@@ -494,7 +569,7 @@ mod tests {
         // A 1000x800 point window at zoom factor 1, saved by an app that had zoomed in:
         for zoom_factor in [1.25_f32, 2.0] {
             let saved = format!(
-                "(inner_size_points:Some((x:{},y:{})),zoom_factor:Some({zoom_factor}))",
+                "(normal_geometry:(outer_position_pixels:None,scale_factor:1.0,inner_size_points:(x:{},y:{}),zoom_factor:Some({zoom_factor})),fullscreen:false,maximized:false)",
                 1000.0 / zoom_factor,
                 800.0 / zoom_factor
             );
@@ -509,7 +584,7 @@ mod tests {
 
     #[test]
     fn window_settings_saved_without_zoom_factor_still_load() {
-        let saved = "(inner_position_pixels:Some((x:10.0,y:40.0)),outer_position_pixels:Some((x:10.0,y:10.0)),fullscreen:false,maximized:true,inner_size_points:Some((x:800.0,y:600.0)))";
+        let saved = "(normal_geometry:(outer_position_pixels:Some((x:10.0,y:10.0)),scale_factor:1.0,inner_size_points:(x:800.0,y:600.0)),fullscreen:false,maximized:true)";
         let mut settings: WindowSettings = ron::from_str(saved).expect("settings");
 
         settings.convert_to_zoom_factor(1.0);
