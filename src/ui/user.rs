@@ -232,7 +232,6 @@ fn profile_byline(
 }
 
 fn playlist_card(app: &mut App, ui: &mut egui::Ui, playlist: &Playlist) {
-    let palette = app.palette;
     let context_here = app.playing_context_uri().as_deref() == Some(playlist.uri.as_str());
     let playing_here = context_here && app.believed_playing();
     let card_art = app.art_px(widgets::CARD_ART);
@@ -259,10 +258,9 @@ fn playlist_card(app: &mut App, ui: &mut egui::Ui, playlist: &Playlist) {
         app.actions
             .push(Action::Open(Page::Playlist(playlist.id.clone())));
     }
-    egui::Popup::context_menu(&card.response)
+    fastframe_ui::Menu::new()
         .id(ui.make_persistent_id(("profile-playlist-menu", &playlist.uri)))
-        .frame(widgets::menu_frame(&palette))
-        .show(|ui| {
+        .show_context(&card.response, |ui| {
             widgets::context_menu_items(ui, app, &playlist.uri, &playlist.name, None);
         });
 }
@@ -300,10 +298,9 @@ fn artist_shelf(app: &mut App, ui: &mut egui::Ui, id: &str, title: &str, artists
                 app.actions
                     .push(Action::Open(Page::Artist(artist.id.clone())));
             }
-            egui::Popup::context_menu(&card.response)
+            fastframe_ui::Menu::new()
                 .id(ui.make_persistent_id((("profile-artist-menu", id), &artist.uri)))
-                .frame(widgets::menu_frame(&palette))
-                .show(|ui| {
+                .show_context(&card.response, |ui| {
                     widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None);
                 });
         }

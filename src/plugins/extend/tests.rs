@@ -447,22 +447,24 @@ fn menu_frame(app: &mut App, ctx: &egui::Context, track: bool, events: Vec<Event
             ..Default::default()
         },
         |ui| {
-            if track {
-                let item = crate::api::models::PlayableItem::Track(crate::api::models::Track {
-                    uri: "spotify:track:menu".into(),
-                    name: "Song".into(),
-                    ..Default::default()
-                });
-                crate::ui::widgets::item_menu(ui, app, &item, None, None);
-            } else {
-                crate::ui::widgets::context_menu_items(
-                    ui,
-                    app,
-                    "spotify:album:menu",
-                    "Album",
-                    None,
-                );
-            }
+            crate::ui::widgets::open_menu(ui, |ui| {
+                if track {
+                    let item = crate::api::models::PlayableItem::Track(crate::api::models::Track {
+                        uri: "spotify:track:menu".into(),
+                        name: "Song".into(),
+                        ..Default::default()
+                    });
+                    crate::ui::widgets::item_menu(ui, app, &item, None, None);
+                } else {
+                    crate::ui::widgets::context_menu_items(
+                        ui,
+                        app,
+                        "spotify:album:menu",
+                        "Album",
+                        None,
+                    );
+                }
+            });
         },
     );
     output.textures_delta.clear();
