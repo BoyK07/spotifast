@@ -122,11 +122,17 @@ pub enum Page {
     Album(String),
     Artist(String),
     Show(String),
+    /// A person's profile, by their user id.
+    User(String),
     /// Spotify's radio seeded by a song, playlist, album, or artist, by the
     /// seed's URI.
     Radio(String),
     Queue,
     Settings,
+    /// The page that lists, installs and removes plugins.
+    Plugins,
+    /// A page a plugin registered, by the plugin's id.
+    Plugin(String),
 }
 
 impl Page {
@@ -145,9 +151,12 @@ impl Page {
             Page::Album(id) => format!("album:{id}"),
             Page::Artist(id) => format!("artist:{id}"),
             Page::Show(id) => format!("show:{id}"),
+            Page::User(id) => format!("user:{id}"),
             Page::Radio(seed) => format!("radio:{seed}"),
             Page::Queue => "queue".into(),
             Page::Settings => "settings".into(),
+            Page::Plugins => "plugins".into(),
+            Page::Plugin(id) => format!("plugin:{id}"),
         }
     }
 
@@ -164,6 +173,7 @@ impl Page {
             "episodes" => Page::Episodes,
             "queue" => Page::Queue,
             "settings" => Page::Settings,
+            "plugins" => Page::Plugins,
             other => {
                 let (kind, id) = other.split_once(':')?;
                 match kind {
@@ -171,6 +181,8 @@ impl Page {
                     "album" => Page::Album(id.into()),
                     "artist" => Page::Artist(id.into()),
                     "show" => Page::Show(id.into()),
+                    "user" if crate::link::is_user_id(id) => Page::User(id.into()),
+                    "plugin" if !id.is_empty() => Page::Plugin(id.into()),
                     "radio" if crate::util::station_uri(id).is_some() => Page::Radio(id.into()),
                     _ => return None,
                 }
@@ -189,6 +201,8 @@ impl Page {
             "album" => Page::Album(id),
             "artist" => Page::Artist(id),
             "show" => Page::Show(id),
+            // `spotify:user:NAME:collection` and the like are not a profile.
+            "user" if parts.next().is_none() && crate::link::is_user_id(&id) => Page::User(id),
             _ => return None,
         })
     }
@@ -851,6 +865,10 @@ pub struct PlaylistPage {
     pub tail_checked: bool,
     /// Whether this generation's disk cache read has finished.
     pub cache_checked: bool,
+    /// The generation whose disk cache read was asked for. Pages are made
+    /// sure of on every frame, so one read per generation keeps a page whose
+    /// songs never arrive from reading the disk, and logging, each frame.
+    pub cache_requested: Option<u64>,
     /// The Spotify offset through which this snapshot is saved on disk.
     pub cache_saved_through: Option<u32>,
     pub cache_saved_total: Option<u32>,
@@ -967,6 +985,12 @@ pub struct ArtistPage {
     pub related: Loadable<Vec<Artist>>,
     pub filter: DiscographyFilter,
     pub show_all_top: bool,
+}
+
+/// A profile page: who the user is and what they share publicly.
+#[derive(Default)]
+pub struct UserPage {
+    pub profile: Loadable<crate::api::models::ProfileView>,
 }
 
 /// A radio page: the songs Spotify mixed for its seed, which are the songs
@@ -1141,6 +1165,10 @@ pub enum Action {
     OpenLink(String),
     Back,
     Forward,
+    /// Start Spotify DJ, when a plugin switched it on.
+    PlayDj,
+    /// Jump to the DJ's next set.
+    DjNextSet,
     PlayContext {
         uri: String,
         offset_uri: Option<String>,

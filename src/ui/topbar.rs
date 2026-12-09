@@ -200,7 +200,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let width = ui.available_width();
     let mut window_controls = super::window_controls_reservation(
         ui.ctx(),
-        app.show_queue_panel || app.show_friends_panel,
+        app.show_queue_panel || app.show_friends_panel || app.plugins.panel_open(),
         app.show_lyrics_panel,
         width,
     );
@@ -313,7 +313,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                     _ => {
                         // Translators: {version} is a version number such as 1.2.0.
-                        gettext(locale, "Update to {version}").replace("{version}", &update.version)
+                        gettext(locale, "Update to {version}")
+                            .replace("{version}", &crate::version::display(&update.version))
                     }
                 };
                 ui.painter()
@@ -328,7 +329,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     + badge_width(update_galley.as_ref(), UPDATE_BADGE_PADDING, labels)
             };
             let controls = RIGHT_CONTROLS_WIDTH
-                - if !app.visualizers_available() {
+                - if !app.visualizers_available()
+                    || app.plugins.hides(crate::plugins::Builtin::Milkdrop)
+                {
                     ICON_BUTTON_SIZE + ITEM_SPACING
                 } else {
                     0.0
@@ -345,6 +348,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 };
 
             let search_room = (ui.available_width() - window_controls.topbar_width).max(0.0);
+            // Plugin buttons only take room the field can spare beyond its
+            // narrowest layout, so `least_width` stays true.
+            let plugin_buttons = crate::plugins::topbar_buttons(
+                app,
+                search_room - controls - badges(false) - SEARCH_MIN,
+            );
+            let controls = controls + crate::plugins::buttons_width(plugin_buttons.len());
             // What sits before the field: the page padding, the navigation
             // buttons, and any window buttons. The panels beside the page
             // keep room for it (`least_width`).
@@ -354,6 +364,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let search_width = fit.search;
             let id = egui::Id::new("global-search");
             let before = app.search.query.clone();
+            if app.search.focus_requested {
+                app.search.focus_requested = false;
+                // As in browsers, select the query on focus so typing replaces
+                // it. Apply the selection before the field draws: egui handles
+                // typed text inside `TextEdit::show`, so a character arriving
+                // this frame must already see the selection.
+                let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                let end = app.search.query.chars().count();
+                if end > 0 {
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(end),
+                        )));
+                    state.store(ui.ctx(), id);
+                }
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
             let selected = egui::TextEdit::load_state(ui.ctx(), id)
                 .and_then(|state| state.cursor.char_range())
                 .is_some_and(|range| !range.is_empty());
@@ -366,10 +395,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &gettext(locale, "What do you want to play?"),
                 search_width,
             );
-            if app.search.focus_requested {
-                app.search.focus_requested = false;
-                response.request_focus();
-            }
             // Clear empties the field and hands it focus in the same frame.
             // Neither should leave the page: only typing a query does.
             let cleared = app.search.query.is_empty() && !before.is_empty();
@@ -489,6 +514,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             });
                         });
                         super::widgets::menu_separator(ui, &palette);
+                        if app.profiles_enabled()
+                            && let Some(id) = app.user.as_ref().map(|user| user.id.clone())
+                            && !id.is_empty()
+                            && super::widgets::menu_item(
+                                ui,
+                                &palette,
+                                Some(Icon::User),
+                                &gettext(locale, "Profile"),
+                            )
+                        {
+                            app.actions.push(Action::Open(Page::User(id)));
+                        }
                         if super::widgets::menu_item(
                             ui,
                             &palette,
@@ -560,6 +597,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::Open(Page::Settings));
                 }
                 if app.visualizers_available()
+                    && !app.plugins.hides(crate::plugins::Builtin::Milkdrop)
                     && theme::icon_button(
                         ui,
                         Icon::AudioLines,
@@ -593,6 +631,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .clicked()
                 {
                     app.actions.push(Action::ToggleWinampWindow);
+                }
+                for view in &plugin_buttons {
+                    crate::plugins::button(ui, app, view);
                 }
                 // A quiet spinner once the app has been at something in the
                 // background for a while, long enough that fast requests
@@ -642,7 +683,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .on_hover_text(
                         // Translators: {version} is a version number such as 1.2.0.
                         gettext(locale, "Version {version} is available.")
-                            .replace("{version}", &update.version),
+                            .replace("{version}", &crate::version::display(&update.version)),
                     )
                     .clicked()
                 {

@@ -234,10 +234,9 @@ impl Autoscroll {
                 }
             }
             if offset != active.offset {
-                // egui subtracts one predicted frame from this delay. Ask
-                // for two frames, as the skinned visualiser does, so the
-                // app's uncapped renderer does not spin while scrolling.
-                ctx.request_repaint_after(std::time::Duration::from_micros(33_334));
+                // At most 60 frames a second, so the app's uncapped
+                // renderer does not spin while scrolling.
+                crate::theme::repaint_after(ctx, std::time::Duration::from_micros(16_667));
             }
             active.offset = offset;
             if owner.input.viewport == ctx.viewport_id() {

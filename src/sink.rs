@@ -1,7 +1,7 @@
 //! Audio output for local playback.
 //!
-//! librespot's rodio sink panics if no output device is available. Release
-//! builds abort on that panic. This sink opens the device when playback starts
+//! librespot's rodio sink panics if no output device is available, which
+//! would take the player thread down. This sink opens the device when playback starts
 //! and reports a device it cannot open through the UI, from the first write
 //! (see `start`). Spotifast can then remain available as a Connect remote
 //! until an output appears.
@@ -102,7 +102,19 @@ pub struct AudioControl {
     waiting_for_track: AtomicBool,
     reset_output: AtomicBool,
     reset_processing: AtomicBool,
+    /// The player thread waits on the output (opening it, or for room in
+    /// its queue) rather than on audio from the network.
+    output_busy: AtomicBool,
     buffer_ms: u32,
+}
+
+/// Marks the output busy until dropped.
+struct OutputBusy<'a>(&'a AtomicBool);
+
+impl Drop for OutputBusy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 #[derive(Default)]
@@ -118,6 +130,7 @@ impl AudioControl {
             waiting_for_track: AtomicBool::new(false),
             reset_output: AtomicBool::new(false),
             reset_processing: AtomicBool::new(false),
+            output_busy: AtomicBool::new(false),
             buffer_ms: buffer_ms.clamp(*BUFFER_MS_RANGE.start(), *BUFFER_MS_RANGE.end()),
         })
     }
@@ -173,6 +186,18 @@ impl AudioControl {
     /// Opens the write gate once librespot has left the old decoder behind.
     pub fn track_changed(&self) {
         self.waiting_for_track.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the player thread is waiting on the output right now. A slow
+    /// Bluetooth device opening, or an output that stopped taking sound,
+    /// keeps the player quiet without the network being at fault.
+    pub fn output_busy(&self) -> bool {
+        self.output_busy.load(Ordering::SeqCst)
+    }
+
+    fn busy(&self) -> OutputBusy<'_> {
+        self.output_busy.store(true, Ordering::SeqCst);
+        OutputBusy(&self.output_busy)
     }
 
     /// Releases the gate if the requested replacement stopped instead.
@@ -721,6 +746,8 @@ impl RodioSink {
 
     /// Opens the output if it is not open, and has it ask for sound.
     fn open_if_needed(&mut self) -> Result<(), OpenError> {
+        let control = Arc::clone(&self.control);
+        let _busy = control.busy();
         // librespot's player thread decodes and queues every packet; ahead
         // of ordinary work, a busy or swapping machine keeps it waiting less
         // than the queue lasts (#88, #785). Once per thread, then free.
@@ -876,6 +903,8 @@ impl Sink for RodioSink {
         // decoded into memory at once. A full queue sleeps until rodio has
         // played `REFILL` of it, then is topped up in one go.
         let refill = u64::from(output.sample_rate) * REFILL.as_millis() as u64 / 1_000;
+        let control = Arc::clone(&self.control);
+        let _busy = control.busy();
         while queue_is_full(output.queued.frames(), output.sample_rate) {
             // Headphones that connect, a new default output, a device that
             // went away or a stream that stopped asking for sound: the
@@ -949,7 +978,7 @@ impl Saved {
     /// Reads the saved device against the outputs there are now. Listing
     /// asks the sound system, so this runs where opening the device does,
     /// never on the UI thread; nothing is listed for the default.
-    fn now(saved: Option<&str>) -> Self {
+    pub(crate) fn now(saved: Option<&str>) -> Self {
         let Some(saved) = saved.map(str::trim).filter(|saved| !saved.is_empty()) else {
             return Self::Default;
         };
@@ -972,7 +1001,7 @@ impl Saved {
         }
     }
 
-    fn device(&self) -> fastframe_audio::Device {
+    pub(crate) fn device(&self) -> fastframe_audio::Device {
         match self {
             Self::Default => fastframe_audio::Device::Default,
             Self::Id(id) => fastframe_audio::Device::Id(id.clone()),

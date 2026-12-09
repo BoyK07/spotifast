@@ -105,7 +105,15 @@ clients. Spotifast uses its session for:
   user presses the button. No Web API grant implements this operation.
 - **Display names and avatars** for the user IDs attached to songs in a
   playlist and for a playlist's owner, from the profile view Spotify's own
-  clients read.
+  clients read. A lookup Spotify does not answer, such as one it rate limits,
+  is asked again after one minute, then two, four and eight, five asks in
+  all; the ID shows until a name arrives.
+- **Profile pages** (a person's name, picture, follower and following counts,
+  public playlists and recently played artists) from the same profile view,
+  which needs no Web API grant. When the session cannot answer, the Web API's
+  `/users/{id}` and `/users/{id}/playlists` stand in, with followers and
+  playlists but no following count or artists. Your own profile also shows
+  the top and followed artists the Home and Artists pages already read.
 - **Precise EP types** for releases that the Web API groups with singles.
 - **Made for you** through Spotify's personalized Home section. This private
   request uses the playback session and an already verified Web API grant;
@@ -240,9 +248,13 @@ The Web API and librespot do not provide these features:
   generates these for its own clients. Spotifast only has plain shuffle.
   A Blend that a Spotify app already made opens like any playlist, with
   who added each song, but Spotifast cannot start or manage one.
-- **Spotify DJ.** Its special playlist context does not expose playable tracks
-  to librespot, so Spotifast leaves its card out of Made for you. See
-  [librespot issue #1604](https://github.com/librespot-org/librespot/issues/1604).
+- **Spotify DJ, unless a plugin switches it on.** Its special playlist context
+  does not expose playable tracks to stock librespot, so Spotifast leaves its
+  card out of Made for you. The shipped `spotify-dj` plugin switches on an
+  engine that follows Spotify's DJ session and plays its spoken parts, on
+  this computer's player only (not Soloist). See
+  [librespot issue #1604](https://github.com/librespot-org/librespot/issues/1604)
+  and `plugins/docs/dj.md` in the repository.
 - **Lossless through librespot.** librespot does not receive lossless streams.
   The optional [Soloist player](/soloist/) uses Spotify's own implementation.
   Its API does not report the delivered format or expose raw audio for

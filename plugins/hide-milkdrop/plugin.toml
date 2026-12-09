@@ -1,0 +1,7 @@
+id = "hide-milkdrop"
+name = "Hide MilkDrop"
+version = "1.0.0"
+author = "BoyK07"
+description = "Removes the MilkDrop button from the top bar while it is switched on. MilkDrop itself keeps working: Ctrl+Shift+K and Settings still open it."
+api_version = 1
+entry = "main.lua"

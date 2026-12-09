@@ -1,0 +1,2192 @@
+//! Note that this file contains code very similar to [`super::wgpu_integration`].
+//! When making changes to one you often also want to apply it to the other.
+//!
+//! This is also very complex code, and not very pretty.
+//! There is a bunch of improvements we could do,
+//! like removing a bunch of `unwraps`.
+
+#![expect(clippy::undocumented_unsafe_blocks)]
+#![expect(clippy::unwrap_used)]
+
+use core::{cell::RefCell, num::NonZeroU32};
+use std::{rc::Rc, sync::Arc, time::Instant};
+
+use egui_winit::ActionRequested;
+use glutin::{
+    config::GlConfig as _,
+    context::NotCurrentGlContext as _,
+    display::GetGlDisplay as _,
+    prelude::{GlDisplay as _, PossiblyCurrentGlContext as _},
+    surface::GlSurface as _,
+};
+use raw_window_handle::HasWindowHandle as _;
+use winit::{
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    window::{Window, WindowId},
+};
+
+use ahash::HashMap;
+use egui::{
+    DeferredViewportUiCallback, ImmediateViewport, OrderedViewportIdMap, ViewportBuilder,
+    ViewportClass, ViewportId, ViewportIdPair, ViewportInfo, ViewportOutput,
+};
+#[cfg(feature = "accesskit")]
+use egui_winit::accesskit_winit;
+use log::warn;
+
+use super::{
+    epi_integration, event_loop_context,
+    winit_integration::{EventResult, UserEvent, WinitApp, create_egui_context},
+};
+use crate::epaint::textures::TexturesDelta;
+use crate::{
+    App, AppCreator, CreationContext, NativeOptions, Result, Storage,
+    native::{epi_integration::EpiIntegration, winit_integration::sleep_if_invisible_or_minimized},
+};
+
+// ----------------------------------------------------------------------------
+// Types:
+
+pub struct GlowWinitApp<'app> {
+    repaint_proxy: Arc<egui::mutex::Mutex<EventLoopProxy<UserEvent>>>,
+    app_name: String,
+    native_options: NativeOptions,
+    running: Option<GlowWinitRunning<'app>>,
+
+    // Note that since this `AppCreator` is FnOnce we are currently unable to support
+    // re-initializing the `GlowWinitRunning` state on Android if the application
+    // suspends and resumes.
+    app_creator: Option<AppCreator<'app>>,
+
+    /// An optional pre-existing egui context. If `Some`, it is used instead of
+    /// creating a new one via [`create_egui_context`]. Taken during initialization.
+    egui_ctx: Option<egui::Context>,
+}
+
+/// State that is initialized when the application is first starts running via
+/// a Resumed event. On Android this ensures that any graphics state is only
+/// initialized once the application has an associated `SurfaceView`.
+struct GlowWinitRunning<'app> {
+    integration: EpiIntegration,
+    app: Box<dyn 'app + App>,
+
+    // These needs to be shared with the immediate viewport renderer, hence the Rc/Arc/RefCells:
+    glutin: Rc<RefCell<GlutinWindowContext>>,
+
+    // NOTE: one painter shared by all viewports.
+    painter: Rc<RefCell<egui_glow::Painter>>,
+
+    /// Any not yet applied deltas for this app.
+    pending_deltas: TexturesDelta,
+}
+
+impl Drop for GlowWinitRunning<'_> {
+    fn drop(&mut self) {
+        // Avoid debug panic when dropping unapplied deltas on teardown
+        self.pending_deltas.clear();
+    }
+}
+
+/// This struct will contain both persistent and temporary glutin state.
+///
+/// Platform Quirks:
+/// * Microsoft Windows: requires that we create a window before opengl context.
+/// * Android: window and surface should be destroyed when we receive a suspend event. recreate on resume event.
+///
+/// winit guarantees that we will get a Resumed event on startup on all platforms.
+/// * Before Resumed event: `gl_config`, `gl_context` can be created at any time. on windows, a window must be created to get `gl_context`.
+/// * Resumed: `gl_surface` will be created here. `window` will be re-created here for android.
+/// * Suspended: on android, we drop window + surface.  on other platforms, we don't get Suspended event.
+///
+/// The setup is divided between the `new` fn and `on_resume` fn. we can just assume that `on_resume` is a continuation of
+/// `new` fn on all platforms. only on android, do we get multiple resumed events because app can be suspended.
+struct GlutinWindowContext {
+    egui_ctx: egui::Context,
+
+    swap_interval: glutin::surface::SwapInterval,
+
+    /// Wait for the desktop compositor after each swap, instead of swapping with vsync.
+    /// See `GlutinWindowContext::new`.
+    pace_with_compositor: bool,
+
+    gl_config: glutin::config::Config,
+
+    max_texture_side: Option<usize>,
+
+    current_gl_context: Option<glutin::context::PossiblyCurrentContext>,
+    not_current_gl_context: Option<glutin::context::NotCurrentContext>,
+
+    viewports: OrderedViewportIdMap<Viewport>,
+    viewport_from_window: HashMap<WindowId, ViewportId>,
+    window_from_viewport: OrderedViewportIdMap<WindowId>,
+
+    focused_viewport: Option<ViewportId>,
+}
+
+struct Viewport {
+    ids: ViewportIdPair,
+    class: ViewportClass,
+    builder: ViewportBuilder,
+    deferred_commands: Vec<egui::viewport::ViewportCommand>,
+    info: ViewportInfo,
+    actions_requested: Vec<egui_winit::ActionRequested>,
+
+    /// Any not yet applied deltas for this viewport.
+    pending_delta: TexturesDelta,
+
+    /// The user-callback that shows the ui.
+    /// None for immediate viewports.
+    viewport_ui_cb: Option<Arc<DeferredViewportUiCallback>>,
+
+    // These three live and die together.
+    // TODO(emilk): clump them together into one struct!
+    gl_surface: Option<glutin::surface::Surface<glutin::surface::WindowSurface>>,
+    window: Option<Arc<Window>>,
+    egui_winit: Option<egui_winit::State>,
+
+    /// What the window shows now, when that is known.
+    painted: Option<PaintedFrame>,
+}
+
+/// What a painted frame put on screen. A frame that would put the same there
+/// again is not painted: the window keeps showing the last one, and the GPU
+/// does no work for a pointer moving over a part of the window that does not
+/// change.
+struct PaintedFrame {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    pixels_per_point: f32,
+    size: [u32; 2],
+    clear_color: [f32; 4],
+}
+
+impl Viewport {
+    /// Apply the commands, or defer them until we have a window.
+    fn process_commands(
+        &mut self,
+        egui_ctx: &egui::Context,
+        mut commands: Vec<egui::ViewportCommand>,
+    ) {
+        self.deferred_commands.append(&mut commands);
+
+        if let Some(window) = &self.window {
+            egui_winit::process_viewport_commands(
+                egui_ctx,
+                &mut self.info,
+                core::mem::take(&mut self.deferred_commands),
+                window,
+                &mut self.actions_requested,
+            );
+        }
+    }
+}
+
+impl Drop for Viewport {
+    fn drop(&mut self) {
+        // Avoid debug panic when dropping unapplied deltas on teardown
+        self.pending_delta.clear();
+    }
+}
+
+// ----------------------------------------------------------------------------
+
+impl<'app> GlowWinitApp<'app> {
+    pub fn new(
+        event_loop: &EventLoop<UserEvent>,
+        app_name: &str,
+        native_options: NativeOptions,
+        egui_ctx: Option<egui::Context>,
+        app_creator: AppCreator<'app>,
+    ) -> Self {
+        profiling::function_scope!();
+        Self {
+            repaint_proxy: Arc::new(egui::mutex::Mutex::new(event_loop.create_proxy())),
+            app_name: app_name.to_owned(),
+            native_options,
+            running: None,
+            app_creator: Some(app_creator),
+            egui_ctx,
+        }
+    }
+
+    #[expect(unsafe_code)]
+    fn create_glutin_windowed_context(
+        egui_ctx: &egui::Context,
+        event_loop: &ActiveEventLoop,
+        storage: Option<&dyn Storage>,
+        native_options: &mut NativeOptions,
+    ) -> Result<(GlutinWindowContext, egui_glow::Painter)> {
+        profiling::function_scope!();
+        let window_settings = epi_integration::load_window_settings(storage);
+
+        let winit_window_builder = epi_integration::viewport_builder(
+            egui_ctx.zoom_factor(),
+            event_loop,
+            native_options,
+            window_settings,
+        )
+        .with_visible(false); // Start hidden until we render the first frame to fix white flash on startup (https://github.com/emilk/egui/pull/3631)
+
+        let mut glutin_window_context = unsafe {
+            GlutinWindowContext::new(egui_ctx, winit_window_builder, native_options, event_loop)?
+        };
+
+        // Creates the window - must come before we create our glow context
+        glutin_window_context.initialize_window(ViewportId::ROOT, event_loop)?;
+
+        {
+            let viewport = &glutin_window_context.viewports[&ViewportId::ROOT];
+            let window = viewport.window.as_ref().unwrap(); // Can't fail - we just called `initialize_all_viewports`
+            epi_integration::apply_window_settings(window, window_settings);
+        }
+
+        let gl = unsafe {
+            profiling::scope!("glow::Context::from_loader_function");
+            Arc::new(glow::Context::from_loader_function(|s| {
+                let s = std::ffi::CString::new(s)
+                    .expect("failed to construct C string from string for gl proc address");
+
+                glutin_window_context.get_proc_address(&s)
+            }))
+        };
+
+        let painter = egui_glow::Painter::new(
+            gl,
+            "",
+            native_options.glow_options.shader_version,
+            native_options.dithering,
+        )?;
+
+        Ok((glutin_window_context, painter))
+    }
+
+    fn init_run_state(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<&mut GlowWinitRunning<'app>> {
+        profiling::function_scope!();
+
+        let storage = if let Some(file) = &self.native_options.persistence_path {
+            epi_integration::create_storage_with_file(file)
+        } else {
+            epi_integration::create_storage(
+                self.native_options
+                    .viewport
+                    .app_id
+                    .as_ref()
+                    .unwrap_or(&self.app_name),
+            )
+        };
+
+        let egui_ctx = self
+            .egui_ctx
+            .take()
+            .unwrap_or_else(|| create_egui_context(storage.as_deref()));
+
+        let (mut glutin, painter) = Self::create_glutin_windowed_context(
+            &egui_ctx,
+            event_loop,
+            storage.as_deref(),
+            &mut self.native_options,
+        )?;
+        let gl = Arc::clone(painter.gl());
+
+        let max_texture_side = painter.max_texture_side();
+        glutin.max_texture_side = Some(max_texture_side);
+        for viewport in glutin.viewports.values_mut() {
+            if let Some(egui_winit) = viewport.egui_winit.as_mut() {
+                egui_winit.set_max_texture_side(max_texture_side);
+            }
+        }
+
+        let painter = Rc::new(RefCell::new(painter));
+
+        let integration = EpiIntegration::new(
+            egui_ctx,
+            &glutin.window(ViewportId::ROOT),
+            &self.app_name,
+            &self.native_options,
+            storage,
+            Some(Arc::clone(&gl)),
+            Some(Box::new({
+                let painter = Rc::clone(&painter);
+                move |native| painter.borrow_mut().register_native_texture(native)
+            })),
+            #[cfg(feature = "wgpu_no_default_features")]
+            None,
+        );
+
+        {
+            let event_loop_proxy = Arc::clone(&self.repaint_proxy);
+            integration
+                .egui_ctx
+                .set_request_repaint_callback(move |info| {
+                    log::trace!("request_repaint_callback: {info:?}");
+                    let when = Instant::now() + info.delay;
+                    let cumulative_pass_nr = info.current_cumulative_pass_nr;
+                    event_loop_proxy
+                        .lock()
+                        .send_event(UserEvent::RequestRepaint {
+                            viewport_id: info.viewport_id,
+                            when,
+                            cumulative_pass_nr,
+                        })
+                        .ok();
+                });
+        }
+
+        #[cfg(feature = "accesskit")]
+        {
+            let event_loop_proxy = self.repaint_proxy.lock().clone();
+            let viewport = glutin.viewports.get_mut(&ViewportId::ROOT).unwrap(); // we always have a root
+            if let Viewport {
+                window: Some(window),
+                egui_winit: Some(egui_winit),
+                ..
+            } = viewport
+            {
+                egui_winit.init_accesskit(event_loop, window, event_loop_proxy);
+            }
+        }
+
+        if self
+            .native_options
+            .viewport
+            .mouse_passthrough
+            .unwrap_or(false)
+            && let Err(err) = glutin.window(ViewportId::ROOT).set_cursor_hittest(false)
+        {
+            log::warn!("set_cursor_hittest(false) failed: {err}");
+        }
+
+        let app_creator = core::mem::take(&mut self.app_creator)
+            .expect("Single-use AppCreator has unexpectedly already been taken");
+
+        crate::maybe_attach_inspection_plugin(&integration.egui_ctx, Some(self.app_name.clone()));
+
+        let app: Box<dyn 'app + App> = {
+            // Use latest raw_window_handle for eframe compatibility
+            use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
+
+            let gl_config = glutin.gl_config.clone();
+            let get_proc_address = move |addr: &_| gl_config.display().get_proc_address(addr);
+            let window = glutin.window(ViewportId::ROOT);
+            let cc = CreationContext {
+                egui_ctx: integration.egui_ctx.clone(),
+                integration_info: integration.frame.info().clone(),
+                storage: integration.frame.storage(),
+                gl: Some(gl),
+                get_proc_address: Some(Arc::new(get_proc_address)),
+                #[cfg(feature = "wgpu_no_default_features")]
+                wgpu_render_state: None,
+                window: Some(Arc::clone(&window)),
+                raw_display_handle: window.display_handle().map(|h| h.as_raw()),
+                raw_window_handle: window.window_handle().map(|h| h.as_raw()),
+            };
+            profiling::scope!("app_creator");
+            app_creator(&cc).map_err(crate::Error::AppCreation)?
+        };
+
+        let glutin = Rc::new(RefCell::new(glutin));
+
+        {
+            // Create weak pointers so that we don't keep
+            // state alive for too long.
+            let glutin = Rc::downgrade(&glutin);
+            let painter = Rc::downgrade(&painter);
+            let beginning = integration.beginning;
+
+            egui::Context::set_immediate_viewport_renderer(move |egui_ctx, immediate_viewport| {
+                if let (Some(glutin), Some(painter)) = (glutin.upgrade(), painter.upgrade()) {
+                    render_immediate_viewport(
+                        egui_ctx,
+                        &glutin,
+                        &painter,
+                        beginning,
+                        immediate_viewport,
+                    );
+                } else {
+                    log::warn!("render_sync_callback called after window closed");
+                }
+            });
+        }
+
+        Ok(self.running.insert(GlowWinitRunning {
+            integration,
+            app,
+            glutin,
+            painter,
+            pending_deltas: Default::default(),
+        }))
+    }
+}
+
+impl WinitApp for GlowWinitApp<'_> {
+    fn egui_ctx(&self) -> Option<&egui::Context> {
+        self.running.as_ref().map(|r| &r.integration.egui_ctx)
+    }
+
+    fn window(&self, window_id: WindowId) -> Option<Arc<Window>> {
+        let running = self.running.as_ref()?;
+        let glutin = running.glutin.borrow();
+        let viewport_id = *glutin.viewport_from_window.get(&window_id)?;
+        if let Some(viewport) = glutin.viewports.get(&viewport_id) {
+            viewport.window.clone()
+        } else {
+            None
+        }
+    }
+
+    fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId> {
+        self.running
+            .as_ref()?
+            .glutin
+            .borrow()
+            .window_from_viewport
+            .get(&id)
+            .copied()
+    }
+
+    fn save(&mut self) {
+        log::debug!("WinitApp::save called");
+        if let Some(running) = self.running.as_mut() {
+            profiling::function_scope!();
+
+            // This is used because of the "save on suspend" logic on Android. Once the application is suspended, there is no window associated to it, which was causing panics when `.window().expect()` was used.
+            let window_opt = running.glutin.borrow().window_opt(ViewportId::ROOT);
+
+            running
+                .integration
+                .save(running.app.as_mut(), window_opt.as_deref());
+        }
+    }
+
+    fn save_and_destroy(&mut self) {
+        if let Some(mut running) = self.running.take() {
+            profiling::function_scope!();
+
+            running.integration.save(
+                running.app.as_mut(),
+                Some(&running.glutin.borrow().window(ViewportId::ROOT)),
+            );
+            running.app.on_exit(Some(running.painter.borrow().gl()));
+            running.painter.borrow_mut().destroy();
+        }
+    }
+
+    fn run_ui_and_paint(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+    ) -> Result<EventResult> {
+        if let Some(running) = &mut self.running {
+            running.run_ui_and_paint(event_loop, window_id, false)
+        } else {
+            Ok(EventResult::Wait)
+        }
+    }
+
+    fn run_logic(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+    ) -> Result<EventResult> {
+        if let Some(running) = &mut self.running {
+            running.run_ui_and_paint(event_loop, window_id, true)
+        } else {
+            Ok(EventResult::Wait)
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult> {
+        log::debug!("Event::Resumed");
+
+        let running = if let Some(running) = &mut self.running {
+            // Not the first resume event. Create all outstanding windows.
+            running
+                .glutin
+                .borrow_mut()
+                .initialize_all_windows(event_loop);
+            running
+        } else {
+            // First resume event. Create our root window etc.
+            self.init_run_state(event_loop)?
+        };
+        let window_id = running.glutin.borrow().window_from_viewport[&ViewportId::ROOT];
+        Ok(EventResult::RepaintNow(window_id))
+    }
+
+    fn suspended(&mut self, _: &ActiveEventLoop) -> crate::Result<EventResult> {
+        if let Some(running) = &mut self.running {
+            running.glutin.borrow_mut().on_suspend()?;
+        }
+        Ok(EventResult::Save)
+    }
+
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) -> crate::Result<EventResult> {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event
+            && let Some(running) = &mut self.running
+        {
+            let mut glutin = running.glutin.borrow_mut();
+            if let Some(viewport) = glutin
+                .focused_viewport
+                .and_then(|viewport| glutin.viewports.get_mut(&viewport))
+                && let Some(window) = viewport.window.as_ref()
+            {
+                if !window.has_focus()
+                    && !viewport
+                        .egui_winit
+                        .as_ref()
+                        .map(|state| state.is_any_pointer_button_down())
+                        .unwrap_or(false)
+                {
+                    return Ok(EventResult::Wait);
+                }
+
+                if let Some(egui_winit) = viewport.egui_winit.as_mut()
+                    && egui_winit.on_mouse_motion(delta)
+                {
+                    return Ok(EventResult::RepaintNext(window.id()));
+                }
+            }
+        }
+
+        Ok(EventResult::Wait)
+    }
+
+    fn window_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        window_id: WindowId,
+        event: winit::event::WindowEvent,
+    ) -> Result<EventResult> {
+        if let Some(running) = &mut self.running {
+            Ok(running.on_window_event(window_id, &event))
+        } else {
+            Ok(EventResult::Exit)
+        }
+    }
+
+    #[cfg(feature = "accesskit")]
+    fn on_accesskit_event(&mut self, event: accesskit_winit::Event) -> crate::Result<EventResult> {
+        use super::winit_integration;
+
+        if let Some(running) = &self.running {
+            let mut glutin = running.glutin.borrow_mut();
+            if let Some(viewport_id) = glutin.viewport_from_window.get(&event.window_id).copied()
+                && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
+                && let Some(egui_winit) = &mut viewport.egui_winit
+            {
+                return Ok(winit_integration::on_accesskit_window_event(
+                    egui_winit,
+                    event.window_id,
+                    &event.window_event,
+                ));
+            }
+        }
+
+        Ok(EventResult::Wait)
+    }
+}
+
+impl GlowWinitRunning<'_> {
+    /// With `logic_only`, only [`crate::App::logic`] runs, as for a hidden window.
+    fn run_ui_and_paint(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        logic_only: bool,
+    ) -> Result<EventResult> {
+        profiling::function_scope!();
+
+        let Some(viewport_id) = self
+            .glutin
+            .borrow()
+            .viewport_from_window
+            .get(&window_id)
+            .copied()
+        else {
+            return Ok(EventResult::Wait);
+        };
+
+        profiling::finish_frame!();
+
+        let mut frame_timer = crate::stopwatch::Stopwatch::new();
+        frame_timer.start();
+
+        {
+            let glutin = self.glutin.borrow();
+            let viewport = &glutin.viewports[&viewport_id];
+            let is_immediate = viewport.viewport_ui_cb.is_none();
+            if is_immediate && viewport_id != ViewportId::ROOT {
+                // This will only happen if this is an immediate viewport.
+                // That means that the viewport cannot be rendered by itself and needs his parent to be rendered.
+                if let Some(parent_viewport) = glutin.viewports.get(&viewport.ids.parent)
+                    && let Some(window) = parent_viewport.window.as_ref()
+                {
+                    return Ok(EventResult::RepaintNext(window.id()));
+                }
+                return Ok(EventResult::Wait);
+            }
+        }
+
+        let (raw_input, viewport_ui_cb, is_visible, show_ui) = {
+            let mut glutin = self.glutin.borrow_mut();
+            let egui_ctx = glutin.egui_ctx.clone();
+            let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
+                return Ok(EventResult::Wait);
+            };
+            let Some(window) = viewport.window.as_ref() else {
+                return Ok(EventResult::Wait);
+            };
+            egui_winit::update_viewport_info(&mut viewport.info, &egui_ctx, window, false);
+
+            let is_visible = viewport.info.visible().unwrap_or(true);
+
+            let Some(egui_winit) = viewport.egui_winit.as_mut() else {
+                return Ok(EventResult::Wait);
+            };
+            let mut raw_input = egui_winit.take_egui_input(window);
+            let viewport_ui_cb = viewport.viewport_ui_cb.clone();
+
+            let show_ui = !logic_only
+                && (is_visible
+                    || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id));
+
+            self.integration.pre_update();
+
+            raw_input.time = Some(self.integration.beginning.elapsed().as_secs_f64());
+            raw_input.viewports = glutin
+                .viewports
+                .iter()
+                .map(|(id, viewport)| (*id, viewport.info.clone()))
+                .collect();
+
+            (raw_input, viewport_ui_cb, is_visible, show_ui)
+        };
+
+        if !show_ui || !is_visible {
+            if let Some(viewport) = self.glutin.borrow_mut().viewports.get_mut(&viewport_id) {
+                viewport.painted = None;
+            }
+        }
+
+        if !show_ui {
+            // Nothing will be shown, so we run no egui pass at all.
+            // That way all ui state is left untouched, and is still there
+            // when this viewport becomes visible again.
+            let is_root_viewport = viewport_ui_cb.is_none();
+            if is_root_viewport {
+                // The app logic keeps ticking, so it can e.g. ask to be shown again:
+                let egui::LogicOutput {
+                    platform_output,
+                    viewport_commands,
+                } = self
+                    .integration
+                    .update_logic_only(self.app.as_mut(), raw_input);
+
+                let mut glutin = self.glutin.borrow_mut();
+                if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+                    viewport.info.events.clear(); // they should have been processed
+                    if let Some(window) = viewport.window.clone()
+                        && let Some(egui_winit) = viewport.egui_winit.as_mut()
+                    {
+                        egui_winit.handle_platform_output_with_event_loop(
+                            &window,
+                            event_loop,
+                            platform_output,
+                        );
+                    }
+                }
+                for (id, commands) in viewport_commands {
+                    if let Some(viewport) = glutin.viewports.get_mut(&id) {
+                        viewport.process_commands(&self.integration.egui_ctx, commands);
+                    }
+                }
+            }
+
+            sleep_if_invisible_or_minimized(
+                self.glutin
+                    .borrow()
+                    .viewports
+                    .get(&viewport_id)
+                    .and_then(|viewport| viewport.window.as_deref()),
+            );
+
+            return Ok(if self.integration.should_close() {
+                EventResult::CloseRequested
+            } else {
+                EventResult::Wait
+            });
+        }
+
+        // HACK: In order to get the right clear_color, the system theme needs to be set, which
+        // usually only happens in the `update` call. So we call Options::begin_pass early
+        // to set the right theme. Without this there would be a black flash on the first frame.
+        self.integration
+            .egui_ctx
+            .options_mut(|opt| opt.begin_pass(&raw_input));
+        let clear_color = self
+            .app
+            .clear_color(&self.integration.egui_ctx.global_style().visuals);
+
+        // Cleared only once it is known the frame gets painted.
+        let clear_before_update = false;
+
+        if is_visible && clear_before_update {
+            // clear before we call update, so users can paint between clear-color and egui windows:
+
+            let mut glutin = self.glutin.borrow_mut();
+            let GlutinWindowContext {
+                viewports,
+                current_gl_context,
+                not_current_gl_context,
+                ..
+            } = &mut *glutin;
+            let viewport = &viewports[&viewport_id];
+            let Some(window) = viewport.window.as_ref() else {
+                return Ok(EventResult::Wait);
+            };
+            let Some(gl_surface) = viewport.gl_surface.as_ref() else {
+                return Ok(EventResult::Wait);
+            };
+
+            let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
+
+            {
+                frame_timer.pause();
+                change_gl_context(current_gl_context, not_current_gl_context, gl_surface);
+                frame_timer.resume();
+            }
+
+            self.painter
+                .borrow()
+                .clear(screen_size_in_pixels, clear_color);
+        }
+
+        // ------------------------------------------------------------
+        // The update function, which could call immediate viewports,
+        // so make sure we don't hold any locks here required by the immediate viewports rendeer.
+
+        let update_started = super::frame_profile::start();
+        let full_output =
+            self.integration
+                .update(self.app.as_mut(), viewport_ui_cb.as_deref(), raw_input);
+        super::frame_profile::since(super::frame_profile::Phase::Update, update_started);
+
+        // ------------------------------------------------------------
+
+        let Self {
+            integration,
+            app,
+            glutin,
+            painter,
+            pending_deltas,
+            ..
+        } = self;
+
+        let mut glutin = glutin.borrow_mut();
+        let mut painter = painter.borrow_mut();
+
+        let egui::FullOutput {
+            platform_output,
+            textures_delta,
+            shapes,
+            pixels_per_point,
+            viewport_output,
+        } = full_output;
+        pending_deltas.append(textures_delta);
+
+        glutin.remove_viewports_not_in(&viewport_output);
+
+        let GlutinWindowContext {
+            viewports,
+            current_gl_context,
+            not_current_gl_context,
+            pace_with_compositor,
+            ..
+        } = &mut *glutin;
+
+        let Some(viewport) = viewports.get_mut(&viewport_id) else {
+            return Ok(EventResult::Wait);
+        };
+
+        viewport.info.events.clear(); // they should have been processed
+        let window = viewport.window.clone().unwrap();
+        let gl_surface = viewport.gl_surface.as_ref().unwrap();
+        let egui_winit = viewport.egui_winit.as_mut().unwrap();
+
+        let output_started = super::frame_profile::start();
+        if platform_output.accesskit_update.is_some() {
+            super::frame_profile::accesskit();
+        }
+        egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
+        super::frame_profile::since(super::frame_profile::Phase::Output, output_started);
+
+        let compare_started = super::frame_profile::start();
+        let unchanged = is_visible
+            && pending_deltas.is_empty()
+            && viewport.actions_requested.is_empty()
+            && viewport.painted.as_ref().is_some_and(|painted| {
+                painted.size == <[u32; 2]>::from(window.inner_size())
+                    && painted.pixels_per_point == pixels_per_point
+                    && painted.clear_color == clear_color
+                    && painted.shapes == shapes
+            });
+        super::frame_profile::since(super::frame_profile::Phase::Compare, compare_started);
+        let painted = is_visible && !unchanged;
+
+        if is_visible && !unchanged {
+            // Only known to be on screen once the swap below succeeded.
+            viewport.painted = None;
+            let painting = PaintedFrame {
+                shapes: shapes.clone(),
+                pixels_per_point,
+                size: window.inner_size().into(),
+                clear_color,
+            };
+            let tessellate_started = super::frame_profile::start();
+            let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
+            super::frame_profile::since(super::frame_profile::Phase::Tessellate, tessellate_started);
+            let paint_started = super::frame_profile::start();
+
+            {
+                // We may need to switch contexts again, because of immediate viewports:
+                frame_timer.pause();
+                change_gl_context(current_gl_context, not_current_gl_context, gl_surface);
+                frame_timer.resume();
+            }
+
+            let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
+
+            if !clear_before_update {
+                painter.clear(screen_size_in_pixels, clear_color);
+            }
+
+            painter.paint_and_update_textures(
+                screen_size_in_pixels,
+                pixels_per_point,
+                &clipped_primitives,
+                pending_deltas,
+            );
+
+            {
+                for action in viewport.actions_requested.drain(..) {
+                    match action {
+                        ActionRequested::Screenshot(user_data) => {
+                            let screenshot = painter.read_screen_rgba(screen_size_in_pixels);
+                            egui_winit
+                                .egui_input_mut()
+                                .events
+                                .push(egui::Event::Screenshot {
+                                    viewport_id,
+                                    user_data,
+                                    image: screenshot.into(),
+                                });
+                        }
+                        ActionRequested::Cut => {
+                            egui_winit.egui_input_mut().events.push(egui::Event::Cut);
+                        }
+                        ActionRequested::Copy => {
+                            egui_winit.egui_input_mut().events.push(egui::Event::Copy);
+                        }
+                        ActionRequested::Paste => {
+                            if let Some(contents) = egui_winit.clipboard_text() {
+                                let contents = contents.replace("\r\n", "\n");
+                                if !contents.is_empty() {
+                                    egui_winit
+                                        .egui_input_mut()
+                                        .events
+                                        .push(egui::Event::Paste(contents));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                integration.post_rendering(&window);
+            }
+            super::frame_profile::since(super::frame_profile::Phase::Paint, paint_started);
+
+            {
+                // vsync - don't count as frame-time:
+                frame_timer.pause();
+                profiling::scope!("swap_buffers");
+                let context = current_gl_context.as_ref().ok_or_else(|| {
+                    egui_glow::PainterError::from(
+                        "failed to get current context to swap buffers".to_owned(),
+                    )
+                })?;
+
+                // On Wayland this makes winit wait for the compositor's frame callback before
+                // the next `RedrawRequested`, so we don't block in a vsync swap while hidden:
+                window.pre_present_notify();
+                let swap_started = super::frame_profile::start();
+                gl_surface.swap_buffers(context)?;
+                if *pace_with_compositor {
+                    wait_for_compositor();
+                }
+                super::frame_profile::since(super::frame_profile::Phase::Swap, swap_started);
+                frame_timer.resume();
+            }
+            viewport.painted = Some(painting);
+
+            // give it time to settle:
+            #[cfg(feature = "__screenshot")]
+            if integration.egui_ctx.cumulative_pass_nr() == 2
+                && let Ok(path) = std::env::var("EFRAME_SCREENSHOT_TO")
+            {
+                save_screenshot_and_exit(&path, &painter, screen_size_in_pixels);
+            }
+        }
+
+        glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
+
+        integration.report_frame_time(frame_timer.total_time_sec()); // don't count auto-save time as part of regular frame time
+        super::frame_profile::pass(painted);
+
+        integration.maybe_autosave(app.as_mut(), Some(&window));
+
+        sleep_if_invisible_or_minimized(Some(&window));
+
+        if integration.should_close() {
+            Ok(EventResult::CloseRequested)
+        } else {
+            Ok(EventResult::Wait)
+        }
+    }
+
+    fn on_window_event(
+        &mut self,
+        window_id: WindowId,
+        event: &winit::event::WindowEvent,
+    ) -> EventResult {
+        let mut glutin = self.glutin.borrow_mut();
+        let viewport_id = glutin.viewport_from_window.get(&window_id).copied();
+
+        // On Windows, if a window is resized by the user, it should repaint synchronously, inside the
+        // event handler.
+        //
+        // If this is not done, the compositor will assume that the window does not want to redraw,
+        // and continue ahead.
+        //
+        // In eframe's case, that causes the window to rapidly flicker, as it struggles to deliver
+        // new frames to the compositor in time.
+        //
+        // The flickering is technically glutin or glow's fault, but we should be responding properly
+        // to resizes anyway, as doing so avoids dropping frames.
+        //
+        // See: https://github.com/emilk/egui/issues/903
+        let mut repaint_asap = false;
+
+        match event {
+            winit::event::WindowEvent::Focused(focused) => {
+                let focused = if cfg!(target_os = "macos")
+                    && let Some(viewport_id) = viewport_id
+                    && let Some(viewport) = glutin.viewports.get(&viewport_id)
+                    && let Some(window) = &viewport.window
+                {
+                    // TODO(emilk): remove this work-around once we update winit
+                    // https://github.com/rust-windowing/winit/issues/4371
+                    // https://github.com/emilk/egui/issues/7588
+                    window.has_focus()
+                } else {
+                    *focused
+                };
+
+                glutin.focused_viewport = focused.then_some(viewport_id).flatten();
+            }
+
+            winit::event::WindowEvent::Resized(physical_size) => {
+                // Resize with 0 width and height is used by winit to signal a minimize event on Windows.
+                // See: https://github.com/rust-windowing/winit/issues/208
+                // This solves an issue where the app would panic when minimizing on Windows.
+                if 0 < physical_size.width
+                    && 0 < physical_size.height
+                    && let Some(viewport_id) = viewport_id
+                {
+                    repaint_asap = true;
+                    glutin.resize(viewport_id, *physical_size);
+                    if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+                        viewport.painted = None;
+                    }
+                }
+            }
+
+            winit::event::WindowEvent::Occluded(is_occluded) => {
+                if let Some(viewport_id) = viewport_id
+                    && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
+                {
+                    viewport.painted = None;
+                    viewport.info.occluded = Some(*is_occluded);
+                    if *is_occluded && let Some(window) = &viewport.window {
+                        // We only run the app logic for occluded windows, and paint nothing:
+                        super::winit_integration::notify_presentation_paused(window);
+                    }
+                }
+            }
+
+            winit::event::WindowEvent::CloseRequested => {
+                if viewport_id == Some(ViewportId::ROOT) && self.integration.should_close() {
+                    log::debug!(
+                        "Received WindowEvent::CloseRequested for main viewport - shutting down."
+                    );
+                    return EventResult::CloseRequested;
+                }
+
+                log::debug!("Received WindowEvent::CloseRequested for viewport {viewport_id:?}");
+
+                if let Some(viewport_id) = viewport_id
+                    && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
+                {
+                    // Tell viewport it should close:
+                    viewport.info.events.push(egui::ViewportEvent::Close);
+
+                    // We may need to repaint both us and our parent to close the window,
+                    // and perhaps twice (once to notice the close-event, once again to enforce it).
+                    // `request_repaint_of` does a double-repaint though:
+                    self.integration.egui_ctx.request_repaint_of(viewport_id);
+                    self.integration
+                        .egui_ctx
+                        .request_repaint_of(viewport.ids.parent);
+                }
+            }
+            _ => {}
+        }
+
+        if self.integration.should_close() {
+            return EventResult::CloseRequested;
+        }
+
+        let mut event_response = egui_winit::EventResponse {
+            consumed: false,
+            repaint: false,
+        };
+        if let Some(viewport_id) = viewport_id {
+            if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+                if let (Some(window), Some(egui_winit)) =
+                    (&viewport.window, &mut viewport.egui_winit)
+                {
+                    event_response = self.integration.on_window_event(window, egui_winit, event);
+                }
+            } else {
+                log::trace!("Ignoring event: no viewport for {viewport_id:?}");
+            }
+        } else {
+            log::trace!("Ignoring event: no viewport_id");
+        }
+
+        if event_response.repaint {
+            if repaint_asap {
+                EventResult::RepaintNow(window_id)
+            } else {
+                EventResult::RepaintNext(window_id)
+            }
+        } else {
+            EventResult::Wait
+        }
+    }
+}
+
+fn change_gl_context(
+    current_gl_context: &mut Option<glutin::context::PossiblyCurrentContext>,
+    not_current_gl_context: &mut Option<glutin::context::NotCurrentContext>,
+    gl_surface: &glutin::surface::Surface<glutin::surface::WindowSurface>,
+) {
+    profiling::function_scope!();
+
+    if !cfg!(target_os = "windows") {
+        // According to https://github.com/emilk/egui/issues/4289
+        // we cannot do this early-out on Windows.
+        // TODO(emilk): optimize context switching on Windows too.
+        // See https://github.com/emilk/egui/issues/4173
+
+        if let Some(current_gl_context) = current_gl_context {
+            profiling::scope!("is_current");
+            if gl_surface.is_current(current_gl_context) {
+                return; // Early-out to save a lot of time.
+            }
+        }
+    }
+
+    let not_current = if let Some(not_current_context) = not_current_gl_context.take() {
+        not_current_context
+    } else {
+        profiling::scope!("make_not_current");
+        current_gl_context
+            .take()
+            .unwrap()
+            .make_not_current()
+            .unwrap()
+    };
+
+    profiling::scope!("make_current");
+    *current_gl_context = Some(not_current.make_current(gl_surface).unwrap());
+}
+
+impl GlutinWindowContext {
+    #[expect(unsafe_code)]
+    unsafe fn new(
+        egui_ctx: &egui::Context,
+        viewport_builder: ViewportBuilder,
+        native_options: &NativeOptions,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<Self> {
+        profiling::function_scope!();
+
+        // There is a lot of complexity with opengl creation,
+        // so prefer extensive logging to get all the help we can to debug issues.
+
+        use glutin::prelude::*;
+        // convert native options to glutin options
+        let hardware_acceleration = match native_options.glow_options.hardware_acceleration {
+            egui_glow::HardwareAcceleration::Required => Some(true),
+            egui_glow::HardwareAcceleration::Preferred => None,
+            egui_glow::HardwareAcceleration::Off => Some(false),
+        };
+        // On Wayland, winit paces `RedrawRequested` by the compositor's frame callbacks
+        // (see `pre_present_notify`), which is what vsync means there. A blocking swap would add
+        // nothing but a way to hang: a compositor may never present a hidden window's buffer.
+        let is_wayland = {
+            use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+            event_loop
+                .display_handle()
+                .is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)))
+        };
+        // On Windows, a vsync swap on NVIDIA's default OpenGL present method (a DXGI swapchain
+        // composed by DWM) sometimes puts a frame on screen before anything is drawn on it:
+        // the window flashes its clear color for one frame. Swapping without vsync and then
+        // waiting for DWM's next composition has the same pacing, without the flashes.
+        // See <https://github.com/crmne/zapfast/issues/945>.
+        let pace_with_compositor = native_options.glow_options.vsync && cfg!(windows);
+        let swap_interval =
+            if native_options.glow_options.vsync && !is_wayland && !pace_with_compositor {
+                glutin::surface::SwapInterval::Wait(NonZeroU32::MIN)
+            } else {
+                glutin::surface::SwapInterval::DontWait
+            };
+        /*  opengl setup flow goes like this:
+            1. we create a configuration for opengl "Display" / "Config" creation
+            2. choose between special extensions like glx or egl or wgl and use them to create config/display
+            3. opengl context configuration
+            4. opengl context creation
+        */
+        // start building config for gl display
+        let config_template_builder = glutin::config::ConfigTemplateBuilder::new()
+            .prefer_hardware_accelerated(hardware_acceleration)
+            .with_depth_size(native_options.depth_buffer)
+            .with_stencil_size(native_options.stencil_buffer)
+            .with_transparency(native_options.viewport.transparent.unwrap_or(false));
+        // we don't know if multi sampling option is set. so, check if its more than 0.
+        let config_template_builder = if native_options.multisampling > 0 {
+            config_template_builder.with_multisampling(
+                native_options
+                    .multisampling
+                    .try_into()
+                    .expect("failed to fit multisamples option of native_options into u8"),
+            )
+        } else {
+            config_template_builder
+        };
+
+        log::debug!("trying to create glutin Display with config: {config_template_builder:?}");
+
+        // Create GL display. This may probably create a window too on most platforms. Definitely on `MS windows`. Never on Android.
+        let display_builder = glutin_winit::DisplayBuilder::new()
+            // we might want to expose this option to users in the future. maybe using an env var or using native_options.
+            //
+            // The justification for FallbackEgl over PreferEgl is at https://github.com/emilk/egui/pull/2526#issuecomment-1400229576 .
+            .with_preference(glutin_winit::ApiPreference::FallbackEgl)
+            .with_window_attributes(Some(egui_winit::apply_monitor_to_window_attributes(
+                egui_winit::create_winit_window_attributes(egui_ctx, viewport_builder.clone()),
+                &viewport_builder,
+                event_loop,
+            )));
+
+        let (window, gl_config) = {
+            profiling::scope!("DisplayBuilder::build");
+
+            display_builder
+                .build(
+                    event_loop,
+                    config_template_builder.clone(),
+                    |mut config_iterator| {
+                        let config = config_iterator.next().expect(
+                            "failed to find a matching configuration for creating glutin config",
+                        );
+                        log::debug!(
+                            "using the first config from config picker closure. config: {config:?}"
+                        );
+                        config
+                    },
+                )
+                .map_err(|e| crate::Error::NoGlutinConfigs(config_template_builder.build(), e))?
+        };
+        if let Some(window) = &window {
+            egui_winit::apply_viewport_builder_to_window(egui_ctx, window, &viewport_builder);
+        }
+
+        let gl_display = gl_config.display();
+        log::debug!(
+            "successfully created GL Display with version: {} and supported features: {:?}",
+            gl_display.version_string(),
+            gl_display.supported_features()
+        );
+        let glutin_raw_window_handle = window.as_ref().map(|w| {
+            w.window_handle()
+                .expect("Failed to get window handle")
+                .as_raw()
+        });
+        log::debug!("creating gl context using raw window handle: {glutin_raw_window_handle:?}");
+
+        let [default_attributes, fallback_attributes @ ..] =
+            context_attributes_to_try(glutin_raw_window_handle);
+        let gl_context = create_first_context(
+            default_attributes,
+            fallback_attributes,
+            |context_attributes| unsafe {
+                profiling::scope!("create_context");
+                gl_config
+                    .display()
+                    .create_context(&gl_config, context_attributes)
+            },
+        )?;
+        let not_current_gl_context = Some(gl_context);
+
+        let mut viewport_from_window = HashMap::default();
+        let mut window_from_viewport = OrderedViewportIdMap::default();
+        let mut viewport_info = ViewportInfo::default();
+        if let Some(window) = &window {
+            viewport_from_window.insert(window.id(), ViewportId::ROOT);
+            window_from_viewport.insert(ViewportId::ROOT, window.id());
+            egui_winit::update_viewport_info(&mut viewport_info, egui_ctx, window, true);
+
+            // Tell egui right away about native_pixels_per_point etc,
+            // so that the app knows about it during app creation:
+            let pixels_per_point = egui_winit::pixels_per_point(egui_ctx, window);
+
+            egui_ctx.input_mut(|i| {
+                i.raw
+                    .viewports
+                    .insert(ViewportId::ROOT, viewport_info.clone());
+
+                i.pixels_per_point = pixels_per_point;
+            });
+        }
+
+        let mut viewports = OrderedViewportIdMap::default();
+        viewports.insert(
+            ViewportId::ROOT,
+            Viewport {
+                ids: ViewportIdPair::ROOT,
+                class: ViewportClass::Root,
+                builder: viewport_builder,
+                deferred_commands: vec![],
+                info: viewport_info,
+                actions_requested: Default::default(),
+                pending_delta: Default::default(),
+                viewport_ui_cb: None,
+                gl_surface: None,
+                window: window.map(Arc::new),
+                egui_winit: None,
+                painted: None,
+            },
+        );
+
+        // the fun part with opengl gl is that we never know whether there is an error. the context creation might have failed, but
+        // it could keep working until we try to make surface current or swap buffers or something else. future glutin improvements might
+        // help us start from scratch again if we fail context creation and go back to preferEgl or try with different config etc..
+        // https://github.com/emilk/egui/pull/2541#issuecomment-1370767582
+
+        let mut slf = Self {
+            egui_ctx: egui_ctx.clone(),
+            swap_interval,
+            pace_with_compositor,
+            gl_config,
+            current_gl_context: None,
+            not_current_gl_context,
+            viewports,
+            viewport_from_window,
+            max_texture_side: None,
+            window_from_viewport,
+            focused_viewport: Some(ViewportId::ROOT),
+        };
+
+        slf.initialize_window(ViewportId::ROOT, event_loop)?;
+
+        Ok(slf)
+    }
+
+    /// Create a surface, window, and winit integration for all viewports lacking any of that.
+    ///
+    /// Errors will be logged.
+    fn initialize_all_windows(&mut self, event_loop: &ActiveEventLoop) {
+        profiling::function_scope!();
+
+        let viewports: Vec<ViewportId> = self.viewports.keys().copied().collect();
+
+        for viewport_id in viewports {
+            if let Err(err) = self.initialize_window(viewport_id, event_loop) {
+                log::error!("Failed to initialize a window for viewport {viewport_id:?}: {err}");
+            }
+        }
+    }
+
+    /// Create a surface, window, and winit integration for the viewport, if missing.
+    #[expect(unsafe_code)]
+    pub(crate) fn initialize_window(
+        &mut self,
+        viewport_id: ViewportId,
+        event_loop: &ActiveEventLoop,
+    ) -> Result {
+        profiling::function_scope!();
+
+        let viewport = self
+            .viewports
+            .get_mut(&viewport_id)
+            .expect("viewport doesn't exist");
+
+        let window = if let Some(window) = &mut viewport.window {
+            window
+        } else {
+            log::debug!("Creating a window for viewport {viewport_id:?}");
+            let window_attributes = egui_winit::apply_monitor_to_window_attributes(
+                egui_winit::create_winit_window_attributes(
+                    &self.egui_ctx,
+                    viewport.builder.clone(),
+                ),
+                &viewport.builder,
+                event_loop,
+            );
+            if window_attributes.transparent()
+                && self.gl_config.supports_transparency() == Some(false)
+                && !cfg!(target_os = "windows")
+            {
+                log::error!("Cannot create transparent window: the GL config does not support it");
+            }
+
+            let window = cfg_select! {
+                target_os = "windows" => {
+                    if viewport_id != ViewportId::ROOT && window_attributes.transparent() {
+                        // Preserve explicitly requested transparent child viewports on Windows.
+                        // Some GL paths report no transparency support although composition works.
+                        event_loop.create_window(window_attributes)?
+                    } else {
+                        glutin_winit::finalize_window(
+                            event_loop,
+                            window_attributes,
+                            &self.gl_config,
+                        )?
+                    }
+                }
+                _ => {
+                    // Keep the normal platform-specific finalization path elsewhere.
+                    glutin_winit::finalize_window(event_loop, window_attributes, &self.gl_config)?
+                }
+            };
+            egui_winit::apply_viewport_builder_to_window(
+                &self.egui_ctx,
+                &window,
+                &viewport.builder,
+            );
+
+            egui_winit::update_viewport_info(&mut viewport.info, &self.egui_ctx, &window, true);
+            viewport.window.insert(Arc::new(window))
+        };
+
+        viewport.egui_winit.get_or_insert_with(|| {
+            log::debug!("Initializing egui_winit for viewport {viewport_id:?}");
+            egui_winit::State::new(
+                self.egui_ctx.clone(),
+                viewport_id,
+                event_loop,
+                Some(window.scale_factor() as f32),
+                event_loop.system_theme(),
+                self.max_texture_side,
+            )
+        });
+
+        if viewport.gl_surface.is_none() {
+            log::debug!("Creating a gl_surface for viewport {viewport_id:?}");
+
+            // surface attributes
+            let (width_px, height_px): (u32, u32) = window.inner_size().into();
+            let width_px = NonZeroU32::new(width_px).unwrap_or(NonZeroU32::MIN);
+            let height_px = NonZeroU32::new(height_px).unwrap_or(NonZeroU32::MIN);
+            let surface_attributes = {
+                glutin::surface::SurfaceAttributesBuilder::<glutin::surface::WindowSurface>::new()
+                    .build(
+                        window
+                            .window_handle()
+                            .expect("Failed to get display handle")
+                            .as_raw(),
+                        width_px,
+                        height_px,
+                    )
+            };
+
+            // A compositor can close the connection while no window is shown
+            // (mutter does when a client binds an output it removed more than
+            // ten seconds earlier). EGL then fails to make the surface without
+            // an error code, and glutin panics on the missing code.
+            #[cfg(all(
+                feature = "wayland",
+                any(
+                    target_os = "linux",
+                    target_os = "dragonfly",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd"
+                )
+            ))]
+            if let Some(errno) = lost_wayland_connection(window) {
+                log::error!(
+                    "The Wayland compositor closed the connection (error {errno}), so no window can be made on it"
+                );
+                return Err(
+                    glutin::error::Error::from(glutin::error::ErrorKind::BadNativeWindow).into(),
+                );
+            }
+
+            log::trace!("creating surface with attributes: {surface_attributes:?}");
+            let gl_surface = unsafe {
+                self.gl_config
+                    .display()
+                    .create_window_surface(&self.gl_config, &surface_attributes)?
+            };
+
+            log::trace!("surface created successfully: {gl_surface:?}. making context current");
+
+            let not_current_gl_context =
+                if let Some(not_current_context) = self.not_current_gl_context.take() {
+                    not_current_context
+                } else {
+                    self.current_gl_context
+                        .take()
+                        .unwrap()
+                        .make_not_current()
+                        .unwrap()
+                };
+            let current_gl_context = not_current_gl_context.make_current(&gl_surface)?;
+
+            // try setting swap interval. but its not absolutely necessary, so don't panic on failure.
+            log::trace!("made context current. setting swap interval for surface");
+            if let Err(err) = gl_surface.set_swap_interval(&current_gl_context, self.swap_interval)
+            {
+                log::warn!("Failed to set swap interval due to error: {err}");
+            }
+
+            // we will reach this point only once in most platforms except android.
+            // create window/surface/make context current once and just use them forever.
+
+            viewport.gl_surface = Some(gl_surface);
+
+            self.current_gl_context = Some(current_gl_context);
+        }
+
+        self.viewport_from_window.insert(window.id(), viewport_id);
+        self.window_from_viewport.insert(viewport_id, window.id());
+
+        Ok(())
+    }
+
+    /// only applies for android. but we basically drop surface + window and make context not current
+    fn on_suspend(&mut self) -> Result {
+        log::debug!("received suspend event. dropping window and surface");
+        for viewport in self.viewports.values_mut() {
+            viewport.gl_surface = None;
+            viewport.window = None;
+        }
+        if let Some(current) = self.current_gl_context.take() {
+            log::debug!("context is current, so making it non-current");
+            self.not_current_gl_context = Some(current.make_not_current()?);
+        } else {
+            log::debug!("context is already not current??? could be duplicate suspend event");
+        }
+        Ok(())
+    }
+
+    fn viewport(&self, viewport_id: ViewportId) -> &Viewport {
+        self.viewports
+            .get(&viewport_id)
+            .expect("viewport doesn't exist")
+    }
+
+    fn window_opt(&self, viewport_id: ViewportId) -> Option<Arc<Window>> {
+        self.viewport(viewport_id).window.clone()
+    }
+
+    fn window(&self, viewport_id: ViewportId) -> Arc<Window> {
+        self.window_opt(viewport_id)
+            .expect("winit window doesn't exist")
+    }
+
+    fn resize(&mut self, viewport_id: ViewportId, physical_size: winit::dpi::PhysicalSize<u32>) {
+        let width_px = NonZeroU32::new(physical_size.width).unwrap_or(NonZeroU32::MIN);
+        let height_px = NonZeroU32::new(physical_size.height).unwrap_or(NonZeroU32::MIN);
+
+        if let Some(viewport) = self.viewports.get(&viewport_id)
+            && let Some(gl_surface) = &viewport.gl_surface
+        {
+            change_gl_context(
+                &mut self.current_gl_context,
+                &mut self.not_current_gl_context,
+                gl_surface,
+            );
+            gl_surface.resize(
+                self.current_gl_context
+                    .as_ref()
+                    .expect("failed to get current context to resize surface"),
+                width_px,
+                height_px,
+            );
+        }
+    }
+
+    fn get_proc_address(&self, addr: &core::ffi::CStr) -> *const core::ffi::c_void {
+        self.gl_config.display().get_proc_address(addr)
+    }
+
+    pub(crate) fn remove_viewports_not_in(
+        &mut self,
+        viewport_output: &OrderedViewportIdMap<ViewportOutput>,
+    ) {
+        // GC old viewports
+        self.viewports
+            .retain(|id, _| viewport_output.contains_key(id));
+        self.viewport_from_window
+            .retain(|_, id| viewport_output.contains_key(id));
+        self.window_from_viewport
+            .retain(|id, _| viewport_output.contains_key(id));
+    }
+
+    fn handle_viewport_output(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        egui_ctx: &egui::Context,
+        viewport_output: &OrderedViewportIdMap<ViewportOutput>,
+    ) {
+        profiling::function_scope!();
+
+        for (
+            viewport_id,
+            ViewportOutput {
+                parent,
+                class,
+                builder,
+                viewport_ui_cb,
+                commands,
+                repaint_delay: _, // ignored - we listened to the repaint callback instead
+            },
+        ) in viewport_output.clone()
+        {
+            let ids = ViewportIdPair::from_self_and_parent(viewport_id, parent);
+
+            let viewport = initialize_or_update_viewport(
+                &mut self.viewports,
+                ids,
+                class,
+                builder,
+                viewport_ui_cb,
+            );
+
+            let old_inner_size = viewport.window.as_ref().map(|window| window.inner_size());
+
+            viewport.process_commands(egui_ctx, commands);
+
+            // For Wayland : https://github.com/emilk/egui/issues/4196
+            if cfg!(target_os = "linux")
+                && let Some(window) = &viewport.window
+                && let Some(old_inner_size) = old_inner_size
+            {
+                let new_inner_size = window.inner_size();
+                if new_inner_size != old_inner_size {
+                    self.resize(viewport_id, new_inner_size);
+                }
+            }
+        }
+
+        // Create windows for any new viewports:
+        self.initialize_all_windows(event_loop);
+
+        self.remove_viewports_not_in(viewport_output);
+    }
+}
+
+fn initialize_or_update_viewport(
+    viewports: &mut OrderedViewportIdMap<Viewport>,
+    ids: ViewportIdPair,
+    class: ViewportClass,
+    mut builder: ViewportBuilder,
+    viewport_ui_cb: Option<Arc<dyn Fn(&mut egui::Ui) + Send + Sync>>,
+) -> &mut Viewport {
+    profiling::function_scope!();
+
+    use std::collections::btree_map::Entry;
+
+    if builder.icon.is_none() {
+        // Inherit icon from parent
+        builder.icon = viewports
+            .get_mut(&ids.parent)
+            .and_then(|vp| vp.builder.icon.clone());
+    }
+
+    let root_transparent = viewports
+        .get(&ViewportId::ROOT)
+        .and_then(|viewport| viewport.builder.transparent);
+
+    match viewports.entry(ids.this) {
+        Entry::Vacant(entry) => {
+            // New viewport:
+            if ids.this != ViewportId::ROOT && builder.transparent.is_none() {
+                // Child viewports inherit the root setting unless they explicitly override it.
+                builder.transparent = root_transparent;
+            }
+            log::debug!("Creating new viewport {:?} ({:?})", ids.this, builder.title);
+            entry.insert(Viewport {
+                ids,
+                class,
+                builder,
+                deferred_commands: vec![],
+                info: Default::default(),
+                actions_requested: Default::default(),
+                pending_delta: Default::default(),
+                viewport_ui_cb,
+                window: None,
+                egui_winit: None,
+                gl_surface: None,
+                painted: None,
+            })
+        }
+
+        Entry::Occupied(mut entry) => {
+            // Patch an existing viewport:
+            let viewport = entry.get_mut();
+
+            viewport.ids.parent = ids.parent;
+            viewport.class = class;
+            viewport.viewport_ui_cb = viewport_ui_cb;
+
+            let (mut delta_commands, recreate) = viewport.builder.patch(builder);
+
+            if recreate {
+                log::debug!(
+                    "Recreating window for viewport {:?} ({:?})",
+                    ids.this,
+                    viewport.builder.title
+                );
+                viewport.window = None;
+                viewport.egui_winit = None;
+                viewport.gl_surface = None;
+            }
+
+            viewport.deferred_commands.append(&mut delta_commands);
+
+            entry.into_mut()
+        }
+    }
+}
+
+/// Is this viewport, or any of its (transitive) descendant viewports, visible?
+///
+/// Immediate viewports are rendered inline while their parent's UI runs, so even
+/// if this viewport's window is occluded or minimized we must still run its UI to
+/// give any visible descendant a chance to be painted.
+fn is_viewport_or_descendant_visible(
+    viewports: &OrderedViewportIdMap<Viewport>,
+    viewport_id: ViewportId,
+) -> bool {
+    let Some(viewport) = viewports.get(&viewport_id) else {
+        return false;
+    };
+    if viewport.info.visible().unwrap_or(true) {
+        return true;
+    }
+    viewports.values().any(|child| {
+        child.ids.parent == viewport_id
+            && child.ids.this != viewport_id // ROOT is its own parent; avoid self-recursion.
+            && is_viewport_or_descendant_visible(viewports, child.ids.this)
+    })
+}
+
+/// This is called (via a callback) by user code to render immediate viewports,
+/// i.e. viewport that are directly nested inside a parent viewport.
+fn render_immediate_viewport(
+    egui_ctx: &egui::Context,
+    glutin: &RefCell<GlutinWindowContext>,
+    painter: &RefCell<egui_glow::Painter>,
+    beginning: Instant,
+    immediate_viewport: ImmediateViewport<'_>,
+) {
+    profiling::function_scope!();
+
+    let ImmediateViewport {
+        ids,
+        builder,
+        mut viewport_ui_cb,
+    } = immediate_viewport;
+
+    let viewport_id = ids.this;
+
+    {
+        let mut glutin = glutin.borrow_mut();
+
+        initialize_or_update_viewport(
+            &mut glutin.viewports,
+            ids,
+            ViewportClass::Immediate,
+            builder,
+            None,
+        );
+
+        let ret = event_loop_context::with_current_event_loop(|event_loop| {
+            glutin.initialize_window(viewport_id, event_loop)
+        });
+
+        if let Some(Err(err)) = ret {
+            log::error!(
+                "Failed to initialize a window for immediate viewport {viewport_id:?}: {err}"
+            );
+            return;
+        }
+    }
+
+    let input = {
+        let mut glutin = glutin.borrow_mut();
+
+        let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
+            return;
+        };
+        let (Some(egui_winit), Some(window)) = (&mut viewport.egui_winit, &viewport.window) else {
+            return;
+        };
+        egui_winit::update_viewport_info(&mut viewport.info, egui_ctx, window, false);
+
+        let mut raw_input = egui_winit.take_egui_input(window);
+        raw_input.viewports = glutin
+            .viewports
+            .iter()
+            .map(|(id, viewport)| (*id, viewport.info.clone()))
+            .collect();
+        raw_input.time = Some(beginning.elapsed().as_secs_f64());
+        raw_input
+    };
+
+    // ---------------------------------------------------
+    // Call the user ui-code, which could re-entrantly call this function again!
+    // No locks may be hold while calling this function.
+
+    let egui::FullOutput {
+        platform_output,
+        textures_delta,
+        shapes,
+        pixels_per_point,
+        viewport_output,
+    } = egui_ctx.run_ui(input, |ui| {
+        viewport_ui_cb(ui);
+    });
+
+    // ---------------------------------------------------
+
+    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+
+    let mut glutin = glutin.borrow_mut();
+
+    let GlutinWindowContext {
+        current_gl_context,
+        not_current_gl_context,
+        viewports,
+        pace_with_compositor,
+        ..
+    } = &mut *glutin;
+
+    if !textures_delta.is_empty() {
+        // Texture changes go to whichever window ends its pass first: the
+        // others may show the same shapes over changed textures.
+        for viewport in viewports.values_mut() {
+            viewport.painted = None;
+        }
+    }
+
+    let Some(viewport) = viewports.get_mut(&viewport_id) else {
+        warn!("Viewport disappeared unexpectedly!");
+        return;
+    };
+    viewport.pending_delta.append(textures_delta);
+
+    viewport.info.events.clear(); // they should have been processed
+
+    let (Some(egui_winit), Some(window), Some(gl_surface)) = (
+        &mut viewport.egui_winit,
+        &viewport.window,
+        &viewport.gl_surface,
+    ) else {
+        return;
+    };
+
+    let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
+
+    change_gl_context(current_gl_context, not_current_gl_context, gl_surface);
+
+    let current_gl_context = current_gl_context.as_ref().unwrap();
+
+    if !gl_surface.is_current(current_gl_context) {
+        log::error!(
+            "egui::show_viewport_immediate: viewport {:?} ({:?}) was not created on main thread.",
+            viewport.ids.this,
+            viewport.builder.title
+        );
+    }
+
+    egui_glow::painter::clear(
+        painter.borrow().gl(),
+        screen_size_in_pixels,
+        [0.0, 0.0, 0.0, 0.0],
+    );
+
+    painter.borrow_mut().paint_and_update_textures(
+        screen_size_in_pixels,
+        pixels_per_point,
+        &clipped_primitives,
+        &mut viewport.pending_delta,
+    );
+
+    {
+        profiling::scope!("swap_buffers");
+        if let Err(err) = gl_surface.swap_buffers(current_gl_context) {
+            log::error!("swap_buffers failed: {err}");
+        }
+        if *pace_with_compositor {
+            wait_for_compositor();
+        }
+    }
+
+    egui_winit.handle_platform_output(window, platform_output);
+
+    event_loop_context::with_current_event_loop(|event_loop| {
+        glutin.handle_viewport_output(event_loop, egui_ctx, &viewport_output);
+    });
+}
+
+/// Blocks until the desktop compositor has composed its next frame.
+///
+/// This is how frames are paced on Windows when vsync is wanted, see `GlutinWindowContext::new`.
+#[cfg(windows)]
+#[expect(unsafe_code)]
+fn wait_for_compositor() {
+    profiling::function_scope!();
+    // SAFETY: `DwmFlush` takes no arguments. It fails harmlessly (and at once) when DWM
+    // composition is off, which it never is on Windows 8 and later.
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+}
+
+#[cfg(not(windows))]
+fn wait_for_compositor() {}
+
+/// The OpenGL contexts to ask for, in order of preference.
+///
+/// 1. glutin's default, which is OpenGL 3.3 core.
+/// 2. OpenGL ES 2.0, for drivers that have no desktop OpenGL 3.3.
+/// 3. A compatibility profile without a minimum version. Drivers answer it with the newest
+///    version they support (e.g. OpenGL 3.1 on Intel HD Graphics 3000 under Windows), which
+///    `egui_glow` can use. This saves drivers that reject 3.3 core and cannot make ES contexts
+///    through WGL either.
+fn context_attributes_to_try(
+    raw_window_handle: Option<raw_window_handle::RawWindowHandle>,
+) -> [glutin::context::ContextAttributes; 3] {
+    use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile};
+
+    [
+        ContextAttributesBuilder::new().build(raw_window_handle),
+        ContextAttributesBuilder::new()
+            .with_context_api(ContextApi::Gles(None))
+            .build(raw_window_handle),
+        ContextAttributesBuilder::new()
+            .with_profile(GlProfile::Compatibility)
+            .build(raw_window_handle),
+    ]
+}
+
+/// Call `create` with `first`, then with each of `fallbacks` until one succeeds.
+///
+/// Logs every failure, and returns the last error if none succeeds.
+fn create_first_context<A: std::fmt::Debug, T, E: std::fmt::Display>(
+    first: A,
+    fallbacks: impl IntoIterator<Item = A>,
+    mut create: impl FnMut(&A) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let mut result = create(&first);
+    let mut attributes = first;
+    for fallback in fallbacks {
+        let Err(err) = &result else {
+            break;
+        };
+        log::warn!(
+            "Failed to create context using context attributes {attributes:?} due to error: {err}"
+        );
+        log::debug!("Retrying with fallback context attributes: {fallback:?}");
+        result = create(&fallback);
+        attributes = fallback;
+    }
+    result
+}
+
+#[cfg(feature = "__screenshot")]
+fn save_screenshot_and_exit(
+    path: &str,
+    painter: &egui_glow::Painter,
+    screen_size_in_pixels: [u32; 2],
+) {
+    assert!(
+        egui::load::has_extension(path, "png"),
+        "Expected EFRAME_SCREENSHOT_TO to end with '.png', got {path:?}"
+    );
+    let screenshot = painter.read_screen_rgba(screen_size_in_pixels);
+    image::save_buffer(
+        path,
+        screenshot.as_raw(),
+        screenshot.width() as u32,
+        screenshot.height() as u32,
+        image::ColorType::Rgba8,
+    )
+    .unwrap_or_else(|err| {
+        panic!("Failed to save screenshot to {path:?}: {err}");
+    });
+    log::info!("Screenshot saved to {path:?}.");
+
+    #[expect(clippy::exit)]
+    std::process::exit(0);
+}
+
+/// The error that closed `window`'s Wayland connection, if it is a Wayland
+/// window and the connection is gone.
+#[cfg(all(
+    feature = "wayland",
+    any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+#[expect(unsafe_code)]
+fn lost_wayland_connection(window: &Window) -> Option<i32> {
+    use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+
+    let RawDisplayHandle::Wayland(handle) = window.display_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: `display` is winit's live connection, which outlives `window`.
+    unsafe { wayland_connection_error(handle.display.as_ptr().cast()) }
+}
+
+/// The error that closed the Wayland connection `display`, if any.
+///
+/// A round trip on a queue of its own reads what the compositor has sent
+/// without dispatching any other queue's events, so a fatal error that is
+/// still in the socket is seen before a surface is made.
+///
+/// # Safety
+///
+/// `display` must be a live `wl_display`.
+#[cfg(all(
+    feature = "wayland",
+    any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+#[expect(unsafe_code)]
+unsafe fn wayland_connection_error(display: *mut wayland_sys::client::wl_display) -> Option<i32> {
+    use wayland_sys::{client::wayland_client_option, ffi_dispatch};
+
+    let client = wayland_client_option()?;
+    // SAFETY: the caller hands a live display. The queue is created, used and
+    // destroyed here, on one thread.
+    let errno = unsafe {
+        let queue = ffi_dispatch!(client, wl_display_create_queue, display);
+        if !queue.is_null() {
+            ffi_dispatch!(client, wl_display_roundtrip_queue, display, queue);
+            ffi_dispatch!(client, wl_event_queue_destroy, queue);
+        }
+        ffi_dispatch!(client, wl_display_get_error, display)
+    };
+    (errno != 0).then_some(errno)
+}
+
+/// [`wayland_connection_error`] against a stand-in compositor on a socket pair.
+#[cfg(all(
+    test,
+    feature = "wayland",
+    any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+mod wayland_connection_tests {
+    #![expect(unsafe_code)]
+
+    use std::io::{Read as _, Write as _};
+    use std::os::{fd::IntoRawFd as _, unix::net::UnixStream};
+
+    use wayland_sys::{client::wayland_client_option, ffi_dispatch};
+
+    use super::wayland_connection_error;
+
+    enum Answer {
+        /// `wl_callback.done` and `wl_display.delete_id`, as a live compositor does.
+        Done,
+        /// `wl_display.error`, as a compositor that ends the connection does.
+        ProtocolError,
+        /// Nothing: the compositor has closed its end.
+        Hangup,
+    }
+
+    fn message(object: u32, opcode: u16, args: &[u32]) -> Vec<u8> {
+        let size = 8 + 4 * args.len() as u32;
+        [object, (size << 16) | u32::from(opcode)]
+            .iter()
+            .chain(args)
+            .flat_map(|word| word.to_ne_bytes())
+            .collect()
+    }
+
+    /// The connection's error after one round trip, or `Err(())` on a
+    /// machine without libwayland-client, where there is nothing to test.
+    fn error_after_round_trip(answer: Answer) -> Result<Option<i32>, ()> {
+        let client = wayland_client_option().ok_or(())?;
+        let (ours, mut compositor) = UnixStream::pair().expect("socket pair");
+        let server = std::thread::Builder::new()
+            .name("stand-in compositor".to_owned())
+            .spawn(move || {
+                if matches!(answer, Answer::Hangup) {
+                    return;
+                }
+                // wl_display.sync(callback): object 1, opcode 0, one new id.
+                let mut sync = [0_u8; 12];
+                compositor.read_exact(&mut sync).expect("sync request");
+                let callback = u32::from_ne_bytes(sync[8..12].try_into().expect("four bytes"));
+                let reply = match answer {
+                    Answer::Done => {
+                        [message(callback, 0, &[0]), message(1, 1, &[callback])].concat()
+                    }
+                    Answer::ProtocolError => {
+                        // An error on an object other than the display, as
+                        // mutter's on the registry: code 0, and "gone" with
+                        // its terminating NUL, padded to a word.
+                        let text = u32::from_ne_bytes(*b"gone");
+                        message(1, 0, &[callback, 0, 5, text, 0])
+                    }
+                    Answer::Hangup => unreachable!(),
+                };
+                compositor.write_all(&reply).expect("reply");
+                // Keep the socket open until the client has read the reply.
+                let _ = compositor.read(&mut [0_u8; 1]);
+            })
+            .expect("spawn the stand-in compositor");
+        // SAFETY: the display owns the fd from here on, and is disconnected
+        // below, after its last use.
+        let result = unsafe {
+            let display = ffi_dispatch!(client, wl_display_connect_to_fd, ours.into_raw_fd());
+            assert!(!display.is_null(), "a display on the socket");
+            let error = wayland_connection_error(display);
+            ffi_dispatch!(client, wl_display_disconnect, display);
+            error
+        };
+        server.join().expect("the stand-in compositor");
+        Ok(result)
+    }
+
+    #[test]
+    fn a_live_connection_has_no_error() {
+        if let Ok(error) = error_after_round_trip(Answer::Done) {
+            assert_eq!(error, None);
+        }
+    }
+
+    #[test]
+    fn a_protocol_error_from_the_compositor_is_reported() {
+        if let Ok(error) = error_after_round_trip(Answer::ProtocolError) {
+            // libwayland reports a protocol error as EPROTO.
+            if cfg!(target_os = "linux") {
+                assert_eq!(error, Some(71));
+            } else {
+                assert!(error.is_some(), "a protocol error is an error");
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_connection_is_reported() {
+        if let Ok(error) = error_after_round_trip(Answer::Hangup) {
+            assert!(error.is_some(), "a hung-up compositor is an error");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{context_attributes_to_try, create_first_context};
+
+    #[test]
+    fn context_attributes_end_with_compatibility_profile() {
+        let attempts = context_attributes_to_try(None).map(|attributes| format!("{attributes:?}"));
+        assert!(attempts[0].contains("profile: None") && attempts[0].contains("api: None"));
+        assert!(attempts[1].contains("api: Some(Gles(None))"));
+        assert!(
+            attempts[2].contains("profile: Some(Compatibility)")
+                && attempts[2].contains("api: None"),
+            "the last resort asks for a compatibility profile of any version: {}",
+            attempts[2]
+        );
+    }
+
+    #[test]
+    fn create_first_context_stops_at_first_success() {
+        let mut tried = vec![];
+        let result: Result<&str, String> = create_first_context("core", ["es", "compat"], |&a| {
+            tried.push(a);
+            if a == "es" {
+                Ok(a)
+            } else {
+                Err(format!("{a} failed"))
+            }
+        });
+        assert_eq!(result, Ok("es"));
+        assert_eq!(tried, ["core", "es"]);
+    }
+
+    #[test]
+    fn create_first_context_tries_every_fallback_and_returns_last_error() {
+        let mut tried = vec![];
+        let result: Result<(), String> = create_first_context("core", ["es", "compat"], |&a| {
+            tried.push(a);
+            Err(format!("{a} failed"))
+        });
+        assert_eq!(result, Err("compat failed".to_owned()));
+        assert_eq!(tried, ["core", "es", "compat"]);
+
+        let mut tried = vec![];
+        let result: Result<&str, String> = create_first_context("core", ["es", "compat"], |&a| {
+            tried.push(a);
+            if a == "compat" {
+                Ok(a)
+            } else {
+                Err(format!("{a} failed"))
+            }
+        });
+        assert_eq!(result, Ok("compat"));
+        assert_eq!(tried, ["core", "es", "compat"]);
+    }
+}

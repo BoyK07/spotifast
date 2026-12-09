@@ -460,6 +460,11 @@ pub(crate) fn run() -> eframe::Result<()> {
     if let Err(error) = fastframe_log::Logging::new("spotifast", env!("CARGO_PKG_VERSION"))
         .filter(default_filter)
         .file(dirs.log_file())
+        // A repeated warning once grew the log to 155 GB (#1233). 10 MiB
+        // holds days of ordinary use and a verbose run's detail, and still
+        // attaches to a GitHub issue (25 MB per file). Past it the file
+        // becomes spotifast.1.log and a new one starts.
+        .max_file_size(10 * 1024 * 1024)
         .panic_log(dirs.panic_log())
         .panic_message(fastframe_log::PanicMessage::Redacted(
             fastframe_log::redact::links,
@@ -468,6 +473,7 @@ pub(crate) fn run() -> eframe::Result<()> {
     {
         eprintln!("not logging: {error}");
     }
+    spotifast::plugins::install_abort_hook();
     folders.log();
     if let Err(error) = dirs_ready {
         log::warn!("unable to create the application directories: {error}");
@@ -645,6 +651,13 @@ pub(crate) fn run() -> eframe::Result<()> {
         #[cfg(feature = "demo")]
         let creator_shot = shot.clone();
         let mini = lease.peek(MiniWindow::wanted);
+        let plugin_windows = lease.peek(spotifast::plugins::mini_first_height);
+        let mini = mini.map(|mini| MiniWindow {
+            size: mini.size + egui::vec2(0.0, plugin_windows),
+            ..mini
+        });
+        let pip = lease.peek(spotifast::plugins::pip_wanted);
+        let pip_shown = pip.is_some();
         let geometry = lease.peek(main_geometry);
         let locale = lease.peek(|app| app.locale);
         #[cfg(feature = "demo")]
@@ -663,7 +676,11 @@ pub(crate) fn run() -> eframe::Result<()> {
         };
         #[cfg(not(feature = "demo"))]
         let options = native_options(false, mini, None, geometry);
-        let options = profile_options(options, window_file.clone());
+        let options = match pip {
+            Some(pip) => pip_options(pip),
+            None => profile_options(options, window_file.clone()),
+        };
+        let options = spotifast::frame_pacing::native_options(options);
         #[cfg(windows)]
         let thumbbar_enabled = desktop_surfaces && options.viewport.taskbar != Some(false);
         #[cfg(target_os = "linux")]
@@ -723,6 +740,7 @@ pub(crate) fn run() -> eframe::Result<()> {
                 }
             }
             app.attach(&cc.egui_ctx);
+            spotifast::plugins::pip_attached(&mut app, pip_shown);
             #[cfg(windows)]
             let thumbbar = {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -965,6 +983,44 @@ fn native_options(
         viewport,
         persist_window,
         persistence_path,
+        ..Default::default()
+    }
+}
+
+/// The picture-in-picture window a plugin owns: small, frameless, always on
+/// top, resizable, opaque dark, with a taskbar button. Its size and position
+/// live in its own window file, so it neither reads nor overwrites the main
+/// window's.
+fn pip_options(pip: spotifast::plugins::PipWindow) -> eframe::NativeOptions {
+    #[cfg(target_os = "linux")]
+    let app_id = desktop_entry();
+    #[cfg(not(target_os = "linux"))]
+    let app_id = "spotifast";
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Spotifast")
+        .with_app_id(app_id)
+        .with_taskbar(true)
+        .with_icon(if cfg!(target_os = "macos") {
+            egui::IconData::default()
+        } else {
+            app_icon()
+        })
+        .with_decorations(false)
+        .with_transparent(false)
+        .with_resizable(true)
+        .with_maximize_button(false)
+        .with_inner_size(pip.size)
+        .with_min_inner_size(pip.min_size)
+        .with_window_level(app::on_top_window_level(true));
+    let viewport = Geometry {
+        position: pip.position,
+        ..Geometry::default()
+    }
+    .apply(viewport);
+    eframe::NativeOptions {
+        viewport,
+        persist_window: true,
+        persistence_path: Some(pip.storage_path),
         ..Default::default()
     }
 }
@@ -1324,6 +1380,35 @@ mod native_window_tests {
         }
     }
 
+    /// The picture-in-picture window opens frameless, on top, resizable and
+    /// at its final size and place, with its own window file.
+    #[test]
+    fn the_pip_window_opens_frameless_on_top_and_where_it_was_left() {
+        let options = pip_options(spotifast::plugins::PipWindow {
+            size: egui::vec2(420.0, 260.0),
+            min_size: egui::vec2(200.0, 90.0),
+            position: Some([30.0, 40.0]),
+            storage_path: "cache/pip.ron".into(),
+        });
+        let viewport = &options.viewport;
+        assert_eq!(viewport.inner_size, Some(egui::vec2(420.0, 260.0)));
+        assert_eq!(viewport.min_inner_size, Some(egui::vec2(200.0, 90.0)));
+        assert_eq!(viewport.max_inner_size, None);
+        assert_eq!(viewport.position, Some(egui::pos2(30.0, 40.0)));
+        assert_eq!(viewport.decorations, Some(false));
+        assert_eq!(viewport.resizable, Some(true));
+        assert_eq!(viewport.transparent, Some(false));
+        assert_eq!(viewport.taskbar, Some(true));
+        assert_eq!(viewport.title.as_deref(), Some("Spotifast"));
+        assert_eq!(viewport.maximized, None);
+        assert_eq!(viewport.window_level, Some(egui::WindowLevel::AlwaysOnTop));
+        assert_eq!(
+            options.persistence_path,
+            Some(std::path::PathBuf::from("cache/pip.ron"))
+        );
+        assert!(options.glow_options.vsync);
+    }
+
     #[test]
     fn only_windows_removes_the_native_frame() {
         assert!(!main_window_decorated(true));
@@ -1587,8 +1672,9 @@ impl eframe::App for Shell {
         false
     }
 
-    #[cfg(feature = "demo")]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        spotifast::frame_pacing::begin_pass(raw_input);
+        #[cfg(feature = "demo")]
         if let Some(drag) = self.drag.as_mut() {
             // The script owns the pointer: drop whatever the real one did.
             raw_input.events.retain(|event| {
@@ -1604,6 +1690,11 @@ impl eframe::App for Shell {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        spotifast::fullscreen_frame::sync(
+            ctx,
+            fastframe_titlebar::enabled(),
+            self.app.settings.winamp_window,
+        );
         // Taken out for the pass, so the logic can borrow the whole shell.
         let mut stalls = std::mem::take(&mut self.stalls);
         stalls.logic(|| self.run_logic(ctx, frame));
@@ -1619,7 +1710,9 @@ impl eframe::App for Shell {
     /// The mini player's window is see-through where the skin leaves it
     /// out; the big window paints itself over eframe's own ground.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.app.settings.winamp_window {
+        if spotifast::plugins::pip_window(&self.app) {
+            spotifast::plugins::pip_clear_color()
+        } else if self.app.settings.winamp_window {
             [0.0; 4]
         } else {
             egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()

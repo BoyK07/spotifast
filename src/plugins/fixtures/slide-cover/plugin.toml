@@ -1,0 +1,7 @@
+id = "slide-cover"
+name = "Slide cover"
+version = "0.1.0"
+author = "BoyK07"
+description = "Slides the cover up and fades it in whenever the track changes."
+api_version = 1
+entry = "main.lua"

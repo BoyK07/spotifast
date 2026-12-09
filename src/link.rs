@@ -23,6 +23,15 @@ const KINDS: [&str; 7] = [
 /// `spotify:playlist:ID`; strict comparisons need the one shape.
 pub fn canonical_context_uri(uri: &str) -> String {
     if let Some(rest) = uri.strip_prefix("spotify:user:") {
+        // The collection context reports the account id raw, while the app compares
+        // it against the encoded URI it plays. Return the encoded form so both match.
+        if let Some(name) = rest.strip_suffix(":collection")
+            && !name.is_empty()
+            && !name.contains(':')
+        {
+            let decoded = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+            return liked_songs_uri(&decoded);
+        }
         const PLAYLIST: &str = ":playlist:";
         if let Some(at) = rest.find(PLAYLIST) {
             let id = &rest[at + PLAYLIST.len()..];
@@ -34,13 +43,30 @@ pub fn canonical_context_uri(uri: &str) -> String {
     uri.to_owned()
 }
 
+/// The `spotify:user:<id>:collection` URI of an account's Liked Songs.
+///
+/// Spotify expects the user id percent-encoded in a context URI: an account
+/// whose id has an accent, such as `zoé`, must be sent as `zo%C3%A9`, or the
+/// Web API answers 400 `Invalid context uri` and the collection will not play.
+/// Unreserved characters stay as they are, so an alphanumeric id is unchanged.
+pub fn liked_songs_uri(user_id: &str) -> String {
+    const USER_ID: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    let id = percent_encoding::utf8_percent_encode(user_id, USER_ID);
+    format!("spotify:user:{id}:collection")
+}
+
 /// The canonical `spotify:<kind>:<id>` behind `text`, or `None` when it is
-/// not a link to a track, album, artist, playlist, show, episode, prerelease, or search.
+/// not a link to a track, album, artist, playlist, show, episode, prerelease, user, or search.
 ///
 /// Accepted: `spotify:track:ID`, the old `spotify:user:NAME:playlist:ID`,
 /// `spotify://track/ID`, and `https://open.spotify.com/track/ID` with or
 /// without a locale segment (`/intl-de/`), a query string, or the old
-/// `/user/NAME/playlist/ID` shape.
+/// `/user/NAME/playlist/ID` shape. A bare `spotify:user:NAME` or
+/// `/user/NAME` is a profile.
 pub fn parse(text: &str) -> Option<String> {
     if let Some(query) = search_query(text) {
         return Some(format!(
@@ -85,6 +111,9 @@ pub fn parse(text: &str) -> Option<String> {
         return None;
     };
     let kind = kind.to_ascii_lowercase();
+    if kind == "user" {
+        return (segments.len() == 2 && is_user_id(id)).then(|| format!("spotify:user:{id}"));
+    }
     if !KINDS.contains(&kind.as_str()) || !is_id(id) {
         return None;
     }
@@ -159,9 +188,56 @@ fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+/// Account names are chosen by people (or are numbers), so they may carry
+/// dots, dashes and underscores besides letters and digits.
+pub fn is_user_id(id: &str) -> bool {
+    id.bytes().any(|byte| byte.is_ascii_alphanumeric())
+        && !id.starts_with('.')
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liked_songs_uri_percent_encodes_a_non_ascii_user_id() {
+        // #given / #when / #then
+        assert_eq!(liked_songs_uri("zoé"), "spotify:user:zo%C3%A9:collection");
+        // Unreserved characters stay readable
+        assert_eq!(
+            liked_songs_uri("user.name-1_2~3"),
+            "spotify:user:user.name-1_2~3:collection"
+        );
+        // A plain alphanumeric id is byte-for-byte unchanged
+        assert_eq!(liked_songs_uri("demo"), "spotify:user:demo:collection");
+        assert_eq!(liked_songs_uri("a b"), "spotify:user:a%20b:collection");
+    }
+
+    #[test]
+    fn a_reported_collection_context_canonicalizes_to_the_encoded_uri() {
+        // #given / #when / #then
+        assert_eq!(
+            canonical_context_uri("spotify:user:zoé:collection"),
+            "spotify:user:zo%C3%A9:collection"
+        );
+        assert_eq!(
+            canonical_context_uri("spotify:user:zo%C3%A9:collection"),
+            "spotify:user:zo%C3%A9:collection"
+        );
+        assert_eq!(
+            canonical_context_uri("spotify:user:demo:collection"),
+            "spotify:user:demo:collection"
+        );
+        // Playlist contexts keep their existing canonical form
+        assert_eq!(
+            canonical_context_uri("spotify:user:carmine:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+            "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
+        );
+    }
 
     #[test]
     fn prerelease_web_and_protocol_links_keep_the_prerelease_id() {
@@ -238,6 +314,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn profile_links_become_the_user_uri() {
+        for link in [
+            "spotify:user:carmine",
+            "spotify://user/carmine",
+            "https://open.spotify.com/user/carmine",
+            "https://open.spotify.com/user/carmine?si=abc123",
+            "https://open.spotify.com/intl-nl/user/carmine/",
+            "  spotify:User:carmine ",
+        ] {
+            assert_eq!(
+                parse(link).as_deref(),
+                Some("spotify:user:carmine"),
+                "{link}"
+            );
+        }
+        assert_eq!(
+            parse("https://open.spotify.com/user/john.doe_99-x").as_deref(),
+            Some("spotify:user:john.doe_99-x")
+        );
+        // An old playlist link is still the playlist, not its owner.
+        assert_eq!(
+            parse("spotify:user:carmine:playlist:37i9dQZF1DXcBWIGoYBM5M").as_deref(),
+            Some("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
+        );
+    }
+
     /// What is not a page here, or not Spotify's at all, is refused rather
     /// than guessed at.
     #[test]
@@ -248,7 +351,13 @@ mod tests {
             "spotify:",
             "spotify:track",
             "spotify:track:",
-            "spotify:user:carmine",
+            "spotify:user:",
+            "spotify:user:carmine:collection",
+            "spotify:user:car mine",
+            "spotify:user:..",
+            "spotify:user:.",
+            "https://open.spotify.com/user/..",
+            "spotify:user:carmine/../etc",
             "spotify:search:bad%0Aquery",
             "spotify:station:track:4uLU6hMCjMI75M1A2tKUQC",
             "spotify:local:Artist:Album:Song:180",
@@ -256,7 +365,8 @@ mod tests {
             "spotify:track:a b",
             "https://example.com/track/4uLU6hMCjMI75M1A2tKUQC",
             "https://open.spotify.com/",
-            "https://open.spotify.com/user/carmine",
+            "https://open.spotify.com/user/",
+            "https://open.spotify.com/user/carmine/followers",
             "https://open.spotify.com/intl-it/",
             "file:///etc/passwd",
             "4uLU6hMCjMI75M1A2tKUQC",

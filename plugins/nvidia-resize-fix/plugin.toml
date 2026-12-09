@@ -1,0 +1,10 @@
+id = "nvidia-resize-fix"
+name = "NVIDIA resize fix"
+version = "1.0.0"
+author = "BoyK07"
+description = "On Windows with an NVIDIA graphics card, Spotifast's GPU memory grows each time the window is resized, because the driver presents OpenGL through DirectX. With your permission this sets the driver's OpenGL present method to native for Spotifast only. It takes effect at the next start; switching the plugin off puts the setting back."
+api_version = 1
+entry = "main.lua"
+
+[permissions]
+gpu_driver = true

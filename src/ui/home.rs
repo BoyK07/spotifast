@@ -87,7 +87,7 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
     let collection = app
         .user
         .as_ref()
-        .map(|user| format!("spotify:user:{}:collection", user.id));
+        .map(|user| crate::link::liked_songs_uri(&user.id));
     let liked_tile = || Tile {
         image: None,
         name: gettext(app.locale, "Liked Songs").into_owned(),
@@ -327,11 +327,17 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
 /// Renders session Home cards or approximate fallback cards in the same shelf.
 fn made_for_you(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let (playlists, loading, failure) = match &app.home.made_for_you {
+    let (mut playlists, loading, failure) = match &app.home.made_for_you {
         Loadable::Loaded(playlists) => (playlists.clone(), false, None),
         Loadable::Loading | Loadable::NotLoaded => (Vec::new(), true, None),
         Loadable::Failed(error) => (Vec::new(), false, Some(error.clone())),
     };
+    // Spotify's own Home never lists the DJ's playlist to us; a plugin that
+    // switched the DJ on gets its card first in the shelf.
+    if app.dj_enabled() {
+        playlists.retain(|playlist| playlist.uri != crate::made_for_you::DJ_URI);
+        playlists.insert(0, dj_card());
+    }
     if playlists.is_empty() && !loading && failure.is_none() {
         return;
     }
@@ -351,6 +357,21 @@ fn made_for_you(app: &mut App, ui: &mut egui::Ui) {
             playlist_cards(app, ui, "home-made_for_you-menu", &playlists);
         },
     );
+}
+
+/// The DJ's card: a playlist Spotify's apps show but its API never lists.
+fn dj_card() -> Playlist {
+    let mut playlist = Playlist {
+        id: crate::made_for_you::DJ_URI
+            .trim_start_matches("spotify:playlist:")
+            .into(),
+        uri: crate::made_for_you::DJ_URI.into(),
+        name: "DJ".into(),
+        ..Default::default()
+    };
+    playlist.owner.id = Some("spotify".into());
+    playlist.owner.display_name = Some("Spotify".into());
+    playlist
 }
 
 fn top_mixes(app: &mut App, ui: &mut egui::Ui) {
@@ -486,8 +507,17 @@ fn playlist_cards(app: &mut App, ui: &mut egui::Ui, menu: &str, playlists: &[Pla
             }
         }
         if card.clicked {
-            app.actions
-                .push(Action::Open(Page::Playlist(playlist.id.clone())));
+            // The DJ's playlist page has no songs to show: its card plays.
+            if playlist.uri == crate::made_for_you::DJ_URI {
+                app.actions.push(if context_here {
+                    Action::TogglePlay
+                } else {
+                    Action::PlayDj
+                });
+            } else {
+                app.actions
+                    .push(Action::Open(Page::Playlist(playlist.id.clone())));
+            }
         }
         egui::Popup::context_menu(&card.response)
             .id(ui.make_persistent_id((menu, &playlist.uri)))

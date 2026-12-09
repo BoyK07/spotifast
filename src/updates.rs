@@ -33,7 +33,7 @@ use std::sync::Mutex;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where the release files are.
-const DOWNLOADS: &str = "https://github.com/crmne/spotifast/releases/download";
+const DOWNLOADS: &str = "https://github.com/BoyK07/spotifast/releases/download";
 
 type UpdaterCache = Mutex<Option<(crate::settings::ProxyConfig, Updater)>>;
 static UPDATER: UpdaterCache = Mutex::new(None);
@@ -52,7 +52,7 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     // next one.
     appimage: true,
     ..UpdateConfig::new(
-        "crmne/spotifast",
+        "BoyK07/spotifast",
         "Spotifast",
         "spotifast",
         env!("CARGO_PKG_VERSION"),
@@ -477,6 +477,122 @@ mod tests {
         ));
     }
 
+    /// The files of a release, by address.
+    struct SignedFeed(std::collections::HashMap<String, Vec<u8>>);
+
+    impl fastframe_update::Transport for SignedFeed {
+        fn get(
+            &self,
+            request: &fastframe_update::Request<'_>,
+        ) -> anyhow::Result<fastframe_update::Response> {
+            Ok(match self.0.get(request.url) {
+                Some(body) => fastframe_update::Response::ok(std::io::Cursor::new(body.clone())),
+                None => fastframe_update::Response {
+                    status: 404,
+                    location: None,
+                    body: Box::new(std::io::empty()),
+                },
+            })
+        }
+    }
+
+    const FEED: &str = "http://127.0.0.1:8123";
+    const NEWER: &str = "0.17.301";
+
+    fn signed_feed(seed: u8) -> SignedFeed {
+        use ring::signature::Ed25519KeyPair;
+        let target = match std::env::consts::OS {
+            "windows" => format!("{}-pc-windows-msvc", std::env::consts::ARCH),
+            "macos" => "macos-universal".to_owned(),
+            _ => format!("{}-unknown-linux-gnu", std::env::consts::ARCH),
+        };
+        let package = format!("spotifast-v{NEWER}-{target}.tar.gz");
+        let manifest = format!("{}  {package}\n", "a".repeat(64));
+        let key = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+        let signature = key.sign(manifest.as_bytes());
+        let asset = |name: &str, size: usize| serde_json::json!({"name": name, "size": size, "browser_download_url": format!("{FEED}/{name}")});
+        let latest = serde_json::json!({
+            "tag_name": format!("v{NEWER}"),
+            "html_url": format!("{FEED}/notes"),
+            "assets": [
+                asset(&package, 10),
+                asset("checksums.txt", manifest.len()),
+                asset("checksums.txt.sig", 64),
+            ],
+        });
+        SignedFeed(
+            [
+                (
+                    format!("{FEED}/latest.json"),
+                    latest.to_string().into_bytes(),
+                ),
+                (format!("{FEED}/checksums.txt"), manifest.into_bytes()),
+                (
+                    format!("{FEED}/checksums.txt.sig"),
+                    signature.as_ref().to_vec(),
+                ),
+            ]
+            .into(),
+        )
+    }
+
+    /// The embedded configuration, running a version older than the feed's.
+    fn older() -> UpdateConfig {
+        UpdateConfig {
+            current_version: "0.0.1",
+            ..CONFIG
+        }
+    }
+
+    fn verify_with(config: UpdateConfig, feed: SignedFeed) -> anyhow::Result<()> {
+        let updater = Updater::new(config, feed).with_source(Source::local(FEED)?);
+        let release = updater
+            .check()?
+            .ok_or_else(|| anyhow::anyhow!("the feed offered no newer release"))?;
+        updater.verify(&release).map(|_| ())
+    }
+
+    fn trusting(seed: u8) -> UpdateConfig {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let public = Ed25519KeyPair::from_seed_unchecked(&[seed; 32])
+            .unwrap()
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        UpdateConfig {
+            publisher_key: Some(Box::leak(public.into_boxed_str())),
+            ..older()
+        }
+    }
+
+    #[test]
+    fn the_updater_trusts_this_forks_repository_and_key_only() {
+        assert_eq!(CONFIG.repository, "BoyK07/spotifast");
+        assert!(DOWNLOADS.contains("/BoyK07/spotifast/"));
+        let key = CONFIG.publisher_key.unwrap().trim();
+        assert_eq!(key.len(), 64);
+        assert_ne!(
+            key, "e44c87b1550484c687947bd927ae333ff431cc7adc6cc33533c628f82016b554",
+            "the upstream release key must not be trusted"
+        );
+    }
+
+    #[test]
+    fn a_release_signed_with_the_trusted_key_is_accepted() {
+        verify_with(trusting(1), signed_feed(1)).unwrap();
+    }
+
+    #[test]
+    fn a_release_signed_with_another_key_is_refused() {
+        let error = verify_with(trusting(2), signed_feed(1)).unwrap_err();
+        assert!(error.to_string().contains("signature"), "{error:#}");
+        // The embedded key refuses it too, as it would upstream's release.
+        let error = verify_with(older(), signed_feed(1)).unwrap_err();
+        assert!(error.to_string().contains("signature"), "{error:#}");
+    }
+
     fn managed(manager: Manager, command: &str) -> Option<Managed> {
         Some(Managed {
             manager,
@@ -567,7 +683,7 @@ mod tests {
                     saved
                 ),
                 Some(Route::Rpm {
-                    command: "sudo dnf install https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast-0.18.0-1.aarch64.rpm".into()
+                    command: "sudo dnf install https://github.com/BoyK07/spotifast/releases/download/v0.18.0/spotifast-0.18.0-1.aarch64.rpm".into()
                 }),
                 "{vendor:?}"
             );
@@ -591,7 +707,7 @@ mod tests {
             deb,
             Route::Deb {
                 download:
-                    "https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast_0.18.0_arm64.deb"
+                    "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/spotifast_0.18.0_arm64.deb"
                         .into(),
                 command: "sudo apt install ~/Downloads/spotifast_0.18.0_arm64.deb".into(),
             }
@@ -607,7 +723,7 @@ mod tests {
         assert_eq!(
             flatpak.download(),
             Some(
-                "https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast-v0.18.0-x86_64.flatpak"
+                "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/spotifast-v0.18.0-x86_64.flatpak"
             )
         );
         assert_eq!(
