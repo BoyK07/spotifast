@@ -431,7 +431,7 @@ impl Runtime {
         info.set("part", part)?;
         info.set("width", region.width())?;
         info.set("height", region.height())?;
-        let (time, dt) = ctx.input(|input| (input.time, input.stable_dt));
+        let (time, dt) = ctx.input(|input| (input.time, draw::frame_dt(input)));
         info.set("time", time)?;
         info.set("dt", dt)?;
         Placement::from_lua(function.call::<Option<Table>>(info)?)
