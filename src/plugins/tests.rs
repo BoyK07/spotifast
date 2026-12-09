@@ -1879,7 +1879,7 @@ fn plugins_page_toggle_unloads_and_loads_a_plugin_and_remembers_it() {
     let mut page = SectionFrame::new();
     let tree = page.frame("", vec![]);
     assert!(has_chip(&tree, "On"));
-    page.click("", Role::CheckBox, "beta");
+    page.click("", Role::Switch, "beta");
     assert_eq!(status(&page.app.plugins, "beta"), Status::Disabled);
     assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
     let saved = page.state_text();
@@ -1890,7 +1890,7 @@ fn plugins_page_toggle_unloads_and_loads_a_plugin_and_remembers_it() {
     restarted.reload_all();
     assert_eq!(status(&restarted, "beta"), Status::Disabled);
 
-    let tree = page.click("", Role::CheckBox, "beta");
+    let tree = page.click("", Role::Switch, "beta");
     assert_eq!(status(&page.app.plugins, "beta"), Status::Running);
     assert!(has_chip(&tree, "On"));
     let _ = std::fs::remove_dir_all(&page.root);
@@ -1917,10 +1917,10 @@ fn plugins_page_reload_rereads_files_and_shows_a_failure_that_can_be_retried() {
     page.click("", Role::Button, "Back");
     page.click("", Role::Button, "Reload all");
     assert!(failure(&page.app.plugins, "alpha").contains("again"));
-    page.click("", Role::CheckBox, "alpha");
+    page.click("", Role::Switch, "alpha");
     assert!(failure(&page.app.plugins, "alpha").contains("again"));
     write(&dir, "alpha", "main.lua", "-- ok");
-    page.click("", Role::CheckBox, "alpha");
+    page.click("", Role::Switch, "alpha");
     assert_eq!(status(&page.app.plugins, "alpha"), Status::Running);
     let _ = std::fs::remove_dir_all(&page.root);
 }
@@ -2354,7 +2354,7 @@ fn plugin_enabled_or_reloaded_live_gets_the_current_track_and_lyrics_once() {
 fn plugins_page_queues_requests_and_the_tick_applies_them() {
     use egui::accesskit::Role;
     let mut page = SectionFrame::new();
-    page.press("", Some(Role::CheckBox), "beta");
+    page.press("", Some(Role::Switch), "beta");
     assert_eq!(
         status(&page.app.plugins, "beta"),
         Status::Running,
@@ -2364,7 +2364,7 @@ fn plugins_page_queues_requests_and_the_tick_applies_them() {
         page.app.plugins.take_requests(),
         [Request::Enable("beta".to_owned(), false)]
     );
-    page.press("", Some(Role::CheckBox), "beta");
+    page.press("", Some(Role::Switch), "beta");
     tick(&mut page.app);
     assert_eq!(status(&page.app.plugins, "beta"), Status::Disabled);
     let _ = std::fs::remove_dir_all(&page.root);
@@ -2385,7 +2385,7 @@ fn plugins_page_edits_a_plugin_setting_through_its_controls() {
     }
     assert_eq!(page.setting("glow"), json!(true));
 
-    page.click("gamma", Role::CheckBox, "Glow");
+    page.click("gamma", Role::Switch, "Glow");
     assert_eq!(page.setting("glow"), json!(false));
     page.click_label("gamma", "high");
     assert_eq!(page.setting("quality"), json!("high"));
