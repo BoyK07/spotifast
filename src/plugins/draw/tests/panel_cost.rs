@@ -156,7 +156,7 @@ fn bench_panel((mut app, ctx): (crate::app::App, egui::Context), name: &str) {
             .iter()
             .map(|p| match &p.primitive {
                 egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
-                egui::epaint::Primitive::Callback(_) => 0,
+                egui::epaint::Primitive::Callback(_) | egui::epaint::Primitive::Clear(_) => 0,
             })
             .sum::<usize>();
     }

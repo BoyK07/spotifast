@@ -3,9 +3,8 @@
 //! A pause becomes a whole number of the display's frames, rounded up so the
 //! frame rate a plugin asks for is the most it gets: 60 frames a second on a
 //! 165 Hz display is every third frame, evenly, rather than an uneven mix of
-//! every second and every third. egui starts a repaint one predicted frame
-//! before the delay it was given, so the delay asked for makes up for that,
-//! and a frame a little early still counts as due.
+//! every second and every third. Since 0.37 egui keeps the whole delay it
+//! was given, and a frame a little early still counts as due.
 
 use std::time::Duration;
 
@@ -64,13 +63,13 @@ impl Pacing {
     }
 
     /// [`Pacing::delay`] when `elapsed` seconds of this frame have gone by.
-    /// egui wakes one predicted frame early, counting from when the repaint
-    /// is asked for. Aligned frames then wait for the display's next frame,
-    /// so waking halfway through the display frame before the target lands
-    /// on it, with room for timer and compositor jitter either way.
+    /// egui wakes after the whole delay, counting from when the repaint is
+    /// asked for. Aligned frames then wait for the display's next frame, so
+    /// waking halfway through the display frame before the target lands on
+    /// it, with room for timer and compositor jitter either way.
     fn delay_after(self, until: f64, elapsed: f64) -> Duration {
         let ask = if self.aligned {
-            until + self.period * WAKE_AFTER - elapsed
+            until - self.period * WAKE_BEFORE - elapsed
         } else {
             until
         };
@@ -79,9 +78,9 @@ impl Pacing {
     }
 }
 
-/// How far into the display frame before the target an aligned frame wakes,
-/// in display frames.
-const WAKE_AFTER: f64 = 0.5;
+/// How long before the target an aligned frame wakes, in display frames:
+/// halfway through the display frame before it.
+const WAKE_BEFORE: f64 = 0.5;
 /// The shortest delay asked for, in seconds.
 const MIN_DELAY: f64 = 1e-6;
 
@@ -115,15 +114,15 @@ mod tests {
         assert!(pacing.due(drawn, 1.0 / 60.0, drawn + 3.0 * HZ_165));
     }
 
-    /// egui subtracts one predicted frame from the delay; the pass it wakes
-    /// for then waits for the display's next frame when aligned.
+    /// egui keeps the whole delay; the pass it wakes for then waits for the
+    /// display's next frame when aligned.
     #[test]
     fn the_asked_delay_wakes_egui_inside_the_frame_before_the_target() {
         let pacing = Pacing::new(HZ_165, true);
         let target = pacing.round(1.0 / 60.0);
         for elapsed in [0.0, 0.002, 0.005] {
             let asked = pacing.delay_after(target, elapsed).as_secs_f64();
-            let wake = elapsed + asked - HZ_165;
+            let wake = elapsed + asked;
             assert!(
                 (wake - (target - HZ_165 / 2.0)).abs() < 1e-9,
                 "{wake} {target}"
@@ -131,7 +130,7 @@ mod tests {
         }
 
         let unaligned = Pacing::new(1.0 / 60.0, false);
-        let wake = unaligned.delay(1.0 / 30.0).as_secs_f64() - 1.0 / 60.0;
+        let wake = unaligned.delay(1.0 / 30.0).as_secs_f64();
         assert!(
             unaligned.due(0.0, 1.0 / 30.0, wake),
             "a pass woken early still draws"

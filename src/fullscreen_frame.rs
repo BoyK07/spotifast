@@ -27,7 +27,7 @@ pub fn sync(ctx: &Context, custom_titlebar: bool, mini_player: bool) {
         return;
     }
     let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-    let id = Id::new("spotifast_fullscreen_frame");
+    let id = Id::unique("spotifast_fullscreen_frame");
     let handled = ctx.data(|data| data.get_temp::<bool>(id));
     if needs_shadow_refresh(fullscreen, handled, custom_titlebar, mini_player) {
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));

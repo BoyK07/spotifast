@@ -110,7 +110,7 @@ impl PageState {
 }
 
 fn state_id() -> Id {
-    Id::new("plugins-page-state")
+    Id::unique("plugins-page-state")
 }
 
 /// Whether `item` shows under `tab` for the search text `needle`.
@@ -375,7 +375,7 @@ fn button(
     let sense = if busy { Sense::hover() } else { Sense::click() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let live = enabled && !busy;
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, live, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, live, label));
     if ui.is_rect_visible(rect) {
         let mut background = if live && response.hovered() {
             hover
@@ -505,7 +505,7 @@ fn browse(
     let mut chosen_grid = grid;
     let toggles = 2.0 * (18.0 + theme::ICON_BUTTON_PAD);
     ui.horizontal(|ui| {
-        let id = Id::new("plugins-search");
+        let id = Id::unique("plugins-search");
         let room = ui.available_width() - toggles - ui.spacing().item_spacing.x;
         widgets::search_field(
             ui,
@@ -762,7 +762,7 @@ fn paint_tile(app: &mut App, ui: &Ui, palette: &Palette, item: &Listed, rect: Re
 
 /// The texture of an icon, uploaded once per load.
 fn texture(ctx: &egui::Context, id: &str, load: u64, icon: &super::icons::Icon) -> TextureHandle {
-    let key = Id::new(("plugin-icon-texture", id));
+    let key = Id::unique(("plugin-icon-texture", id));
     if let Some((cached, handle)) = ctx.data(|data| data.get_temp::<(u64, TextureHandle)>(key))
         && cached == load
     {
@@ -819,8 +819,7 @@ fn chip(ui: &mut Ui, palette: &Palette, kind: Chip, max: f32) -> Response {
     );
     let size = galley.size() + vec2(16.0, 8.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::focusable_noninteractive());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.to_owned()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label.to_owned()));
     if ui.is_rect_visible(rect) {
         let fill = match kind {
             Chip::Off | Chip::NotInstalled => palette.surface_active,
@@ -866,10 +865,10 @@ fn card_surface(ui: &Ui, palette: &Palette, rect: Rect, hovered: bool) {
 /// The clickable area of a card or row: the accessible name, scrolling into
 /// view on keyboard focus, and the hand cursor.
 fn open_area(ui: &Ui, rect: Rect, key: (&str, &str), item: &Listed) -> Response {
-    let response = ui.interact(rect, ui.id().with(key), Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with(key), Sense::click());
     let label = format!("{}, {}", item.name, version_line(item));
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label.clone())
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.clone())
     });
     if response.gained_focus() {
         response.scroll_to_me(None);
@@ -1613,7 +1612,7 @@ fn setting_control(
     setting: &Setting,
     value: &Value,
 ) -> Option<Value> {
-    let edit_id = Id::new(("plugin-setting", plugin, setting.key.as_str()));
+    let edit_id = Id::unique(("plugin-setting", plugin, setting.key.as_str()));
     match &setting.kind {
         SettingKind::Bool => {
             let mut on = value.as_bool().unwrap_or(false);
