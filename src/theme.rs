@@ -488,7 +488,7 @@ pub fn skin_font(ctx: &egui::Context) -> bool {
     if ctx.fonts(|fonts| fonts.families().contains(&family)) {
         return true;
     }
-    let asked = egui::Id::new("skin-font-asked");
+    let asked = egui::Id::unique("skin-font-asked");
     if ctx.data(|data| data.get_temp::<bool>(asked)).is_some() {
         return false;
     }

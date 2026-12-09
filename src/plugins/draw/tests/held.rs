@@ -109,6 +109,7 @@ fn a_button_or_wheel_draws_anew_at_once() {
         delta: vec2(0.0, -1.0),
         modifiers: Default::default(),
         phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
     };
     assert!(runs_after(&mut app, &ctx, 1.02, vec![wheel]) > first + 1);
 }
