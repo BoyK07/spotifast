@@ -48,7 +48,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context) {
     let palette = app.palette;
     let art = app.backend.art();
     app.plugins.draw_overlay(|plugin, runtime, now_art| {
-        egui::Area::new(Id::new(("plugin-overlay", plugin)))
+        egui::Area::new(Id::unique(("plugin-overlay", plugin)))
             .order(Order::Middle)
             .interactable(false)
             .fixed_pos(screen.min)
@@ -92,7 +92,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         _ => PANEL_DEFAULT_WIDTH,
     };
     let fit = crate::ui::yielding_panel(
-        &ctx,
+        ui,
         PANEL_ID,
         theme::SIDE_PANEL_MIN_WIDTH..=PANEL_MAX_WIDTH,
         chosen,
@@ -145,7 +145,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         app.plugins.close_panel();
     }
     let width = response.response.rect.width();
-    if (width - chosen).abs() > 1.0 && crate::ui::panel_width_chosen(&ctx, PANEL_ID, &fit) {
+    if (width - chosen).abs() > 1.0 && crate::ui::panel_width_chosen(ui, PANEL_ID, &fit) {
         app.plugins.set_panel_width(width);
     }
     schedule_repaint(&ctx, &app.plugins);

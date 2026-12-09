@@ -447,8 +447,8 @@ mod tests {
             .write_to(&mut bytes, image::ImageFormat::Png)
             .expect("encoded");
         let wash = washed(bytes.get_ref()).expect("wash");
-        assert_eq!(wash.size, [SIDE, SIDE]);
-        let pixel = wash.pixels[SIDE * SIDE / 2];
+        assert_eq!(wash.resolution(), [SIDE, SIDE]);
+        let pixel = wash.pixels()[SIDE * SIDE / 2];
         assert!(pixel.r() > pixel.g(), "the wash keeps the cover's colour");
         assert!(washed(b"not an image").is_none());
     }
