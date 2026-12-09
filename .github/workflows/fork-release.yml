@@ -1,13 +1,16 @@
 name: Fork release
 
-# Every six hours: merge the newest upstream stable tag the fork has not
-# released yet into main, build it for Windows x64 and publish it. A manual
-# run with "bump" releases the next fork revision of the newest released
-# upstream version without any upstream change.
+# On every push to main (and on demand): when main holds an upstream stable
+# version the fork has not released yet, build it for Windows x64 and publish
+# it. Upstream versions reach main only through the weekly sync pull request
+# (--no-merge: a newer upstream tag is left for that PR), so a merged sync
+# releases itself and any other push ends after the sync step.
+# A manual run with "bump" releases the next fork revision of the newest
+# released upstream version without any upstream change.
 
 on:
-  schedule:
-    - cron: '17 */6 * * *'
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       bump:
@@ -55,7 +58,7 @@ jobs:
         run: |
           git remote add upstream "$UPSTREAM_URL"
           gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/released.txt"
-          flags=()
+          flags=(--no-merge)
           if [ "$BUMP" = "true" ]; then flags+=(--bump); fi
           python3 packaging/fork-sync.py sync --released-file "$RUNNER_TEMP/released.txt" \
             --github-output "$GITHUB_OUTPUT" "${flags[@]}"

@@ -56,8 +56,8 @@ class ForkSyncTest(unittest.TestCase):
         files = {"Cargo.toml": MANIFEST.format(version), **(files or {})}
         commit(self.upstream, files, f"release {version}", tag or f"v{version}")
 
-    def sync(self, released=(), bump=False):
-        return fork_sync.sync(self.fork, "main", "upstream", list(released), bump)
+    def sync(self, released=(), bump=False, merge=True):
+        return fork_sync.sync(self.fork, "main", "upstream", list(released), bump, merge)
 
     def head(self):
         return git(self.fork, "rev-parse", "HEAD")
@@ -102,6 +102,26 @@ class ForkSyncTest(unittest.TestCase):
         self.upstream_release("0.2.0")
         result = self.sync(["v0.1.100"], bump=True)
         self.assertEqual((result["upstream_tag"], result["revision"], result["merged"]), ("v0.2.0", "0", "true"))
+
+    def test_no_merge_releases_the_newest_tag_the_branch_holds_and_leaves_newer_ones(self):
+        self.upstream_release("0.1.1")
+        self.sync()
+        self.upstream_release("0.2.0")
+        head = self.head()
+        result = self.sync(merge=False)
+        self.assertEqual(
+            (result["action"], result["upstream_tag"], result["revision"], result["merged"]),
+            ("release", "v0.1.1", "0", "false"),
+        )
+        self.assertEqual(self.head(), head)
+        self.assertEqual(self.sync(["v0.1.100"], merge=False)["action"], "none")
+
+    def test_no_merge_without_any_held_tag_is_refused(self):
+        git(self.fork, "checkout", "-q", "--orphan", "lone")
+        commit(self.fork, {"Cargo.toml": MANIFEST.format("0.1.0")}, "unrelated")
+        git(self.fork, "branch", "-M", "lone", "main")
+        with self.assertRaises(fork_sync.SyncError):
+            self.sync(merge=False)
 
     def test_a_merged_but_unreleased_tag_is_built_again_without_a_second_merge(self):
         self.upstream_release("0.1.1")
