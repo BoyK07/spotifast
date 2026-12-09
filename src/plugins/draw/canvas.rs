@@ -210,12 +210,25 @@ fn skin_table(lua: &Lua, skin: &MiniSkin) -> mlua::Result<Table> {
     Ok(table)
 }
 
+/// The seconds since the last frame that plugins get as `info.dt`: the time
+/// between the two frames, or one predicted frame after a pause of more than
+/// a tenth of a second. egui's `stable_dt` also picks between those, but
+/// since 0.37 by whether the last frame asked for a repaint at once, which a
+/// cover arriving on another thread decides; `info.dt` must not depend on it.
+pub(crate) fn frame_dt(input: &egui::InputState) -> f32 {
+    if input.unstable_dt > 0.0 && input.unstable_dt <= 0.1 {
+        input.unstable_dt
+    } else {
+        input.predicted_dt
+    }
+}
+
 fn info_table(lua: &Lua, ui: &Ui, origin: Pos2) -> mlua::Result<Table> {
     let info = lua.create_table()?;
     let size = ui.available_size();
     info.set("width", size.x)?;
     info.set("height", size.y)?;
-    let (time, dt, scale) = ui.input(|input| (input.time, input.stable_dt, input.pixels_per_point));
+    let (time, dt, scale) = ui.input(|input| (input.time, frame_dt(input), input.pixels_per_point));
     info.set("time", time)?;
     info.set("dt", dt)?;
     info.set("scale", scale)?;
