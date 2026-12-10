@@ -981,19 +981,86 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     );
 }
 
-/// What the right of the bar always holds, in points: the volume slider and
-/// its button, the devices, queue and lyrics buttons, and the gaps.
-const EXTRAS_WIDTH: f32 = 92.0 + 4.0 * (18.0 + theme::ICON_BUTTON_PAD) + 4.0 * 6.0 + 4.0;
+/// The width of an icon button in the bar's right-hand row.
+const ICON_SLOT: f32 = 18.0 + theme::ICON_BUTTON_PAD;
+const ITEM_GAP: f32 = 6.0;
+const VOLUME_SLIDER_WIDTH: f32 = 92.0;
+/// The room the volume icon takes: it never leaves the bar. The 4 is the
+/// space after the volume controls.
+const VOLUME_ICON_WIDTH: f32 = ICON_SLOT + 4.0 + 2.0 * ITEM_GAP;
 
-/// Whether the full screen button has room beside the rest, keeping clear of
-/// the transport, with `room` points to the right of it.
-fn full_screen_button_fits(room: f32) -> bool {
-    room >= EXTRAS_WIDTH + 18.0 + theme::ICON_BUTTON_PAD + 6.0 + TRANSPORT_GAP
+/// What the right-hand row can hold, apart from the volume icon, which is
+/// always there. When the row is too narrow for everything, the extras with
+/// the lowest rank give way first: they go into the "More" menu, except the
+/// volume slider, which folds into a popup of the volume icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extra {
+    Badge,
+    FullScreen,
+    Friends,
+    Queue,
+    Lyrics,
+    VolumeSlider,
+    Devices,
+    /// A plugin's button, by its place in the plugins' list.
+    Plugin(usize),
+}
+
+impl Extra {
+    /// How long the extra stays as the bar narrows: the higher, the later.
+    /// Plugin buttons ask for their own on the same scale, see
+    /// `spotifast.button.playbar`.
+    fn rank(self, plugins: &[crate::plugins::ButtonView]) -> u8 {
+        match self {
+            Extra::Badge => 10,
+            Extra::FullScreen => 20,
+            Extra::Friends => 50,
+            Extra::Queue => 60,
+            Extra::Lyrics => 80,
+            Extra::VolumeSlider => 90,
+            Extra::Devices => 100,
+            Extra::Plugin(index) => plugins[index].priority,
+        }
+    }
+}
+
+/// Which of `entries` (what they are and the room each takes) do not fit in
+/// `room` points beside `fixed` points that always stay, lowest rank first.
+/// The More button takes room of its own once anything is in its menu.
+fn hidden_extras(entries: &[(Extra, f32, u8)], fixed: f32, room: f32) -> Vec<Extra> {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|&index| (entries[index].2, std::cmp::Reverse(index)));
+    let mut used = fixed + entries.iter().map(|entry| entry.1).sum::<f32>();
+    let mut hidden: Vec<Extra> = Vec::new();
+    for index in order {
+        let menu = hidden.iter().any(|extra| *extra != Extra::VolumeSlider);
+        let more = if menu { ICON_SLOT + ITEM_GAP } else { 0.0 };
+        if used + more <= room {
+            break;
+        }
+        used -= entries[index].1;
+        hidden.push(entries[index].0);
+    }
+    hidden
+}
+
+/// The stream badge's text, drawn once the bar knows it has room.
+struct Badge {
+    galley: std::sync::Arc<egui::Galley>,
+    colour: Color32,
+}
+
+impl Badge {
+    const PADDING: Vec2 = vec2(6.0, 2.0);
+
+    fn size(&self) -> Vec2 {
+        self.galley.size() + Self::PADDING * 2.0
+    }
 }
 
 fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {
     let palette = app.palette;
-    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.spacing_mut().item_spacing.x = ITEM_GAP;
     let volume = now
         .map(|now| now.volume_percent)
         .unwrap_or_else(|| crate::app::volume_to_percent(app.local.volume));
@@ -1005,10 +1072,50 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     // volume changes from other apps: show their volume but don't offer to
     // change it.
     let adjustable = !app.soloist_waiting() && now.is_none_or(|now| now.can_set_volume);
-    // The bar's last control, right of the volume, like Spotify's. It gives
-    // way before anything else, once Listening activity has; **F** stays.
-    let room = ui.max_rect().right() - transport_right;
-    if full_screen_button_fits(room) {
+    let plugins = crate::plugins::playbar_buttons(app);
+    let badge = stream_badge(app, ui, now);
+    let mut entries = vec![
+        (Extra::FullScreen, ICON_SLOT + ITEM_GAP),
+        (Extra::VolumeSlider, VOLUME_SLIDER_WIDTH + ITEM_GAP),
+        (Extra::Devices, ICON_SLOT + ITEM_GAP),
+        (Extra::Queue, ICON_SLOT + ITEM_GAP),
+        (Extra::Lyrics, ICON_SLOT + ITEM_GAP),
+        (Extra::Friends, ICON_SLOT + ITEM_GAP),
+    ];
+    if let Some(badge) = &badge {
+        entries.push((Extra::Badge, badge.size().x + ITEM_GAP));
+    }
+    for index in 0..plugins.len() {
+        entries.push((Extra::Plugin(index), crate::plugins::BUTTON_EDGE + ITEM_GAP));
+    }
+    let entries: Vec<(Extra, f32, u8)> = entries
+        .into_iter()
+        .map(|(extra, width)| (extra, width, extra.rank(&plugins)))
+        .collect();
+    let room = ui.max_rect().right() - transport_right - TRANSPORT_GAP;
+    let hidden = hidden_extras(&entries, VOLUME_ICON_WIDTH, room);
+    // Drawn right to left; the menu lists what it holds left to right.
+    let held: Vec<Extra> = entries
+        .iter()
+        .rev()
+        .map(|entry| entry.0)
+        .filter(|extra| hidden.contains(extra))
+        .collect();
+    let shows = |extra: Extra| !hidden.contains(&extra);
+    let menu_needed = hidden.iter().any(|extra| *extra != Extra::VolumeSlider);
+
+    let more = menu_needed.then(|| {
+        theme::icon_button(
+            ui,
+            Icon::Ellipsis,
+            18.0,
+            palette.secondary,
+            palette.text,
+            &gettext(app.locale, "More"),
+        )
+    });
+    // The bar's last control, right of the volume, like Spotify's.
+    if shows(Extra::FullScreen) {
         let inside = app.lyrics_fullscreen.is_some();
         let (icon, tip) = if inside {
             (Icon::Shrink, gettext(app.locale, "Leave full screen (Esc)"))
@@ -1020,26 +1127,9 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
         }
     }
     let controls = ui.add_enabled_ui(adjustable, |ui| {
-        match thin_slider(
-            ui,
-            &palette,
-            egui::Id::unique("volume-slider"),
-            &gettext(app.locale, "Volume (%)"),
-            shown as f32 / 100.0,
-            92.0,
-            Some(0.05),
-        ) {
-            SliderEvent::Dragging(value) => {
-                app.volume_preview = Some(value);
-                app.actions
-                    .push(Action::PreviewVolume((value * 100.0).round() as u8));
-            }
-            SliderEvent::Committed(value) => {
-                app.volume_preview = None;
-                app.actions
-                    .push(Action::SetVolume((value * 100.0).round() as u8));
-            }
-            SliderEvent::None => {}
+        let inline = shows(Extra::VolumeSlider);
+        if inline {
+            volume_slider(app, ui, shown);
         }
         let volume_icon = match shown {
             0 => Icon::VolumeX,
@@ -1047,7 +1137,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             34..=66 => Icon::Volume1,
             _ => Icon::Volume2,
         };
-        if theme::icon_button(
+        let button = theme::icon_button(
             ui,
             volume_icon,
             18.0,
@@ -1058,10 +1148,12 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             } else {
                 gettext(app.locale, "Mute")
             },
-        )
-        .clicked()
-        {
+        );
+        if button.clicked() {
             app.actions.push(Action::ToggleMute);
+        }
+        if !inline {
+            volume_popup(app, &button, shown, adjustable);
         }
     });
     if !adjustable {
@@ -1077,79 +1169,86 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     }
     ui.add_space(4.0);
     let remote = now.is_some_and(|now| !now.local) && !app.targets_own_soloist();
-    // Playing elsewhere, the button shows that device's own icon.
-    let icon = now
-        .filter(|_| remote)
-        .and_then(|now| now.device_kind.as_deref())
-        .map_or(Icon::Speaker, super::devices::device_icon);
-    let devices = theme::icon_button(
-        ui,
-        icon,
-        18.0,
-        if remote {
-            palette.accent
-        } else {
-            palette.secondary
-        },
-        palette.text,
-        &gettext(app.locale, "Connect to a device"),
-    );
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            egui::Id::unique(super::devices::BUTTON_RECT_ID),
-            devices.rect,
-        )
-    });
-    if devices.clicked() {
-        app.actions.push(Action::ToggleDevicesPopup);
-    }
-    let queue_open = app.show_queue_panel || matches!(app.page(), Page::Queue);
-    let queue_button = theme::icon_button(
-        ui,
-        Icon::ListVideo,
-        18.0,
-        if queue_open {
-            palette.accent
-        } else {
-            palette.secondary
-        },
-        palette.text,
-        &gettext(app.locale, "Queue"),
-    );
-    if queue_button.clicked() {
-        app.actions.push(Action::ToggleQueuePanel);
-    }
-    // A dragged song dropped on the queue button queues it, same as the
-    // "Add to queue" menu item.
-    if let Some(track) = queue_button.dnd_release_payload::<DragTrack>() {
-        app.actions.push(Action::QueueMany {
-            songs: track
-                .items
-                .iter()
-                .map(|item| (item.uri().to_string(), item.name().to_string()))
-                .collect(),
+    if shows(Extra::Devices) {
+        // Playing elsewhere, the button shows that device's own icon.
+        let icon = now
+            .filter(|_| remote)
+            .and_then(|now| now.device_kind.as_deref())
+            .map_or(Icon::Speaker, super::devices::device_icon);
+        let devices = theme::icon_button(
+            ui,
+            icon,
+            18.0,
+            if remote {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            palette.text,
+            &gettext(app.locale, "Connect to a device"),
+        );
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(super::devices::BUTTON_RECT_ID),
+                devices.rect,
+            )
+        });
+        if devices.clicked() {
+            app.actions.push(Action::ToggleDevicesPopup);
+        }
+    } else if let Some(more) = &more {
+        // The devices list opens beside the More button that holds it.
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::unique(super::devices::BUTTON_RECT_ID), more.rect)
         });
     }
-    if theme::icon_button(
-        ui,
-        Icon::Mic,
-        18.0,
-        if app.show_lyrics_panel {
-            palette.accent
-        } else {
-            palette.secondary
-        },
-        palette.text,
-        &gettext(app.locale, "Lyrics"),
-    )
-    .clicked()
+    let queue_open = app.show_queue_panel || matches!(app.page(), Page::Queue);
+    if shows(Extra::Queue) {
+        let queue_button = theme::icon_button(
+            ui,
+            Icon::ListVideo,
+            18.0,
+            if queue_open {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            palette.text,
+            &gettext(app.locale, "Queue"),
+        );
+        if queue_button.clicked() {
+            app.actions.push(Action::ToggleQueuePanel);
+        }
+        // A dragged song dropped on the queue button queues it, same as the
+        // "Add to queue" menu item.
+        if let Some(track) = queue_button.dnd_release_payload::<DragTrack>() {
+            app.actions.push(Action::QueueMany {
+                songs: track
+                    .items
+                    .iter()
+                    .map(|item| (item.uri().to_string(), item.name().to_string()))
+                    .collect(),
+            });
+        }
+    }
+    if shows(Extra::Lyrics)
+        && theme::icon_button(
+            ui,
+            Icon::Mic,
+            18.0,
+            if app.show_lyrics_panel {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            palette.text,
+            &gettext(app.locale, "Lyrics"),
+        )
+        .clicked()
     {
         app.actions.push(Action::ToggleLyricsPanel);
     }
-    // The Listening activity button is the first to go in a narrow window,
-    // so it never crowds the transport.
-    let left = ui.min_rect().left() - ui.spacing().item_spacing.x - (18.0 + theme::ICON_BUTTON_PAD);
-    if left - transport_right >= TRANSPORT_GAP
+    if shows(Extra::Friends)
         && theme::icon_button(
             ui,
             Icon::Users,
@@ -1166,42 +1265,238 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     {
         app.actions.push(Action::ToggleFriendsPanel);
     }
-    stream_badge(app, ui, now, transport_right);
-    for view in crate::plugins::playbar_buttons(app) {
-        let left = ui.min_rect().left() - ui.spacing().item_spacing.x - crate::plugins::BUTTON_EDGE;
-        if left - transport_right >= TRANSPORT_GAP {
-            crate::plugins::button(ui, app, &view);
+    if let Some(badge) = &badge
+        && shows(Extra::Badge)
+    {
+        draw_badge(app, ui, badge, now);
+    }
+    for (index, view) in plugins.iter().enumerate() {
+        if shows(Extra::Plugin(index)) {
+            crate::plugins::button(ui, app, view);
         }
+    }
+    if let Some(more) = more {
+        overflow_menu(app, &more, &held, &plugins, now);
     }
 }
 
-fn stream_badge(app: &App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {
-    let Some(stream) = now.and_then(|now| app.soloist_stream(&now.uri)) else {
-        return;
-    };
+/// The volume slider, wherever the bar has drawn it.
+fn volume_slider(app: &mut App, ui: &mut egui::Ui, shown: u8) {
+    let palette = app.palette;
+    match thin_slider(
+        ui,
+        &palette,
+        egui::Id::unique("volume-slider"),
+        &gettext(app.locale, "Volume (%)"),
+        shown as f32 / 100.0,
+        VOLUME_SLIDER_WIDTH,
+        Some(0.05),
+    ) {
+        SliderEvent::Dragging(value) => {
+            app.volume_preview = Some(value);
+            app.actions
+                .push(Action::PreviewVolume((value * 100.0).round() as u8));
+        }
+        SliderEvent::Committed(value) => {
+            app.volume_preview = None;
+            app.actions
+                .push(Action::SetVolume((value * 100.0).round() as u8));
+        }
+        SliderEvent::None => {}
+    }
+}
+
+/// The volume slider above `button`, for a bar too narrow to draw it inline.
+/// It opens while the pointer is on the button or on the popup, or while the
+/// slider is dragged, and closes when the pointer leaves both.
+fn volume_popup(app: &mut App, button: &egui::Response, shown: u8, adjustable: bool) {
+    let ctx = button.ctx.clone();
+    let id = egui::Id::unique("volume-popup");
+    let last = ctx.data(|data| data.get_temp::<Rect>(id));
+    let on_popup = last.is_some_and(|rect| {
+        ctx.pointer_hover_pos()
+            .is_some_and(|pointer| rect.contains(pointer))
+    });
+    let open = button.hovered() || button.clicked() || on_popup || app.volume_preview.is_some();
+    let frame = super::widgets::menu_frame(&app.palette);
+    let shown_popup = egui::Popup::from_response(button)
+        .id(id)
+        .kind(egui::PopupKind::Popup)
+        .open(open)
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+        .align(egui::RectAlign::TOP)
+        .gap(0.0)
+        .frame(frame)
+        .show(|ui| {
+            ui.add_enabled_ui(adjustable, |ui| {
+                let palette = app.palette;
+                match thin_slider(
+                    ui,
+                    &palette,
+                    egui::Id::unique("volume-slider-popup"),
+                    &gettext(app.locale, "Volume (%)"),
+                    shown as f32 / 100.0,
+                    VOLUME_SLIDER_WIDTH,
+                    Some(0.05),
+                ) {
+                    SliderEvent::Dragging(value) => {
+                        app.volume_preview = Some(value);
+                        app.actions
+                            .push(Action::PreviewVolume((value * 100.0).round() as u8));
+                    }
+                    SliderEvent::Committed(value) => {
+                        app.volume_preview = None;
+                        app.actions
+                            .push(Action::SetVolume((value * 100.0).round() as u8));
+                    }
+                    SliderEvent::None => {}
+                }
+            });
+        });
+    ctx.data_mut(|data| match shown_popup {
+        Some(popup) => {
+            data.insert_temp(id, popup.response.rect);
+        }
+        None => {
+            data.remove::<Rect>(id);
+        }
+    });
+}
+
+/// The "More" menu: each extra that did not fit the bar, as an icon and a
+/// label that do what the button does. Toggles show whether they are on.
+fn overflow_menu(
+    app: &mut App,
+    more: &egui::Response,
+    held: &[Extra],
+    plugins: &[crate::plugins::ButtonView],
+    now: Option<&NowPlaying>,
+) {
+    let palette = app.palette;
+    let badge = now
+        .filter(|_| app.settings.developer_mode)
+        .and_then(|now| app.soloist_stream(&now.uri))
+        .map(|stream| stream.label());
+    let queue_open = app.show_queue_panel || matches!(app.page(), Page::Queue);
+    let inside = app.lyrics_fullscreen.is_some();
+    let ctx = more.ctx.clone();
+    fastframe_ui::Menu::new()
+        .id(egui::Id::unique("player-bar-more"))
+        .show(more, |ui| {
+            for extra in held {
+                match *extra {
+                    Extra::VolumeSlider => {}
+                    Extra::Badge => {
+                        if let Some(label) = &badge {
+                            super::widgets::menu_item_enabled(
+                                ui,
+                                &palette,
+                                Some(Icon::Info),
+                                label,
+                                false,
+                            );
+                        }
+                    }
+                    Extra::FullScreen => {
+                        let (icon, label) = if inside {
+                            (Icon::Shrink, gettext(app.locale, "Leave full screen (Esc)"))
+                        } else {
+                            (Icon::Expand, gettext(app.locale, "Full screen lyrics"))
+                        };
+                        if super::widgets::menu_item(ui, &palette, Some(icon), &label) {
+                            app.actions.push(Action::SetLyricsFullscreen(!inside));
+                        }
+                    }
+                    Extra::Friends => {
+                        let label = gettext(app.locale, "Listening activity");
+                        if super::widgets::menu_toggle(
+                            ui,
+                            &palette,
+                            Icon::Users,
+                            &label,
+                            app.show_friends_panel,
+                        ) {
+                            app.actions.push(Action::ToggleFriendsPanel);
+                        }
+                    }
+                    Extra::Queue => {
+                        let label = gettext(app.locale, "Queue");
+                        if super::widgets::menu_toggle(
+                            ui,
+                            &palette,
+                            Icon::ListVideo,
+                            &label,
+                            queue_open,
+                        ) {
+                            app.actions.push(Action::ToggleQueuePanel);
+                        }
+                    }
+                    Extra::Lyrics => {
+                        let label = gettext(app.locale, "Lyrics");
+                        if super::widgets::menu_toggle(
+                            ui,
+                            &palette,
+                            Icon::Mic,
+                            &label,
+                            app.show_lyrics_panel,
+                        ) {
+                            app.actions.push(Action::ToggleLyricsPanel);
+                        }
+                    }
+                    Extra::Devices => {
+                        let label = gettext(app.locale, "Connect to a device");
+                        if super::widgets::menu_item(ui, &palette, Some(Icon::Speaker), &label) {
+                            app.actions.push(Action::ToggleDevicesPopup);
+                        }
+                    }
+                    Extra::Plugin(index) => {
+                        let view = &plugins[index];
+                        if super::widgets::menu_item(ui, &palette, view.icon, &view.label) {
+                            crate::plugins::press_button(app, &ctx, view);
+                        }
+                    }
+                }
+            }
+        });
+}
+
+/// The format badge of the song playing on Soloist, laid out but not yet
+/// placed.
+/// Shown only in developer mode.
+fn stream_badge(app: &App, ui: &egui::Ui, now: Option<&NowPlaying>) -> Option<Badge> {
+    if !app.settings.developer_mode {
+        return None;
+    }
+    let stream = now.and_then(|now| app.soloist_stream(&now.uri))?;
     let palette = app.palette;
     let colour = if stream.lossless() {
         palette.accent
     } else {
         palette.secondary
     };
-    let font = theme::semibold(12.0);
-    let galley = ui.painter().layout_no_wrap(stream.label(), font, colour);
-    let padding = vec2(6.0, 2.0);
-    let size = galley.size() + padding * 2.0;
-    let left = ui.min_rect().left() - ui.spacing().item_spacing.x - size.x;
-    if left - transport_right < TRANSPORT_GAP {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(stream.label(), theme::semibold(12.0), colour);
+    Some(Badge { galley, colour })
+}
+
+fn draw_badge(app: &App, ui: &mut egui::Ui, badge: &Badge, now: Option<&NowPlaying>) {
+    let Some(stream) = now.and_then(|now| app.soloist_stream(&now.uri)) else {
         return;
-    }
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    };
+    let (rect, response) = ui.allocate_exact_size(badge.size(), Sense::hover());
     let painter = ui.painter();
     painter.rect_stroke(
         rect,
         4.0,
-        egui::Stroke::new(1.0, colour),
+        egui::Stroke::new(1.0, badge.colour),
         egui::StrokeKind::Inside,
     );
-    painter.galley(rect.min + padding, galley, colour);
+    painter.galley(
+        rect.min + Badge::PADDING,
+        badge.galley.clone(),
+        badge.colour,
+    );
     response.on_hover_text(stream_detail(
         app.locale,
         stream,
@@ -1450,10 +1745,72 @@ mod player_bar_tint_tests {
         assert_eq!(vis_colours(None, accent, true).len(), 2);
     }
 
-    /// A window too narrow for it loses the button, not the volume.
+    fn entries() -> Vec<(Extra, f32, u8)> {
+        let full = ICON_SLOT + ITEM_GAP;
+        [
+            (Extra::FullScreen, full),
+            (Extra::VolumeSlider, VOLUME_SLIDER_WIDTH + ITEM_GAP),
+            (Extra::Devices, full),
+            (Extra::Queue, full),
+            (Extra::Lyrics, full),
+            (Extra::Friends, full),
+            (Extra::Badge, 80.0),
+        ]
+        .into_iter()
+        .map(|(extra, width)| {
+            let rank = match extra {
+                Extra::Badge => 10,
+                Extra::FullScreen => 20,
+                Extra::Friends => 50,
+                Extra::Queue => 60,
+                Extra::Lyrics => 80,
+                Extra::VolumeSlider => 90,
+                Extra::Devices => 100,
+                Extra::Plugin(_) => unreachable!(),
+            };
+            (extra, width, rank)
+        })
+        .collect()
+    }
+
+    /// The extras go in the order the bar's owner chose, and the More button
+    /// is paid for once something is in its menu.
     #[test]
-    fn the_full_screen_button_goes_when_the_bar_is_tight() {
-        assert!(full_screen_button_fits(320.0));
-        assert!(!full_screen_button_fits(200.0));
+    fn a_tight_bar_gives_up_its_extras_in_rank_order() {
+        let entries = entries();
+        let all: f32 = VOLUME_ICON_WIDTH + entries.iter().map(|entry| entry.1).sum::<f32>();
+        assert!(hidden_extras(&entries, VOLUME_ICON_WIDTH, all).is_empty());
+        let mut previous = 0;
+        for room in (0..all as i32).rev().step_by(4) {
+            let hidden = hidden_extras(&entries, VOLUME_ICON_WIDTH, room as f32);
+            assert!(hidden.len() >= previous, "narrower never brings one back");
+            previous = hidden.len();
+            let order = [
+                Extra::Badge,
+                Extra::FullScreen,
+                Extra::Friends,
+                Extra::Queue,
+                Extra::Lyrics,
+                Extra::VolumeSlider,
+                Extra::Devices,
+            ];
+            assert_eq!(hidden, order[..hidden.len()], "at {room}");
+            let kept: f32 = entries
+                .iter()
+                .filter(|entry| !hidden.contains(&entry.0))
+                .map(|entry| entry.1)
+                .sum();
+            let menu = hidden.iter().any(|extra| *extra != Extra::VolumeSlider);
+            let more = if menu { ICON_SLOT + ITEM_GAP } else { 0.0 };
+            if hidden.len() < order.len() {
+                assert!(VOLUME_ICON_WIDTH + kept + more <= room as f32, "at {room}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tie_in_rank_hides_the_later_extra_first() {
+        let entries = [(Extra::Plugin(0), 40.0, 40), (Extra::Plugin(1), 40.0, 40)];
+        assert_eq!(hidden_extras(&entries, 0.0, 79.0), [Extra::Plugin(1)]);
     }
 }

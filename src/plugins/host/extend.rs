@@ -42,13 +42,15 @@ impl PluginHost {
         let mut views = Vec::new();
         for (plugin, runtime) in self.running() {
             let name = Self::display_name(plugin);
-            for (index, label, tooltip) in runtime.extensions().buttons(place) {
+            for (index, look) in runtime.extensions().buttons(place) {
                 views.push(ButtonView {
                     plugin: plugin.info.id.clone(),
                     plugin_name: name.clone(),
                     index,
-                    label,
-                    tooltip,
+                    label: look.label,
+                    tooltip: look.tooltip,
+                    icon: look.icon,
+                    priority: look.priority,
                 });
             }
         }

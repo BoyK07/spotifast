@@ -37,7 +37,7 @@ pub fn playbar_buttons(app: &App) -> Vec<ButtonView> {
 }
 
 /// Draws one plugin button and runs its callback when clicked. The button
-/// shows the first characters of its label, and the tooltip and the
+/// shows its icon, or the first characters of its label without one, and the tooltip and the
 /// accessible name name the plugin it belongs to.
 pub fn button(ui: &mut egui::Ui, app: &mut App, view: &ButtonView) {
     let palette = app.palette;
@@ -55,13 +55,19 @@ pub fn button(ui: &mut egui::Ui, app: &mut App, view: &ButtonView) {
                 palette.surface_hover,
             );
         }
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            view.label.chars().take(GLYPH_CHARS).collect::<String>(),
-            theme::bold(13.0),
-            if hot { palette.text } else { palette.secondary },
-        );
+        let colour = if hot { palette.text } else { palette.secondary };
+        match view.icon {
+            Some(icon) => theme::paint_icon(ui, icon, rect, 18.0, colour),
+            None => {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    view.label.chars().take(GLYPH_CHARS).collect::<String>(),
+                    theme::bold(13.0),
+                    colour,
+                );
+            }
+        }
     }
     theme::focus_ring(ui, &response);
     let tip = if view.tooltip.is_empty() {
@@ -70,15 +76,20 @@ pub fn button(ui: &mut egui::Ui, app: &mut App, view: &ButtonView) {
         format!("{}\nPlugin: {}", view.tooltip, view.plugin_name)
     };
     if response.on_hover_text(tip).clicked() {
-        queue(
-            app,
-            ui.ctx(),
-            Call::Button {
-                plugin: view.plugin.clone(),
-                index: view.index,
-            },
-        );
+        press_button(app, ui.ctx(), view);
     }
+}
+
+/// Runs a plugin button's callback after the frame, as a click on it does.
+pub fn press_button(app: &mut App, ctx: &egui::Context, view: &ButtonView) {
+    queue(
+        app,
+        ctx,
+        Call::Button {
+            plugin: view.plugin.clone(),
+            index: view.index,
+        },
+    );
 }
 
 /// Adds the plugins' items for `target` to the end of a context menu body,
