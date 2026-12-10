@@ -4369,6 +4369,14 @@ msgstr "Zeer hoog"
 msgid "Lossless"
 msgstr "Verliesvrij"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "Ontwikkelaarsmodus"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "Toon technische details, zoals het audioformaat in de spelerbalk."
+
 #: src/ui/settings.rs:850
 msgid "Lyrics offset"
 msgstr "Songtekstverschuiving"

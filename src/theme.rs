@@ -580,6 +580,7 @@ fastframe_icons::icons! {
         Pin => lucide "pin",
         PinOff => lucide "pin-off",
         Pencil => lucide "pencil",
+        PictureInPicture => "picture-in-picture",
         Play => lucide "play",
         PlayFilled => "play-filled",
         Plus => lucide "plus",

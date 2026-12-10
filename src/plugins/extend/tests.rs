@@ -767,3 +767,239 @@ fn turning_the_plugin_off_takes_the_profile_entries_away_again() {
     assert_eq!(app.page(), &Page::Home, "an open profile page closes");
     assert_eq!(app.parse_link("spotify:user:alice"), None);
 }
+
+#[test]
+fn playbar_button_options_pick_an_icon_and_a_priority() {
+    let lua = r#"
+        spotifast.button.playbar("A", nil, function() end)
+        spotifast.button.playbar("B", nil, function() end, { icon = "picture-in-picture", priority = 70 })
+        spotifast.button.playbar("C", nil, function() end, { priority = 250.4 })
+    "#;
+    let host = host_with(&[("opt", lua)]);
+    assert_eq!(status(&host, "opt"), Status::Running);
+    let buttons = host.buttons(Place::Playbar);
+    assert_eq!(
+        buttons
+            .iter()
+            .map(|b| (b.icon, b.priority))
+            .collect::<Vec<_>>(),
+        [
+            (None, DEFAULT_PRIORITY),
+            (Some(Icon::PictureInPicture), 70),
+            (None, 100)
+        ]
+    );
+}
+
+#[test]
+fn a_button_icon_outside_the_hosts_list_fails_the_plugin() {
+    let lua = r#"spotifast.button.playbar("A", nil, function() end, { icon = "skull" })"#;
+    let host = host_with(&[("bad", lua)]);
+    let Status::Failed(error) = status(&host, "bad") else {
+        panic!("an unknown icon is refused");
+    };
+    assert!(error.contains("unknown button icon"), "{error}");
+    let lua = r#"spotifast.button.playbar("A", nil, function() end, { priority = "high" })"#;
+    let host = host_with(&[("bad", lua)]);
+    assert!(matches!(status(&host, "bad"), Status::Failed(_)));
+}
+
+/// A node of the player bar: what is in the bottom 88 points of a window
+/// 700 high, by its accessible name.
+fn bar_nodes(tree: &TreeUpdate) -> Vec<(String, egui::accesskit::Rect)> {
+    tree.nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let bounds = node.bounds()?;
+            let label = node.label()?.to_owned();
+            (bounds.y0 >= 612.0 && bounds.y1 <= 700.0).then_some((label, bounds))
+        })
+        .collect()
+}
+
+fn bar_node(tree: &TreeUpdate, label: &str) -> Option<egui::accesskit::Rect> {
+    bar_nodes(tree)
+        .into_iter()
+        .find(|(name, _)| name == label)
+        .map(|(_, bounds)| bounds)
+}
+
+/// The bar's right-hand controls, by accessible name.
+const EXTRAS: [&str; 6] = [
+    "Volume (%)",
+    "Connect to a device",
+    "Queue",
+    "Lyrics",
+    "Listening activity",
+    "Full screen lyrics",
+];
+
+fn settled(app: &mut App, ctx: &egui::Context, width: f32) -> TreeUpdate {
+    frame_sized(app, ctx, width, vec![]);
+    frame_sized(app, ctx, width, vec![]);
+    frame_sized(app, ctx, width, vec![]).expect("tree")
+}
+
+fn volume_icon(tree: &TreeUpdate) -> Option<egui::accesskit::Rect> {
+    bar_node(tree, "Mute").or_else(|| bar_node(tree, "Unmute"))
+}
+
+#[test]
+fn the_extras_never_touch_the_transport_or_each_other() {
+    let lua = r#"
+        spotifast.button.playbar("AAA", nil, function() end, { priority = 30 })
+        spotifast.button.playbar("BBB", nil, function() end)
+        spotifast.button.playbar("CCC", nil, function() end, { icon = "picture-in-picture", priority = 70 })
+    "#;
+    let (mut app, ctx) = app_with(&[("pa", lua)]);
+    for width in [480.0, 600.0, 690.0, 760.0, 1000.0, 1920.0] {
+        let tree = settled(&mut app, &ctx, width);
+        let repeat = bar_nodes(&tree)
+            .into_iter()
+            .find(|(name, _)| name.starts_with("Repeat"))
+            .map(|(_, bounds)| bounds)
+            .expect("the transport is drawn");
+        let mut drawn: Vec<(String, egui::accesskit::Rect)> = bar_nodes(&tree)
+            .into_iter()
+            .filter(|(name, _)| {
+                EXTRAS.contains(&name.as_str())
+                    || name == "Mute"
+                    || name == "Unmute"
+                    || name == "More"
+                    || name.contains("(pa (pa))")
+            })
+            .collect();
+        assert!(
+            drawn
+                .iter()
+                .any(|(name, _)| name == "Mute" || name == "Unmute"),
+            "the volume icon stays at {width}"
+        );
+        drawn.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+        for (name, bounds) in &drawn {
+            assert!(
+                bounds.x0 >= repeat.x1,
+                "{name} reaches into the transport at {width}: {bounds:?} vs {repeat:?}"
+            );
+        }
+        for pair in drawn.windows(2) {
+            assert!(
+                pair[0].1.x1 <= pair[1].1.x0 + 0.5,
+                "{} and {} overlap at {width}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+    }
+}
+
+#[test]
+fn what_leaves_the_bar_is_in_the_more_menu() {
+    let lua = r#"
+        spotifast.button.playbar("AAA", nil, function() spotifast.toast("aaa") end, { priority = 30 })
+        spotifast.button.playbar("BBB", nil, function() end)
+        spotifast.button.playbar("CCC", nil, function() end, { icon = "picture-in-picture", priority = 70 })
+    "#;
+    let (mut app, ctx) = app_with(&[("pa", lua)]);
+    let in_bar = |tree: &TreeUpdate, name: &str| {
+        bar_node(tree, name).is_some() || bar_node(tree, &format!("{name} (pa (pa))")).is_some()
+    };
+    let everything = [
+        "Connect to a device",
+        "Queue",
+        "Lyrics",
+        "Listening activity",
+        "Full screen lyrics",
+        "AAA",
+        "BBB",
+        "CCC",
+    ];
+    let mut previous: Option<Vec<&str>> = None;
+    for width in [1920.0, 1000.0, 760.0, 690.0, 600.0, 480.0] {
+        let tree = settled(&mut app, &ctx, width);
+        let kept: Vec<&str> = everything
+            .iter()
+            .copied()
+            .filter(|name| in_bar(&tree, name))
+            .collect();
+        if let Some(previous) = &previous {
+            assert!(
+                kept.iter().all(|name| previous.contains(name)),
+                "narrower brings nothing back at {width}"
+            );
+        }
+        // Whatever stays implies that everything ranked above it stays too.
+        let by_rank = [
+            "Full screen lyrics",
+            "AAA",
+            "BBB",
+            "Listening activity",
+            "Queue",
+            "CCC",
+            "Lyrics",
+            "Connect to a device",
+        ];
+        for (index, name) in by_rank.iter().enumerate() {
+            if kept.contains(name) {
+                assert!(
+                    by_rank[index..].iter().all(|later| kept.contains(later)),
+                    "{kept:?} at {width}"
+                );
+            }
+        }
+        let left_out = everything.len() - kept.len();
+        if left_out == 0 {
+            assert!(bar_node(&tree, "More").is_none(), "{width}");
+        } else {
+            let more = find(&tree, "More").expect("a More button holds the rest");
+            frame_sized(&mut app, &ctx, width, vec![click(more)]);
+            let open = frame_sized(&mut app, &ctx, width, vec![]).expect("tree");
+            for name in everything.iter().filter(|name| !kept.contains(name)) {
+                assert!(
+                    find_prefix(&open, name).is_some(),
+                    "{name} is in the menu at {width}"
+                );
+            }
+            if !kept.contains(&"AAA") {
+                let item = find_prefix(&open, "AAA").expect("menu item");
+                frame_sized(&mut app, &ctx, width, vec![click(item)]);
+                tick(&mut app);
+                assert!(toasted(&app, "aaa"), "the menu item runs the button");
+                app.toasts.clear();
+            }
+            frame_sized(
+                &mut app,
+                &ctx,
+                width,
+                vec![key(Key::Escape, Modifiers::NONE)],
+            );
+        }
+        previous = Some(kept);
+    }
+    assert!(previous.is_some_and(|kept| kept.len() < everything.len()));
+}
+
+fn find_prefix(tree: &TreeUpdate, label: &str) -> Option<egui::accesskit::NodeId> {
+    tree.nodes
+        .iter()
+        .find(|(_, node)| {
+            node.label()
+                .is_some_and(|text| text == label || text.starts_with(&format!("{label}  ·  ")))
+        })
+        .map(|(id, _)| *id)
+}
+
+#[test]
+fn a_bar_with_room_has_no_more_button_and_the_slider_folds_below_it() {
+    let (mut app, ctx) = app_with(&[]);
+    let wide = settled(&mut app, &ctx, 1920.0);
+    assert!(bar_node(&wide, "More").is_none());
+    assert!(bar_node(&wide, "Volume (%)").is_some());
+    let narrow = settled(&mut app, &ctx, 480.0);
+    assert!(bar_node(&narrow, "More").is_some());
+    assert!(
+        bar_node(&narrow, "Volume (%)").is_none(),
+        "the slider has folded into the volume icon"
+    );
+    assert!(volume_icon(&narrow).is_some());
+}

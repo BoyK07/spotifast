@@ -4343,6 +4343,14 @@ msgstr "最高音質"
 msgid "Lossless"
 msgstr "ロスレス"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "開発者モード"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "プレーヤーバーにオーディオ形式などの技術的な詳細を表示します。"
+
 #: src/ui/settings.rs:850
 msgid "Lyrics offset"
 msgstr "歌詞のずれ補正"

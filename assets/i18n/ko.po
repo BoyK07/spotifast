@@ -4291,6 +4291,14 @@ msgstr "매우 높음"
 msgid "Lossless"
 msgstr "무손실"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "개발자 모드"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "플레이어 바에 오디오 형식 같은 기술 정보를 표시합니다."
+
 #: src/ui/settings.rs:850
 msgid "Lyrics offset"
 msgstr "가사 오프셋"

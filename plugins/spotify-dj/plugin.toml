@@ -1,6 +1,6 @@
 id = "spotify-dj"
 name = "Spotify DJ"
-version = "1.1.0"
+version = "1.1.1"
 author = "BoyK07"
 description = "Plays Spotify's DJ: the songs of each set on your player, Soloist included, and the DJ's voice from this computer. While the plugin is on, Home's Made for you shelf shows the DJ card and the player bar gets a DJ button: it starts the DJ, and while the DJ plays it jumps to the next set. Switch the plugin off and Spotifast behaves as before."
 api_version = 1

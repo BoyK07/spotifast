@@ -2525,6 +2525,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    let developer = gettext(locale, "Developer mode");
+    let developer_rows = [RowText::new(
+        developer.clone(),
+        gettext(
+            locale,
+            "Show technical details, such as the audio format in the player bar.",
+        ),
+    )];
+    if section_matches(&needle, &developer, &developer_rows) {
+        any_visible = true;
+        section(ui, &palette, &developer, |ui| {
+            filtered_row(
+                ui,
+                &palette,
+                &needle,
+                &developer,
+                &developer_rows[0],
+                |ui| {
+                    if widgets::switch(ui, &palette, &developer, &mut app.settings.developer_mode)
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
+        });
+    }
+
     let about = gettext(locale, "About");
     let built_with = gettext(
         locale,

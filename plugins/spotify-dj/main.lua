@@ -11,4 +11,4 @@ spotifast.button.playbar("DJ", "Start Spotify DJ, or jump to its next set", func
   else
     spotifast.toast("The DJ has no next set ready yet")
   end
-end)
+end, { priority = 30 })

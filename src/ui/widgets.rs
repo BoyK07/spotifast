@@ -448,6 +448,25 @@ pub fn menu_item_enabled(
     ui.add(item).clicked() && enabled
 }
 
+/// A menu entry for something that is on or off: ticked while it is on.
+pub fn menu_toggle(
+    ui: &mut MenuUi<'_>,
+    palette: &Palette,
+    icon: Icon,
+    label: &str,
+    on: bool,
+) -> bool {
+    let colour = if on {
+        palette.accent
+    } else {
+        palette.secondary
+    };
+    let item = MenuItem::new(label)
+        .icon(icon.image(colour, 16.0))
+        .checked(on);
+    ui.add(item).clicked()
+}
+
 /// One entry in a popup menu that opens a child submenu.
 pub fn menu_submenu<R>(
     ui: &mut MenuUi<'_>,

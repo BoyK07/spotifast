@@ -4203,6 +4203,14 @@ msgstr "极高"
 msgid "Lossless"
 msgstr "无损"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "开发者模式"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "在播放栏中显示音频格式等技术细节。"
+
 #: src/ui/settings.rs:850
 msgid "Lyrics offset"
 msgstr "歌词偏移"

@@ -20,8 +20,8 @@ spotifast.toast("Hello from my plugin")
 ## Buttons
 
 ```lua
-spotifast.button.playbar(label, tooltip, on_click)
-spotifast.button.topbar(label, tooltip, on_click)
+spotifast.button.playbar(label, tooltip, on_click, options)
+spotifast.button.topbar(label, tooltip, on_click, options)
 ```
 
 Adds a round button to the player bar (before the transport controls) or the
@@ -33,14 +33,32 @@ top bar.
 - `tooltip` (optional, at most 80 characters, may be `nil`): shown on hover,
   followed by the plugin name.
 - `on_click`: called with no arguments when the button is clicked.
+- `options` (optional table):
+  - `icon`: a name from the host's list, drawn instead of the label's first
+    characters: `"picture-in-picture"`, `"headphones"` or `"sparkles"`. Any
+    other name raises an error.
+  - `priority` (player bar only): a number from 0 to 100, default 40. When the
+    window is too narrow for the whole bar, the buttons with the lowest
+    priority move first into the bar's "..." menu, where they show as the icon
+    (or label) followed by the plugin's name; clicking one there does what the button does. The
+    app's own controls sit on the same scale, so a priority sorts a button among
+    them: format badge 10, full screen 20, Spotify DJ 30, listening activity 50,
+    queue 60, PiP 70, lyrics 80, volume slider 90, devices 100. Equal
+    priorities go in the order they were registered, last first. The volume icon
+    stays always.
 - At most 3 buttons per place and plugin; more raises an error.
-- Buttons that do not fit are left out: the top bar never grows for them, and
-  the player bar shows only as many as it has room for.
+- The top bar never grows for buttons that do not fit: it shows only as many
+  as it has room for. The player bar keeps every button reachable through its
+  "..." menu.
 
 ```lua
 spotifast.button.playbar("Sk", "Skip to the next track", function()
   spotifast.next()
 end)
+
+spotifast.button.playbar("PiP", "Lyrics in a small window", function()
+  spotifast.pip.toggle()
+end, { icon = "picture-in-picture", priority = 70 })
 
 spotifast.button.topbar("LL", nil, function()
   spotifast.panel.toggle()

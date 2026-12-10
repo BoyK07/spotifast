@@ -268,6 +268,9 @@ pub struct Settings {
     pub soloist_quality: Option<u8>,
     /// Let Soloist normalize the volume of each song.
     pub soloist_normalize: bool,
+    /// Show technical details in the interface, such as the audio format
+    /// badge in the player bar.
+    pub developer_mode: bool,
     /// The Spotify Connect name other devices see.
     pub device_name: String,
     /// 96, 160, or 320 kbps.
@@ -512,6 +515,7 @@ impl Default for Settings {
             soloist_enabled: false,
             soloist_quality: None,
             soloist_normalize: true,
+            developer_mode: false,
             device_name: "Spotifast".to_string(),
             bitrate: 320,
             normalisation: false,
@@ -1533,6 +1537,19 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.tray_icon, choice);
         }
+    }
+
+    #[test]
+    fn developer_mode_is_off_by_default_and_round_trips() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.developer_mode);
+        let on = Settings {
+            developer_mode: true,
+            ..Settings::default()
+        };
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(restored.developer_mode);
     }
 
     #[test]

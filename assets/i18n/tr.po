@@ -4360,6 +4360,14 @@ msgstr "Çok yüksek"
 msgid "Lossless"
 msgstr "Kayıpsız"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "Geliştirici modu"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "Oynatıcı çubuğunda ses biçimi gibi teknik ayrıntıları gösterir."
+
 #: src/ui/settings.rs:850
 msgid "Lyrics offset"
 msgstr "Şarkı sözü kaydırma"

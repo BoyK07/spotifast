@@ -4377,6 +4377,14 @@ msgstr "Muy alta"
 msgid "Lossless"
 msgstr "Sin pérdida"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "Modo desarrollador"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "Muestra detalles técnicos, como el formato de audio en la barra del reproductor."
+
 #: src/ui/settings.rs:850
 msgid "Lyrics offset"
 msgstr "Desfase de la letra"

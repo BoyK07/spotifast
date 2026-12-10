@@ -19,10 +19,12 @@ use std::rc::Rc;
 
 use mlua::{Function, Lua, Table};
 
+use crate::theme::Icon;
+
 pub use keys::Combo;
 pub use ui::{
     BUTTON_EDGE, button, buttons_width, context_menu, dialogs, handle_keys, playbar_buttons,
-    topbar_buttons,
+    press_button, topbar_buttons,
 };
 
 const MAX_BUTTONS_PER_PLACE: usize = 3;
@@ -146,6 +148,53 @@ pub struct ButtonView {
     pub index: usize,
     pub label: String,
     pub tooltip: String,
+    pub icon: Option<Icon>,
+    /// How long the button stays in a narrowing player bar: the higher, the
+    /// later it moves into the overflow menu.
+    pub priority: u8,
+}
+
+/// The priority of a playbar button whose plugin gave none: it stays longer
+/// than the DJ button and goes before the listening activity button.
+pub const DEFAULT_PRIORITY: u8 = 40;
+const MAX_PRIORITY: f64 = 100.0;
+
+/// The icons a plugin may draw in place of a button's text, by name.
+const PLUGIN_ICONS: [(&str, Icon); 3] = [
+    ("picture-in-picture", Icon::PictureInPicture),
+    ("headphones", Icon::Headphones),
+    ("sparkles", Icon::Sparkles),
+];
+
+fn plugin_icon(name: &str) -> mlua::Result<Icon> {
+    PLUGIN_ICONS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, icon)| *icon)
+        .ok_or_else(|| {
+            let names: Vec<&str> = PLUGIN_ICONS.iter().map(|(name, _)| *name).collect();
+            mlua::Error::runtime(format!(
+                "unknown button icon {name:?}; use one of {}",
+                names.join(", ")
+            ))
+        })
+}
+
+/// What a plugin's button registration carries beyond its label.
+fn button_options(options: Option<Table>) -> mlua::Result<(Option<Icon>, u8)> {
+    let Some(options) = options else {
+        return Ok((None, DEFAULT_PRIORITY));
+    };
+    let icon = options
+        .get::<Option<String>>("icon")?
+        .map(|name| plugin_icon(&name))
+        .transpose()?;
+    let priority = match options.get::<Option<f64>>("priority")? {
+        Some(priority) if priority.is_finite() => priority.round().clamp(0.0, MAX_PRIORITY) as u8,
+        Some(_) => return Err(mlua::Error::runtime("button priority must be a number")),
+        None => DEFAULT_PRIORITY,
+    };
+    Ok((icon, priority))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,10 +214,20 @@ pub struct DialogView {
     pub default: String,
 }
 
+/// How a registered button is shown.
+pub struct ButtonLook {
+    pub label: String,
+    pub tooltip: String,
+    pub icon: Option<Icon>,
+    pub priority: u8,
+}
+
 struct Button {
     place: Place,
     label: String,
     tooltip: String,
+    icon: Option<Icon>,
+    priority: u8,
     on_click: Function,
 }
 
@@ -206,14 +265,24 @@ impl Registry {
         self.enabled.borrow().contains(&feature)
     }
 
-    /// `(index, label, tooltip)` of the buttons for `place`.
-    pub fn buttons(&self, place: Place) -> Vec<(usize, String, String)> {
+    /// The buttons for `place`, by their index in the registry.
+    pub fn buttons(&self, place: Place) -> Vec<(usize, ButtonLook)> {
         self.buttons
             .borrow()
             .iter()
             .enumerate()
             .filter(|(_, button)| button.place == place)
-            .map(|(index, button)| (index, button.label.clone(), button.tooltip.clone()))
+            .map(|(index, button)| {
+                (
+                    index,
+                    ButtonLook {
+                        label: button.label.clone(),
+                        tooltip: button.tooltip.clone(),
+                        icon: button.icon,
+                        priority: button.priority,
+                    },
+                )
+            })
             .collect()
     }
 
@@ -306,7 +375,13 @@ pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
         button.set(
             name,
             lua.create_function(
-                move |_, (label, tooltip, on_click): (String, Option<String>, Function)| {
+                move |_,
+                      (label, tooltip, on_click, options): (
+                    String,
+                    Option<String>,
+                    Function,
+                    Option<Table>,
+                )| {
                     let mut buttons = store.buttons.borrow_mut();
                     if buttons.iter().filter(|b| b.place == place).count() >= MAX_BUTTONS_PER_PLACE
                     {
@@ -314,10 +389,13 @@ pub fn install(lua: &Lua, plugin_id: &str) -> mlua::Result<Rc<Registry>> {
                     }
                     let label = non_empty(clean(&label, MAX_LABEL_CHARS, false), "button label")?;
                     let tooltip = clean(&tooltip.unwrap_or_default(), MAX_TOOLTIP_CHARS, false);
+                    let (icon, priority) = button_options(options)?;
                     buttons.push(Button {
                         place,
                         label,
                         tooltip,
+                        icon,
+                        priority,
                         on_click,
                     });
                     Ok(())

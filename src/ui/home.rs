@@ -366,6 +366,11 @@ fn dj_card() -> Playlist {
             .into(),
         uri: crate::made_for_you::DJ_URI.into(),
         name: "DJ".into(),
+        images: vec![crate::api::models::Image {
+            url: crate::dj::COVER_URI.into(),
+            width: Some(256),
+            height: Some(256),
+        }],
         ..Default::default()
     };
     playlist.owner.id = Some("spotify".into());
@@ -1222,5 +1227,14 @@ mod tests {
         let shelf = podcast_episodes(&podcasts, |show| show.id == "s0", today());
         assert_eq!(shelf.len(), PODCAST_CARDS);
         assert!(!ids(&shelf).contains(&"s0-e"));
+    }
+
+    #[test]
+    fn the_dj_card_has_the_djs_own_picture() {
+        let card = dj_card();
+        assert_eq!(
+            crate::api::models::pick_image(&card.images, 200),
+            Some(crate::dj::COVER_URI)
+        );
     }
 }
