@@ -293,6 +293,10 @@ impl Runtime {
         self.draw.has(surface)
     }
 
+    pub fn backdrop_opacity(&self) -> Option<f32> {
+        self.draw.backdrop_opacity()
+    }
+
     pub fn panel_title(&self) -> Option<String> {
         self.draw.panel_title()
     }

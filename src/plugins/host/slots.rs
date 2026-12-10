@@ -15,6 +15,20 @@ impl PluginHost {
         })
     }
 
+    /// Whether any running plugin registered a backdrop.
+    pub fn draws_backdrop(&self) -> bool {
+        self.backdrop_opacity().is_some()
+    }
+
+    /// How opaque the window, panels and surfaces stay: the lowest opacity
+    /// any running plugin's backdrop asks for, none without a backdrop.
+    pub fn backdrop_opacity(&self) -> Option<f32> {
+        self.plugins
+            .iter()
+            .filter_map(|plugin| plugin.runtime.as_ref()?.backdrop_opacity())
+            .reduce(f32::min)
+    }
+
     /// The plugin owning the open panel. An owner that no longer runs or no
     /// longer registers a panel loses it, so a reload never reopens it.
     fn panel_plugin(&self) -> Option<&Plugin> {
@@ -210,6 +224,22 @@ impl PluginHost {
     /// callback fails is disabled.
     pub(in crate::plugins) fn draw_overlay(
         &mut self,
+        draw: impl FnMut(&str, &Runtime, Option<&str>) -> Result<(), String>,
+    ) {
+        self.draw_all(Surface::Overlay, draw);
+    }
+
+    /// [`Self::draw_overlay`] for the backdrops.
+    pub(in crate::plugins) fn draw_backdrop(
+        &mut self,
+        draw: impl FnMut(&str, &Runtime, Option<&str>) -> Result<(), String>,
+    ) {
+        self.draw_all(Surface::Backdrop, draw);
+    }
+
+    fn draw_all(
+        &mut self,
+        surface: Surface,
         mut draw: impl FnMut(&str, &Runtime, Option<&str>) -> Result<(), String>,
     ) {
         let now_art = self.current_art();
@@ -217,7 +247,7 @@ impl PluginHost {
             let Some(runtime) = &plugin.runtime else {
                 continue;
             };
-            if !runtime.has(Surface::Overlay) {
+            if !runtime.has(surface) {
                 continue;
             }
             if let Err(error) = draw(&plugin.info.id, runtime, now_art.as_deref()) {

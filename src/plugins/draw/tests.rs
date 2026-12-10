@@ -10,6 +10,7 @@ use crate::paths::AppDirs;
 use crate::plugins::{Status, tick};
 use crate::settings::Settings;
 
+mod backdrop;
 mod controls;
 mod held;
 mod pacing;

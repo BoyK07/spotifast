@@ -45,9 +45,9 @@ mod tests;
 pub use catalog::{CatalogEntry, Status as CatalogStatus};
 pub use dj::View as DjView;
 pub use draw::{
-    MiniSkin, PipWindow, Slot, SlotOpen, mini_window, mini_windows_drawn, overlay, page, panel,
-    pip, pip_attached, pip_clear_color, pip_sync, pip_wanted, pip_window, remember_pip_geometry,
-    slot_begin, slot_end, slot_replaced,
+    MiniSkin, PipWindow, Slot, SlotOpen, backdrop, mini_window, mini_windows_drawn, overlay, page,
+    panel, pip, pip_attached, pip_clear_color, pip_sync, pip_wanted, pip_window,
+    remember_pip_geometry, slot_begin, slot_end, slot_replaced,
 };
 pub use events::{Event, Snapshot};
 pub use extend::{
@@ -100,6 +100,9 @@ impl PluginHost {
     pub fn map_palette(&self, mut palette: Palette) -> Palette {
         for (name, [r, g, b]) in self.theme_overrides() {
             Palette::set(&mut palette, name, egui::Color32::from_rgb(r, g, b));
+        }
+        if let Some(opacity) = self.backdrop_opacity() {
+            palette.show_through(opacity);
         }
         palette
     }
@@ -271,7 +274,7 @@ fn observe(app: &mut App) -> Observation {
         ("warning", palette.warning),
     ]
     .into_iter()
-    .map(|(name, color)| (name, color.to_array()))
+    .map(|(name, color)| (name, color.to_srgba_unmultiplied()))
     .collect();
     let now = playing.as_ref().map(|playing| Snapshot {
         lyrics_shift_ms: app.lyrics_shift_ms(playing),

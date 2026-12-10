@@ -54,7 +54,9 @@ spotifast.theme.set({
 
 Notes:
 
-- The overlay, shadow and header tint are not slots, so panels stay opaque.
+- The overlay, shadow and header tint are not slots, so panels stay opaque,
+  unless a plugin draws a [backdrop](drawing.md#backdrop): then the window,
+  panel and surface colours are translucent, whatever the overrides say.
 - If several plugins override the same slot, the one that started most
   recently wins (enabling or reloading a plugin counts as starting it).
 - Overrides disappear when the plugin stops, is disabled, reloaded or fails.
