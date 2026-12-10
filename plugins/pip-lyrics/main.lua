@@ -352,7 +352,8 @@ end)
 
 local function toggle() spotifast.pip.toggle() end
 
-spotifast.button.playbar("PiP", "Lyrics in a small window on top", toggle)
+spotifast.button.playbar("PiP", "Lyrics in a small window on top", toggle,
+  { icon = "picture-in-picture", priority = 70 })
 for _, combo in ipairs({ "ctrl+shift+p", "alt+p" }) do
   if spotifast.shortcut(combo, toggle) then break end
 end
