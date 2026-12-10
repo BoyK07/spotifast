@@ -94,6 +94,29 @@ fn pointer_moves_reuse_the_drawing_until_the_plugin_is_due() {
 }
 
 #[test]
+fn a_new_window_draws_anew_instead_of_reusing_the_drawing_of_the_old_one() {
+    let (mut app, ctx) = started(COUNTING);
+    let first = runs_after(&mut app, &ctx, 5.0, vec![]);
+    let again = runs_after(&mut app, &ctx, 5.01, moved(100.0));
+    assert_eq!(first, again, "the drawing is held in the same window");
+    // A new window has a context of its own and a clock that starts over.
+    let fresh = egui::Context::default();
+    app.attach(&fresh);
+    // A context's first frames may draw nothing yet while fonts are made.
+    let after = (0..10)
+        .find_map(|frame| {
+            bar_after(
+                &mut app,
+                &fresh,
+                0.5 + f64::from(frame) * 0.02,
+                moved(100.0),
+            )
+        })
+        .expect("the plugin draws in the new window");
+    assert!(after > again, "the new window draws: {again} then {after}");
+}
+
+#[test]
 fn a_button_or_wheel_draws_anew_at_once() {
     let (mut app, ctx) = started(COUNTING);
     let first = runs_after(&mut app, &ctx, 1.0, moved(100.0));

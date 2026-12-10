@@ -297,6 +297,11 @@ impl Runtime {
         self.draw.panel_title()
     }
 
+    /// See [`draw::Registry::forget_textures`].
+    pub fn forget_textures(&self) {
+        self.draw.forget_textures();
+    }
+
     pub fn page_title(&self) -> Option<String> {
         self.draw.page_title()
     }

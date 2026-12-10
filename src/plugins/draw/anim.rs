@@ -172,6 +172,14 @@ impl Anim {
         Ok(value)
     }
 
+    /// Forgets when the running tweens started: a new window brings a clock
+    /// that starts over, which the old start times would never catch up with.
+    pub fn forget_clock(&self) {
+        for tween in self.0.borrow_mut().tweens.values_mut() {
+            tween.start = None;
+        }
+    }
+
     /// Puts `key` at `value` without animating.
     pub fn set(&self, key: &str, value: f64) -> Result<(), String> {
         if !value.is_finite() {

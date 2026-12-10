@@ -79,6 +79,18 @@ struct Flow {
 }
 
 impl Wash {
+    /// Forgets everything that belongs to the egui context the wash was
+    /// painted in. A new window brings a new context whose texture ids are
+    /// not these, so the next paint loads the cover again there.
+    pub fn forget_textures(&mut self) {
+        self.requested = false;
+        self.retry_at = None;
+        self.pending = None;
+        self.texture = None;
+        self.previous = None;
+        self.flow = None;
+    }
+
     /// Whether the wash shows one cover, with none on its way or fading out.
     pub fn settled(&self) -> bool {
         self.pending.is_none() && self.previous.is_none()
@@ -370,6 +382,57 @@ fn saturated(pixel: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(ctx: &egui::Context, wash: &mut Wash, loader: &ArtLoader) -> bool {
+        let mut painted = false;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0));
+            painted = wash.paint(
+                ui,
+                loader,
+                Some("http://127.0.0.1:1/c.jpg"),
+                rect,
+                Options::default(),
+            );
+        });
+        output.textures_delta.clear();
+        painted
+    }
+
+    #[test]
+    fn a_wash_forgets_the_textures_of_a_context_that_is_gone() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let loader = ArtLoader::new(
+            crate::http::plain_builder().no_proxy().build().unwrap(),
+            runtime.handle().clone(),
+            std::env::temp_dir().join(format!("spotifast-wash-test-{}", std::process::id())),
+        );
+        let first = egui::Context::default();
+        let image = ColorImage::filled([4, 4], Color32::RED);
+        let mut wash = Wash {
+            uri: Some("http://127.0.0.1:1/c.jpg".to_owned()),
+            requested: true,
+            texture: Some(first.load_texture("wash", image.clone(), TextureOptions::LINEAR)),
+            previous: Some(first.load_texture("wash", image, TextureOptions::LINEAR)),
+            ..Wash::default()
+        };
+        let second = egui::Context::default();
+        assert!(
+            run(&second, &mut wash, &loader),
+            "the stale texture is what shows"
+        );
+
+        wash.forget_textures();
+        assert!(
+            !run(&second, &mut wash, &loader),
+            "nothing is painted from the old context"
+        );
+        assert!(wash.requested, "the cover is asked for again");
+        assert!(wash.texture.is_none() && wash.previous.is_none());
+    }
 
     #[test]
     fn noise_is_smooth_bounded_and_not_flat() {
