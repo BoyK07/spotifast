@@ -533,6 +533,8 @@ pub struct App {
     /// OS reports network path is available.
     pub network_reachable: bool,
     pub palette: Palette,
+    /// Whether `palette` was made translucent for a plugin backdrop.
+    palette_see_through: bool,
     /// The language the interface is drawn in: [`Settings::language`]
     /// resolved against the operating system's preferred languages.
     pub locale: crate::i18n::Locale,
@@ -1415,6 +1417,7 @@ impl App {
             offline: false,
             network_reachable: true,
             palette,
+            palette_see_through: false,
             locale,
             window_level_supported: true,
             taskbar_hiding_supported: cfg!(windows),
@@ -6372,10 +6375,14 @@ impl App {
         let mut palette = self.plugins.map_palette(palette);
         // Only the window that draws the backdrop shows it through its panels.
         let backdrop = self.plugins.backdrop_opacity();
-        if let Some(opacity) = backdrop.filter(|_| self.shows_backdrop()) {
+        let see_through = backdrop.filter(|_| self.shows_backdrop());
+        if let Some(opacity) = see_through {
             palette.show_through(opacity);
         }
-        let plugin_themed = !self.plugins.theme_overrides().is_empty() || backdrop.is_some();
+        // Moving between a window with the backdrop and one without changes
+        // the panels' alpha, which no reveal of the old frame can cover.
+        let plugin_themed = !self.plugins.theme_overrides().is_empty()
+            || see_through.is_some() != self.palette_see_through;
         let flipped = self.applied_dark != Some(dark);
         if flipped || self.palette != palette {
             // The first colours need no reveal, and the mini player's window
@@ -6392,6 +6399,7 @@ impl App {
                 }
             }
             self.palette = palette;
+            self.palette_see_through = see_through.is_some();
             theme::apply(ctx, &self.palette);
             crate::motion::apply(ctx, self.motion.reduced());
             self.applied_dark = Some(dark);

@@ -1079,11 +1079,11 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     let mut entries = vec![
         (Extra::FullScreen, ICON_SLOT + ITEM_GAP),
         (Extra::VolumeSlider, VOLUME_SLIDER_WIDTH + ITEM_GAP),
+        (Extra::Volume, VOLUME_ICON_WIDTH),
         (Extra::Devices, ICON_SLOT + ITEM_GAP),
         (Extra::Queue, ICON_SLOT + ITEM_GAP),
         (Extra::Lyrics, ICON_SLOT + ITEM_GAP),
         (Extra::Friends, ICON_SLOT + ITEM_GAP),
-        (Extra::Volume, VOLUME_ICON_WIDTH),
     ];
     if let Some(badge) = &badge {
         entries.push((Extra::Badge, badge.size().x + ITEM_GAP));
