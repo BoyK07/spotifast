@@ -42,6 +42,14 @@ const WATCH_CLOSE: Duration = Duration::from_millis(100);
 pub const NARRATION_URI: &str = "spotify:dj:narration";
 pub const NARRATION_TITLE: &str = "DJ";
 pub const NARRATION_ARTIST: &str = "Spotify DJ";
+/// The DJ's own picture, which the player bar and Home's DJ card show where
+/// a song would have its cover. It is drawn from the file in the binary, so
+/// it needs no network: [`App::attach`](crate::app::App::attach) registers
+/// the bytes under this URI with egui's bytes loader.
+pub const COVER_URI: &str = "bytes://spotifast-dj-cover.svg";
+pub const COVER_SVG: &[u8] = include_bytes!("../assets/dj-cover.svg");
+/// The cover's dominant colour, for the tint it would otherwise be read for.
+pub const COVER_ACCENT: egui::Color32 = egui::Color32::from_rgb(190, 24, 93);
 /// A stopped last song this near its end has finished.
 const STOPPED_NEAR_END: Duration = Duration::from_millis(1500);
 /// How long a set may go without a song of it playing before the DJ takes it

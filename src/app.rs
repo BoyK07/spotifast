@@ -1735,6 +1735,7 @@ impl App {
     /// window is (re)created around this long-lived application state.
     pub fn attach(&mut self, ctx: &egui::Context) {
         theme::install(ctx);
+        ctx.include_bytes(crate::dj::COVER_URI, crate::dj::COVER_SVG);
         ctx.add_bytes_loader(std::sync::Arc::new(self.backend.art().clone()));
         ctx.add_image_loader(std::sync::Arc::new(self.backend.art().scaler()));
         // The covers the last window's egui held are gone with it.
@@ -2787,8 +2788,8 @@ impl App {
         now.album_name = String::new();
         now.album_id = None;
         now.show_id = None;
-        now.art_url = None;
-        now.art_small = None;
+        now.art_url = Some(crate::dj::COVER_URI.to_owned());
+        now.art_small = Some(crate::dj::COVER_URI.to_owned());
         now.duration_ms = speaker.duration_ms();
         now.position_ms = speaker.position_ms();
         now.playing = !speaker.is_paused();
@@ -3143,6 +3144,9 @@ impl App {
 
     pub fn tint_for(&mut self, url: Option<&str>) -> Option<Color32> {
         let url = url?;
+        if url == crate::dj::COVER_URI {
+            return Some(crate::dj::COVER_ACCENT);
+        }
         if let Some(color) = self.accents.get(url) {
             return Some(*color);
         }
@@ -6631,6 +6635,9 @@ impl App {
     /// file's cover has no URL the desktop can fetch, so every platform
     /// gets the copy the art loader keeps of it.
     fn media_art_file(&mut self, ctx: &egui::Context, url: &str) -> Option<PathBuf> {
+        if url == crate::dj::COVER_URI {
+            return None;
+        }
         let local = url.starts_with(crate::local_tags::ART_SCHEME);
         if cfg!(target_os = "linux") && !local {
             return None;
@@ -6706,10 +6713,10 @@ impl App {
                     album: now.album_name.clone(),
                     duration: Some(Duration::from_millis(u64::from(now.duration_ms))),
                     art_file,
-                    art_url: now
-                        .art_url
-                        .clone()
-                        .filter(|url| !url.starts_with(crate::local_tags::ART_SCHEME)),
+                    art_url: now.art_url.clone().filter(|url| {
+                        !url.starts_with(crate::local_tags::ART_SCHEME)
+                            && url != crate::dj::COVER_URI
+                    }),
                     url: Some(now.uri.clone()),
                     ..MediaTrack::default()
                 }),
@@ -6807,7 +6814,12 @@ impl App {
             now.volume_percent,
             if now.shuffle { "on" } else { "off" },
             now.repeat.api_name(),
-            clean(now.art_url.as_deref().unwrap_or_default()),
+            clean(
+                now.art_url
+                    .as_deref()
+                    .filter(|url| *url != crate::dj::COVER_URI)
+                    .unwrap_or_default()
+            ),
             clean(device),
         )
     }
@@ -28284,6 +28296,34 @@ entry = \"main.lua\"
     }
 
     #[test]
+    fn the_dj_cover_loads_from_the_binary_and_stays_off_the_network() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_dj_plugin(true);
+        app.attach(&ctx);
+        let mut loaded = false;
+        for _ in 0..5 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                loaded |= matches!(
+                    egui::Image::new(crate::dj::COVER_URI)
+                        .load_for_size(&ctx, egui::vec2(96.0, 96.0)),
+                    Ok(egui::load::TexturePoll::Ready { .. })
+                );
+            });
+            output.textures_delta.clear();
+        }
+        assert!(loaded, "the embedded SVG decodes to a texture");
+        assert_eq!(
+            app.tint_for(Some(crate::dj::COVER_URI)),
+            Some(crate::dj::COVER_ACCENT)
+        );
+        assert!(
+            app.media_art_file(&ctx, crate::dj::COVER_URI).is_none(),
+            "the desktop is never handed a bytes:// address"
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn while_the_dj_speaks_the_player_bar_shows_the_clip_and_play_pauses_it() {
         let ctx = egui::Context::default();
         let mut app = app_with_dj_plugin(true);
@@ -28295,7 +28335,9 @@ entry = \"main.lua\"
             (crate::dj::NARRATION_TITLE, crate::dj::NARRATION_ARTIST)
         );
         assert_eq!((now.position_ms, now.duration_ms), (1500, 5000));
-        assert!(now.playing && now.artists.is_empty() && now.art_url.is_none());
+        assert!(now.playing && now.artists.is_empty());
+        assert_eq!(now.art_url.as_deref(), Some(crate::dj::COVER_URI));
+        assert_eq!(now.art_small.as_deref(), Some(crate::dj::COVER_URI));
         app.apply(Action::TogglePlay, &ctx);
         assert!(!app.now_playing().is_some_and(|now| now.playing));
         assert!(app.backend.take_player_commands().is_empty());
