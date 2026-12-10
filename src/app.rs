@@ -2711,6 +2711,24 @@ impl App {
         }))
     }
 
+    /// How many milliseconds lyrics trail `now.position_ms`: the time the
+    /// sound takes to reach the speaker while this computer plays it, and the
+    /// owner's lyrics offset. Nothing else reads it; the position stays what
+    /// the player reports.
+    pub fn lyrics_shift_ms(&self, now: &NowPlaying) -> i32 {
+        let heard = if now.local && now.playing {
+            crate::sink::output_delay()
+        } else {
+            Duration::ZERO
+        };
+        crate::lyrics::shift_ms(heard, self.settings.lyrics_offset_ms)
+    }
+
+    /// The position lyrics follow for `now`.
+    pub fn lyrics_position_ms(&self, now: &NowPlaying) -> u32 {
+        crate::lyrics::shifted(now.position_ms, self.lyrics_shift_ms(now))
+    }
+
     pub fn now_playing(&self) -> Option<NowPlaying> {
         if let Some(now) = &self.frame_now {
             return Some(now.clone());

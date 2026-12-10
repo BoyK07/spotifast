@@ -24,7 +24,7 @@ const KNEE_DB: f64 = 2.0;
 const ATTACK_MS: f64 = 1.5;
 const RELEASE_MS: f64 = 100.0;
 /// Look-ahead duration, long enough for the attack to settle.
-const LOOKAHEAD_MS: f64 = 8.0;
+pub const LOOKAHEAD_MS: f64 = 8.0;
 
 /// One-pole smoothing coefficient for a time constant in milliseconds:
 /// the fraction of the distance left to travel each sample.
