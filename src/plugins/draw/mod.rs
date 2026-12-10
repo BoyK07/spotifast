@@ -172,6 +172,14 @@ impl Registry {
         outcome
     }
 
+    /// Drops what the plugin keeps of the egui context it drew in -- its
+    /// wash and the drawings held for reuse, whose meshes name that context's
+    /// textures -- for a new window with a context of its own.
+    pub fn forget_textures(&self) {
+        self.wash.borrow_mut().forget_textures();
+        self.held.borrow_mut().forget_all();
+    }
+
     pub(super) fn record(&self) -> Rc<RefCell<hold::Record>> {
         Rc::clone(&self.record)
     }

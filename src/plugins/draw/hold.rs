@@ -231,6 +231,12 @@ impl Held {
         );
     }
 
+    /// Forgets every drawing: their shapes name textures of a context that
+    /// may be gone.
+    pub fn forget_all(&mut self) {
+        self.drawings.clear();
+    }
+
     /// Forgets the drawing for `key`, after a draw that failed.
     pub fn forget(&mut self, key: &str) {
         self.drawings.remove(key);

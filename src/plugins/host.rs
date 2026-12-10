@@ -720,6 +720,18 @@ impl PluginHost {
         }
     }
 
+    /// Makes the plugins forget the textures of the window's egui context,
+    /// for a new window with a context of its own.
+    pub fn forget_textures(&self) {
+        for runtime in self
+            .plugins
+            .iter()
+            .filter_map(|plugin| plugin.runtime.as_ref())
+        {
+            runtime.forget_textures();
+        }
+    }
+
     pub fn plugins(&self) -> impl Iterator<Item = &PluginInfo> {
         self.plugins.iter().map(|plugin| &plugin.info)
     }

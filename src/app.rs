@@ -1742,6 +1742,7 @@ impl App {
         ctx.set_theme(self.theme_preference());
         self.applied_dark = None;
         self.forget_skin_textures();
+        self.plugins.forget_textures();
         #[cfg(target_os = "linux")]
         if self.settings.winamp_window {
             crate::hyprland::bare_skin_windows();
