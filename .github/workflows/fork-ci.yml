@@ -1,8 +1,8 @@
 name: Fork CI
 
 on:
-  push:
-    branches: ['**']
+  # Only pull requests run CI. main is tested again by Fork release before it
+  # builds, so a push needs no separate run.
   pull_request:
   workflow_dispatch:
 
@@ -28,7 +28,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
       - name: GUI build dependencies
         run: |
           sudo apt-get update
@@ -52,7 +52,6 @@ jobs:
   # above already cover them.
   build-linux:
     name: Build (Linux x64)
-    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -83,7 +82,6 @@ jobs:
 
   build-windows:
     name: Build (Windows x64)
-    if: github.event_name != 'push'
     runs-on: windows-latest
     timeout-minutes: 120
     env:
