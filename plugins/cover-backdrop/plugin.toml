@@ -1,0 +1,27 @@
+id = "cover-backdrop"
+name = "Cover backdrop"
+version = "1.0.0"
+author = "BoyK07"
+description = "Uses a blurred version of the current album cover as the background of the whole app. The blur is made once per song and fades in when the song changes; nothing moves, so it costs no extra frames. Without a cover the normal background shows."
+api_version = 1
+entry = "main.lua"
+
+[[settings]]
+key = "brightness"
+type = "number"
+label = "Brightness"
+description = "How bright the blurred cover is. Lower it to dim the background."
+min = 0.1
+max = 1
+step = 0.05
+default = 0.5
+
+[[settings]]
+key = "panel_opacity"
+type = "number"
+label = "Panel opacity"
+description = "How much of the cover shows through the panels. Lower values show more of it; 1 hides it behind solid panels."
+min = 0.2
+max = 1
+step = 0.05
+default = 0.6
