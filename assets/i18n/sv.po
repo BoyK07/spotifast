@@ -4337,6 +4337,14 @@ msgstr "Mycket hög"
 msgid "Lossless"
 msgstr "Förlustfri"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "Utvecklarläge"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "Visar tekniska detaljer, till exempel ljudformatet i spelarfältet."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr "Annars installeras den nästa gång Spotifast startar."
 

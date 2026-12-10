@@ -4401,6 +4401,14 @@ msgstr "Дуже висока"
 msgid "Lossless"
 msgstr "Без втрат"
 
+#: src/ui/settings.rs:2495
+msgid "Developer mode"
+msgstr "Режим розробника"
+
+#: src/ui/settings.rs:2500
+msgid "Show technical details, such as the audio format in the player bar."
+msgstr "Показує технічні подробиці, наприклад формат звуку, на панелі плеєра."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr "Інакше оновлення встановиться під час наступного запуску Spotifast."
 
