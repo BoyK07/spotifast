@@ -1,8 +1,8 @@
 name: Fork release
 
 # On every push to main (and on demand): when main holds an upstream stable
-# version the fork has not released yet, build it for Windows x64 and Linux x64 and publish
-# it. Upstream versions reach main only through the weekly sync pull request
+# version the fork has not released yet, build it for Windows x64 and Linux
+# x64 and publish it. Upstream versions reach main only through the weekly sync pull request
 # (--no-merge: a newer upstream tag is left for that PR), so a merged sync
 # releases itself and any other push ends after the sync step.
 # A manual run with "bump" releases the next fork revision of the newest
@@ -200,9 +200,6 @@ jobs:
         with:
           ref: ${{ needs.sync.outputs.head }}
       - uses: dtolnay/rust-toolchain@516c5a67e611cdaf2ef0bb5d78620e3c7d245fe6 # 1.98.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: false
       # Same version and links as the Windows build, so both archives carry
       # the version the release is tagged with.
       - name: Fork version and links
@@ -273,6 +270,8 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           git archive --format=tar.gz --prefix="spotifast-v${VERSION}/"             --output="dist/spotifast-v${VERSION}-source.tar.gz" HEAD
+          # The updater needs the Linux archive to be listed and signed.
+          test -f "dist/spotifast-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
           python3 packaging/release-names.py dist "v${VERSION}" --no-appimages
       # Signs the manifest release-names.py wrote, then checks the signature
       # and every listed file against the committed public key.
