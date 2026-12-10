@@ -67,6 +67,8 @@ pub struct Wash {
     /// that fades in from `arrived` on the app clock.
     previous: Option<TextureHandle>,
     arrived: f64,
+    /// Whether the newest wash is still fading in.
+    fading: bool,
     /// The texture coordinates of the grid for one drift and warp, which a
     /// wash held still asks for again and again.
     flow: Option<Flow>,
@@ -81,7 +83,7 @@ struct Flow {
 impl Wash {
     /// Whether the wash shows one cover, with none on its way or fading out.
     pub fn settled(&self) -> bool {
-        self.pending.is_none() && self.previous.is_none()
+        self.pending.is_none() && self.previous.is_none() && !self.fading
     }
 
     /// Paints the wash of the cover at `uri` over `rect` and answers
@@ -106,6 +108,7 @@ impl Wash {
             // Nothing with a cover plays: the last song's colours go too.
             self.texture = None;
             self.previous = None;
+            self.fading = false;
             return false;
         }
         let due = self.retry_at.is_none_or(|at| Instant::now() >= at);
@@ -165,8 +168,11 @@ impl Wash {
                 uvs: flowed(&options),
             },
         };
+        self.fading = shown < 1.0;
         if let Some(previous) = &self.previous {
             painter.add(grid(rect, previous.id(), &flow.uvs, &options, 1.0));
+        }
+        if self.fading {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
         painter.add(grid(rect, texture.id(), &flow.uvs, &options, shown));
