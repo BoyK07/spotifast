@@ -99,6 +99,14 @@ class ReleaseNamesTest(unittest.TestCase):
                 (root / name).unlink()
             with self.assertRaisesRegex(ValueError, "beside the aarch64-unknown-linux-gnu archive"):
                 release_names.prepare(root, "v0.14.0")
+        # A release without AppImages (the fork's) opts out.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "spotifast-v0.14.0-x86_64-unknown-linux-gnu.tar.gz").write_bytes(b"Linux")
+            with self.assertRaisesRegex(ValueError, "beside the x86_64-unknown-linux-gnu archive"):
+                release_names.prepare(root, "v0.14.0")
+            release_names.prepare(root, "v0.14.0", require_appimages=False)
+            self.assertEqual(len((root / "checksums.txt").read_text().splitlines()), 1)
         # A prerelease publishes none.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -4377,6 +4377,14 @@ msgstr "Muy alta"
 msgid "Lossless"
 msgstr "Sin pérdida"
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "Desfase de la letra"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "Muestra la letra más tarde (positivo) o antes (negativo) que la canción. Solo se mueve la letra, nunca el audio."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr "Si no, se instalará la próxima vez que se inicie Spotifast."
 

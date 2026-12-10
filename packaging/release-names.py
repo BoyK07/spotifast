@@ -71,10 +71,11 @@ def check_zsync(zsync, appimage):
         raise ValueError(f"{zsync.name} does not describe {appimage.name}: {', '.join(wrong)}")
 
 
-def check_appimages(directory, tag, files):
+def check_appimages(directory, tag, files, require=True):
     """Every AppImage carries the update information for its architecture
     and has its .zsync file beside it. A stable release has one for each
-    Linux archive, so the updater and AppImageUpdate find them."""
+    Linux archive, so the updater and AppImageUpdate find them, unless
+    `require` is off (the fork publishes the archives alone)."""
     version = tag[1:]
     names = {path.name for path in files}
     for target, arch in APPIMAGE_ARCHITECTURES.items():
@@ -84,7 +85,7 @@ def check_appimages(directory, tag, files):
         if present != (zsync.name in names):
             raise ValueError(f"Expected {appimage.name} and {zsync.name} together")
         if not present:
-            if "-" not in version and f"spotifast-{tag}-{target}.tar.gz" in names:
+            if require and "-" not in version and f"spotifast-{tag}-{target}.tar.gz" in names:
                 raise ValueError(f"Expected {appimage.name} beside the {target} archive")
             continue
         information = embedded_update_information(appimage)
@@ -96,7 +97,7 @@ def check_appimages(directory, tag, files):
         check_zsync(zsync, appimage)
 
 
-def prepare(directory, tag):
+def prepare(directory, tag, require_appimages=True):
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", tag):
         raise ValueError("Expected a release tag")
     # The AppImages keep the name native-packages gives them, without the v
@@ -110,7 +111,7 @@ def prepare(directory, tag):
             files.append(path)
     if not files:
         raise ValueError("No release downloads found")
-    check_appimages(directory, tag, files)
+    check_appimages(directory, tag, files, require_appimages)
 
     def digest(path):
         with path.open("rb") as stream:
@@ -124,5 +125,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("tag")
+    parser.add_argument(
+        "--no-appimages",
+        action="store_true",
+        help="do not require an AppImage beside each stable Linux archive",
+    )
     args = parser.parse_args()
-    prepare(args.directory, args.tag)
+    prepare(args.directory, args.tag, require_appimages=not args.no_appimages)

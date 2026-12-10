@@ -431,6 +431,7 @@ main fields are:
 | `milkdrop_screen_hz` | `0` | Last refresh rate reported by MilkDrop's window |
 | `milkdrop_fullscreen` | `false` | The MilkDrop window fills the screen |
 | `milkdrop_panel_height` | `232` | The MilkDrop panel's height in the mini player, in skin pixels |
+| `lyrics_offset_ms` | `0` | Milliseconds the lyrics are shown later (positive) or earlier (negative) than the song, from -1000 to 1000 in steps of 50. Only the lyrics move, never the audio |
 | `lyrics_milkdrop` | `false` | MilkDrop rather than the cover's art behind full screen lyrics |
 | `milkdrop_size` | `640, 480` | The MilkDrop window's size in points |
 | `keep_playing_in_background` | `true` | Close to tray |

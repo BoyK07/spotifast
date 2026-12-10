@@ -177,6 +177,10 @@ pub struct LocalState {
     pub position_ms: u32,
     /// When `position_ms` was observed; `None` while not advancing.
     pub position_at: Option<Instant>,
+    /// How long sound written to the output takes to be heard, as it was
+    /// when `position_ms` was observed: the position is that much ahead of
+    /// the speaker.
+    pub output_delay_ms: u32,
     pub volume: u16,
     pub shuffle: bool,
     pub repeat: RepeatMode,
@@ -213,6 +217,11 @@ pub struct Interrupted {
     pub position_ms: u32,
     /// Playing or loading, as opposed to paused.
     pub playing: bool,
+}
+
+/// The output delay now, in milliseconds, to keep with a position report.
+fn heard_delay_ms() -> u32 {
+    u32::try_from(crate::sink::output_delay().as_millis()).unwrap_or(u32::MAX)
 }
 
 impl LocalState {
@@ -1590,6 +1599,7 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
             set(&mut state.playback, Playback::Playing);
             set(&mut state.position_ms, position_ms);
             state.position_at = Some(Instant::now());
+            state.output_delay_ms = heard_delay_ms();
             state.loading = false;
             state.loading_uri = None;
             start_replay(state);
@@ -1608,6 +1618,7 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
             state.position_ms = position_ms;
             if state.playback == Playback::Playing {
                 state.position_at = Some(Instant::now());
+                state.output_delay_ms = heard_delay_ms();
             }
             true
         }
@@ -1615,6 +1626,7 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
             state.position_ms = position_ms;
             if state.playback == Playback::Playing {
                 state.position_at = Some(Instant::now());
+                state.output_delay_ms = heard_delay_ms();
             }
             state.seek_sequence = state.seek_sequence.wrapping_add(1);
             true

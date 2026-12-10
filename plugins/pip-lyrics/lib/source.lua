@@ -55,7 +55,7 @@ end
 
 -- The model to show for `track` at app time `time`, or nil and why there
 -- is none: "loading", "none" or "instrumental".
-function M.model_for(track, time)
+local function base_for(track, time)
   local uri = track.uri
   clock = time
   if waiting_uri ~= uri then waiting_uri, waiting_since = uri, time end
@@ -81,6 +81,38 @@ function M.model_for(track, time)
   end
   if waited < WAIT_FOR_LYRICS then return nil, "loading" end
   return nil, "none"
+end
+
+-- Whether lyrics came from the app because LRCLIB may not be asked.
+function M.blocked() return words.blocked end
+
+-- The models made from another one for the other mode, so that a model keeps
+-- its identity from frame to frame and measuring is done once.
+local views = setmetatable({}, { __mode = "k" })
+
+-- `model` as the mode wants it: "word" fills word by word, "line" fills each
+-- line from top to bottom.
+local function in_mode(model, mode)
+  local wanted = mode == "line" and "line" or "syllable"
+  if model.kind == "static" or model.kind == wanted then return model end
+  local made = views[model]
+  if not made then
+    made = {}
+    views[model] = made
+  end
+  if not made[wanted] then
+    made[wanted] = wanted == "line" and words.as_lines(model) or words.as_words(model)
+  end
+  return made[wanted]
+end
+
+M.in_mode = in_mode
+
+-- As `base_for`, with the rows to be filled the way `mode` asks.
+function M.model_for(track, time, mode)
+  local model, why = base_for(track, time)
+  if not model then return nil, why end
+  return in_mode(model, mode)
 end
 
 return M
