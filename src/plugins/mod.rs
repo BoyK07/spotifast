@@ -269,7 +269,7 @@ fn observe(app: &mut App) -> Observation {
         ("warning", palette.warning),
     ]
     .into_iter()
-    .map(|(name, color)| (name, color.to_array()))
+    .map(|(name, color)| (name, color.to_srgba_unmultiplied()))
     .collect();
     Observation {
         now: playing.as_ref().map(Snapshot::from),

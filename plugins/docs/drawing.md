@@ -59,8 +59,9 @@ use the same coordinates.
 spotifast.backdrop(fn [, { opacity = 0.6 }])
 ```
 
-`fn` paints behind the whole app, on top of the window's own colour. It takes
-no input, and it keeps painting while a dialog is open. One backdrop per
+`fn` paints behind the whole app, on top of the window's own colour. It only
+paints: draw shapes and images, not widgets. It keeps painting while a dialog
+is open. One backdrop per
 plugin; registering again replaces the first (and its options), which is how
 a plugin follows a setting.
 

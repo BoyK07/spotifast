@@ -748,12 +748,12 @@ fn caption_buttons(ui: &mut egui::Ui, palette: &theme::Palette, locale: crate::i
 }
 
 pub fn blend(base: Color32, tint: Color32, amount: f32) -> Color32 {
-    let a = egui::Rgba::from(base);
+    let [r, g, b, alpha] = base.to_srgba_unmultiplied();
+    let a = egui::Rgba::from(Color32::from_rgb(r, g, b));
     let b = egui::Rgba::from(tint);
-    let mixed = a * (1.0 - amount) + b * amount;
-    let mut color = Color32::from(mixed);
-    color[3] = 255;
-    color
+    let mixed = Color32::from(a * (1.0 - amount) + b * amount);
+    let [r, g, b, _] = mixed.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
 }
 
 fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
