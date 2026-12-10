@@ -39,6 +39,7 @@ jobs:
           python3 packaging/test-fork-version.py
           python3 packaging/test-fork-sync.py
           python3 packaging/test-plugin-index.py
+          python3 packaging/test-release-names.py
       - name: Formatting
         run: cargo fmt --all --check
       - name: Clippy
