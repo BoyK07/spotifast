@@ -74,6 +74,26 @@ impl Lyrics {
     }
 }
 
+/// What the lyrics offset setting may hold, in milliseconds, and the step
+/// its slider moves by.
+pub const OFFSET_RANGE: std::ops::RangeInclusive<i32> = -1_000..=1_000;
+pub const OFFSET_STEP: i32 = 50;
+
+/// How many milliseconds lyrics trail the position the player reports: the
+/// time sound takes to reach the speaker, `output_delay`, plus the owner's
+/// `offset_ms` (positive shows lyrics later). A negative total shows them
+/// early.
+pub fn shift_ms(output_delay: std::time::Duration, offset_ms: i32) -> i32 {
+    let delay = i32::try_from(output_delay.as_millis()).unwrap_or(i32::MAX);
+    delay.saturating_add(offset_ms.clamp(*OFFSET_RANGE.start(), *OFFSET_RANGE.end()))
+}
+
+/// The position lyrics follow: `position_ms` held back by `shift_ms`, never
+/// before the start.
+pub fn shifted(position_ms: u32, shift_ms: i32) -> u32 {
+    u32::try_from((i64::from(position_ms) - i64::from(shift_ms)).max(0)).unwrap_or(u32::MAX)
+}
+
 /// Parses Spotify's `color-lyrics` response.
 pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
     let lyrics = json.get("lyrics")?;
@@ -772,6 +792,46 @@ fn write_cache(path: &Path, found: &Option<Lyrics>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyrics_trail_the_player_by_the_output_delay_and_the_offset() {
+        let delay = std::time::Duration::from_millis(230);
+        assert_eq!(shift_ms(delay, 0), 230);
+        // A positive offset shows the lyrics later, a negative one earlier.
+        assert_eq!(shift_ms(delay, 100), 330);
+        assert_eq!(shift_ms(delay, -100), 130);
+        assert_eq!(shift_ms(delay, -1_000), -770);
+        // The setting cannot go past its range, even from an edited file.
+        assert_eq!(shift_ms(delay, 50_000), 1_230);
+        assert_eq!(shift_ms(delay, -50_000), -770);
+        assert_eq!(shift_ms(std::time::Duration::ZERO, 0), 0);
+    }
+
+    #[test]
+    fn the_shifted_position_is_earlier_for_a_positive_shift_and_stops_at_zero() {
+        assert_eq!(shifted(10_000, 230), 9_770);
+        assert_eq!(shifted(10_000, -300), 10_300);
+        assert_eq!(shifted(100, 230), 0);
+        assert_eq!(shifted(u32::MAX, -5), u32::MAX);
+    }
+
+    #[test]
+    fn a_line_starts_showing_later_when_the_lyrics_trail_the_player() {
+        let lyrics = Lyrics {
+            lines: vec![Line {
+                at_ms: Some(10_000),
+                text: "Hello".into(),
+            }],
+            synced: true,
+            instrumental: false,
+        };
+        let player = 10_100;
+        assert_eq!(lyrics.active_line(shifted(player, 0)), Some(0));
+        // The speaker is 230 ms behind the player: the line has not been
+        // heard yet.
+        assert_eq!(lyrics.active_line(shifted(player, 230)), None);
+        assert_eq!(lyrics.active_line(shifted(10_300, 230)), Some(0));
+    }
 
     /// A local LRCLIB that gives each request, in turn, one of `answers`.
     async fn lrclib(

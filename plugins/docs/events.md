@@ -38,6 +38,7 @@ The payload is the same table `spotifast.now_playing()` returns:
 | `art_url` | string or nil | Cover image URL |
 | `duration_ms` | number | |
 | `position_ms` | number | At the time of the event |
+| `lyrics_position_ms` | number | `position_ms` as heard, for following lyrics; see [Player](player.md) |
 | `playing` | boolean | |
 | `is_episode` | boolean | A podcast episode |
 | `shuffle` | boolean | |

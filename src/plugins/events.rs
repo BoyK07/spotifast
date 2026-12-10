@@ -14,6 +14,9 @@ pub struct Snapshot {
     pub art_url: Option<String>,
     pub duration_ms: u32,
     pub position_ms: u32,
+    /// How far lyrics trail `position_ms`, in milliseconds. See
+    /// [`crate::lyrics::shift_ms`].
+    pub lyrics_shift_ms: i32,
     pub playing: bool,
     pub is_episode: bool,
     pub shuffle: bool,

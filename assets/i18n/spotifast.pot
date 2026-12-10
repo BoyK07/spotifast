@@ -4163,3 +4163,11 @@ msgstr ""
 #: src/ui/soloist.rs:1006
 msgid "Lossless"
 msgstr ""
+
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr ""
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr ""

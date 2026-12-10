@@ -12,8 +12,10 @@ local min, max = math.min, math.max
 -- while only the dots of a gap move.
 local CALM_PACE = 1 / 15
 local fps = tonumber(spotifast.settings.get("frame_rate")) or 60
+local mode = spotifast.settings.get("mode") or "word"
 spotifast.on("settings_changed", function(change)
   if change.key == "frame_rate" then fps = tonumber(change.value) or 60 end
+  if change.key == "mode" then mode = change.value end
 end)
 
 local stage = stages.new()
@@ -40,6 +42,15 @@ local function notice(painter, x, y, width, title, detail)
   end
 end
 
+-- A quiet note at the foot of the lyrics while LRCLIB may not be asked, so
+-- the lyrics have no word times.
+local function offline_hint(painter, x, y, width)
+  local size = clamp(width * 0.032, 10, 14)
+  local options = { size = size, weight = "medium", align = "center", color = white(0.4) }
+  painter:text(x + width / 2, y - size * 2.4, "Allow lrclib.net on the Plugins page", options)
+  painter:text(x + width / 2, y - size * 1.2, "for word-synced lyrics", options)
+end
+
 local function loader(painter, x, y, time)
   for k = 1, 3 do
     local wave = 0.5 + 0.5 * math.sin(time * 5 - k * 0.9)
@@ -57,7 +68,7 @@ end
 
 -- The lyrics of `track` in the area `o`, or what stands in for them.
 local function lyrics(ui, painter, info, track, o)
-  local model, why = source.model_for(track, info.time)
+  local model, why = source.model_for(track, info.time, mode)
   if model ~= shown then
     stage:set(model)
     shown = model
@@ -81,6 +92,7 @@ local function lyrics(ui, painter, info, track, o)
     o.size = clamp((o.w - o.left - o.right) * 0.05, 14, 40)
   end
   local moving, calm, soon = stage:draw(ui, painter, info, o)
+  if mode == "word" and source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
     spotifast.request_repaint(1 / fps)

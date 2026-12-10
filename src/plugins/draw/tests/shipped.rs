@@ -193,6 +193,112 @@ fn shipped_lyric_libraries_read_word_times_and_draw_a_song_through() {
     assert!(toasted(&app, "song done"));
 }
 
+/// The two modes over both kinds of lyrics, and the clock reading the
+/// position the app made for the lyrics.
+const LYRICS_MODES: &str = r##"
+local words = require("lib.words")
+local source = require("lib.source")
+local stages = require("lib.stage")
+
+local function check(ok, what) if not ok then error("check failed: " .. what) end end
+
+local timed = words.from_lyricsfile(table.concat({
+  "lines:",
+  "- text: Hold me",
+  "  start_ms: 4000",
+  "  end_ms: 6500",
+  "  words:",
+  "  - text: 'Hold '",
+  "    start_ms: 4000",
+  "  - text: me",
+  "    start_ms: 5000",
+  "- text: Su-per (ooh)",
+  "  start_ms: 13000",
+  "  end_ms: 14000",
+  "  words:",
+  "  - text: Su-",
+  "    start_ms: 13000",
+  "  - text: 'per '",
+  "    start_ms: 13400",
+  "  - text: '(ooh)'",
+  "    start_ms: 13600",
+}, "\n"))
+check(timed.kind == "syllable", "word times are read")
+
+check(source.in_mode(timed, "word") == timed, "word mode keeps real word times")
+local lines = source.in_mode(timed, "line")
+check(lines.kind == "line", "line mode fills by line")
+check(source.in_mode(timed, "line") == lines, "the line view is made once")
+check(#lines.rows == #timed.rows, "every row stays")
+check(lines.rows[1].dots and lines.rows[1].to == 4000, "gaps stay")
+check(lines.rows[2].words[1].t == "Hold" and not lines.rows[2].words[1].at, "no word times in line mode")
+check(lines.rows[4].words[1].t == "Su-per" and #lines.rows[4].words == 1, "a split word is one word again")
+check(lines.rows[3].dots and lines.rows[5].bg, "the gap and the background voice stay")
+check(timed.kind == "syllable" and timed.rows[2].words[1].at == 4000, "the source model is untouched")
+
+local plain = words.from_app({ synced = true, lines = {
+  { at_ms = 1000, text = "First line of the song" },
+  { at_ms = 9000, text = "Second one" },
+  { at_ms = 40000, text = "Far apart" },
+} }, 60000)
+check(plain.kind == "line", "timed lines")
+check(source.in_mode(plain, "line") == plain, "line mode keeps the lines")
+local spread = source.in_mode(plain, "word")
+check(spread.kind == "syllable" and spread ~= plain, "word mode fills word by word")
+check(source.in_mode(plain, "word") == spread, "the word view is made once")
+check(plain.rows[1].words[1].at == nil, "the source model is untouched")
+local first = spread.rows[1].words
+check(#first == 5 and first[1].at == 1000, "the first word starts with the line")
+for index = 2, #first do
+  check(first[index].at == first[index - 1].to and first[index].to > first[index].at, "words follow one another")
+  check(not first[index].long, "a shared out time is not a held note")
+end
+check(first[1].to - first[1].at > first[3].to - first[3].at, "a longer word takes longer")
+check(spread.rows[1].to == 9000, "the line keeps its own end")
+local second = spread.rows[2].words
+check(second[#second].to <= 9000 + 2000, "a silence after a line is not sung through")
+
+local still = words.from_app({ synced = false, lines = { { text = "Only words" } } })
+check(source.in_mode(still, "word") == still and source.in_mode(still, "line") == still, "plain lyrics stay")
+
+local clock = words.clock()
+check(clock({ playing = false, position_ms = 5000, lyrics_position_ms = 4700 }, 0) == 4700, "the clock follows the lyrics position")
+check(words.clock()({ playing = false, position_ms = 5000 }, 0) == 5000, "and the position without one")
+
+local stage = stages.new()
+local views = { source.in_mode(plain, "word"), source.in_mode(timed, "line"), source.in_mode(plain, "line"), timed }
+local frames = 0
+spotifast.panel.set("Song", function(ui, painter, info)
+  frames = frames + 1
+  ui:allocate(info.width, info.height)
+  local model = views[frames % #views + 1]
+  if stage.model ~= model then stage:set(model) end
+  stage:draw(ui, painter, info, {
+    x = 0, y = 0, w = info.width, h = info.height, left = 12, right = 12, size = 34,
+    track = { playing = true, position_ms = info.time * 1000 + 1000 },
+  })
+  if frames == 40 then spotifast.toast("modes done") end
+end)
+spotifast.panel.open()
+"##;
+
+#[test]
+fn shipped_lyric_libraries_fill_by_word_or_by_line_as_asked() {
+    let (mut app, ctx) = app_from(|plugins| {
+        write_plugin(plugins, "song", LYRICS_MODES);
+        copy_dir(
+            &shipped("lumen-lyrics").join("lib"),
+            &plugins.join("song").join("lib"),
+        );
+    });
+    for frame in 0..42 {
+        let time = f64::from(frame) * 0.36;
+        run_frame_sized(&mut app, &ctx, Some(time), false, 1000.0);
+    }
+    assert_eq!(failure(&app, "song"), None);
+    assert!(toasted(&app, "modes done"));
+}
+
 #[test]
 fn shipped_lyrics_pip_draws_wide_and_tall_windows_without_failing() {
     for width in [1400.0, 500.0] {

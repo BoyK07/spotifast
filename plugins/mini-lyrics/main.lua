@@ -11,8 +11,10 @@ local HEIGHT = 100
 -- rows scroll it is the owner's choice in the plugin's settings.
 local CALM_PACE = 1 / 12
 local fps = tonumber(spotifast.settings.get("frame_rate")) or 60
+local mode = spotifast.settings.get("mode") or "word"
 spotifast.on("settings_changed", function(change)
   if change.key == "frame_rate" then fps = tonumber(change.value) or 60 end
+  if change.key == "mode" then mode = change.value end
 end)
 
 local stage = stages.new()
@@ -73,7 +75,7 @@ local function draw(ui, painter, info)
       { size = 11 * u, weight = "medium", align = "center", color = faded(look.text, 0.7), font = look.font })
     return
   end
-  local model = source.model_for(track, info.time)
+  local model = source.model_for(track, info.time, mode)
   if model and model.kind == "static" then model = nil end
   if model ~= shown then
     stage:set(model)
