@@ -6330,6 +6330,19 @@ impl App {
         }
     }
 
+    /// Whether the window being drawn is the main window with its content,
+    /// where a plugin's backdrop is painted. The sign-in and Soloist setup
+    /// screens, MilkDrop's full window, the skinned window and a PiP window
+    /// have none.
+    fn shows_backdrop(&self) -> bool {
+        self.is_connected()
+            && self.user.is_some()
+            && self.soloist_view() == SoloistView::App
+            && !self.immersive()
+            && !self.settings.winamp_window
+            && !crate::plugins::pip_window(self)
+    }
+
     fn apply_theme(&mut self, ctx: &egui::Context) {
         // winit reports no system theme on Linux, so "Follow system" falls
         // back to what the desktop portal says.
@@ -6356,8 +6369,13 @@ impl App {
                 Palette::light()
             }
         });
-        let plugin_themed = !self.plugins.theme_overrides().is_empty();
-        let palette = self.plugins.map_palette(palette);
+        let mut palette = self.plugins.map_palette(palette);
+        // Only the window that draws the backdrop shows it through its panels.
+        let backdrop = self.plugins.backdrop_opacity();
+        if let Some(opacity) = backdrop.filter(|_| self.shows_backdrop()) {
+            palette.show_through(opacity);
+        }
+        let plugin_themed = !self.plugins.theme_overrides().is_empty() || backdrop.is_some();
         let flipped = self.applied_dark != Some(dark);
         if flipped || self.palette != palette {
             // The first colours need no reveal, and the mini player's window

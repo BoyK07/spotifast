@@ -97,12 +97,11 @@ impl PluginHost {
 impl PluginHost {
     /// `palette` with the running plugins' colour overrides applied. The
     /// light/dark flag and every colour a plugin left alone stay the user's.
+    /// The translucency a backdrop asks for is not part of it, since only the
+    /// window that draws the backdrop can have it: see `backdrop_opacity`.
     pub fn map_palette(&self, mut palette: Palette) -> Palette {
         for (name, [r, g, b]) in self.theme_overrides() {
             Palette::set(&mut palette, name, egui::Color32::from_rgb(r, g, b));
-        }
-        if let Some(opacity) = self.backdrop_opacity() {
-            palette.show_through(opacity);
         }
         palette
     }
