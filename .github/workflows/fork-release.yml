@@ -1,7 +1,7 @@
 name: Fork release
 
 # On every push to main (and on demand): when main holds an upstream stable
-# version the fork has not released yet, build it for Windows x64 and publish
+# version the fork has not released yet, build it for Windows x64 and Linux x64 and publish
 # it. Upstream versions reach main only through the weekly sync pull request
 # (--no-merge: a newer upstream tag is left for that PR), so a merged sync
 # releases itself and any other push ends after the sync step.
@@ -187,11 +187,71 @@ jobs:
             plugins/index.json
           if-no-files-found: error
 
+  build-linux:
+    name: Build (Linux x64)
+    needs: sync
+    if: needs.sync.outputs.action == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.sync.outputs.head }}
+      - uses: dtolnay/rust-toolchain@516c5a67e611cdaf2ef0bb5d78620e3c7d245fe6 # 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
+      # Same version and links as the Windows build, so both archives carry
+      # the version the release is tagged with.
+      - name: Fork version and links
+        id: version
+        env:
+          REVISION: ${{ needs.sync.outputs.revision }}
+        run: |
+          version=$(python3 packaging/fork-version.py "$REVISION")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          bash packaging/fork-links.sh .
+      - name: GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev cmake libclang-dev
+      - run: cargo build --locked --release --target ${{ env.TARGET }}
+
+      - name: Verify the binary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          version=$(target/$TARGET/release/spotifast --version)
+          [ "$version" = "spotifast $VERSION" ] || { echo "The binary reports $version, but the build is $VERSION" >&2; exit 1; }
+
+      # The in-app updater on Linux takes spotifast-v<version>-<target>.tar.gz
+      # holding <same name>/spotifast beside spotifast-portable.txt; it
+      # replaces the executable only, so plugins stay in the user's config.
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          name="spotifast-v${VERSION}-${TARGET}"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/spotifast" "dist/$name/"
+          cp README.md LICENSE packaging/spotifast-portable.txt "dist/$name/"
+          if [ -d plugins ] && [ -n "$(ls -A plugins)" ]; then cp -r plugins "dist/$name/"; fi
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-tarball
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   # The only job that sees the signing key, and only in the signing step.
   # It runs no third-party action; the runner's own Ruby installs the gem.
   sign:
     name: Checksums and signature
-    needs: [sync, test, build]
+    needs: [sync, test, build, build-linux]
     runs-on: ubuntu-24.04
     environment: release-signing
     timeout-minutes: 20
@@ -204,12 +264,16 @@ jobs:
         with:
           name: windows-zip
           path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: linux-tarball
+          path: dist
       - name: Source archive and checksums
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           git archive --format=tar.gz --prefix="spotifast-v${VERSION}/"             --output="dist/spotifast-v${VERSION}-source.tar.gz" HEAD
-          python3 packaging/release-names.py dist "v${VERSION}"
+          python3 packaging/release-names.py dist "v${VERSION}" --no-appimages
       # Signs the manifest release-names.py wrote, then checks the signature
       # and every listed file against the committed public key.
       - name: Sign checksums
@@ -328,7 +392,7 @@ jobs:
 
   report:
     name: Report failure
-    needs: [sync, test, build, sign, publish, catalog]
+    needs: [sync, test, build, build-linux, sign, publish, catalog]
     if: failure()
     runs-on: ubuntu-24.04
     permissions:
@@ -339,7 +403,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_TAG: ${{ needs.sync.outputs.upstream_tag }}
           FAILURE: ${{ needs.sync.outputs.failure }}
-          RESULTS: sync=${{ needs.sync.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} sign=${{ needs.sign.result }} publish=${{ needs.publish.result }} catalog=${{ needs.catalog.result }}
+          RESULTS: sync=${{ needs.sync.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} build-linux=${{ needs.build-linux.result }} sign=${{ needs.sign.result }} publish=${{ needs.publish.result }} catalog=${{ needs.catalog.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="Fork release failed${UPSTREAM_TAG:+: $UPSTREAM_TAG}"
