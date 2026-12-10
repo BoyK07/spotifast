@@ -52,6 +52,7 @@ fn track(uri: &str, title: &str, playing: bool) -> Snapshot {
         art_url: None,
         duration_ms: 1000,
         position_ms: 0,
+        lyrics_shift_ms: 0,
         playing,
         is_episode: false,
         shuffle: false,
@@ -1018,8 +1019,8 @@ fn now_playing_getter_gives_a_plain_table_with_only_playback_fields() {
     );
     assert_eq!(
         keys,
-        "album,art_url,artists,device,duration_ms,is_episode,playing,position_ms,repeat_mode,\
-         shuffle,title,uri,volume"
+        "album,art_url,artists,device,duration_ms,is_episode,lyrics_position_ms,playing,\
+         position_ms,repeat_mode,shuffle,title,uri,volume"
     );
     let line = eval_string(
         &runtime,
@@ -1028,6 +1029,32 @@ fn now_playing_getter_gives_a_plain_table_with_only_playback_fields() {
              tostring(t.shuffle), tostring(t.playing), t.volume, t.duration_ms }, "|")"#,
     );
     assert_eq!(line, "Song|Artist|Album|Desk|off|false|true|50|1000");
+}
+
+#[test]
+fn lyrics_position_trails_the_position_by_the_shift_and_never_goes_below_zero() {
+    for (shift, position, expected) in [
+        (0, 5000, 5000),
+        // Output delay plus a positive offset: the lyrics come later.
+        (250, 5000, 4750),
+        // A negative offset beyond the delay: the lyrics come earlier.
+        (-300, 5000, 5300),
+        (900, 400, 0),
+    ] {
+        let mut observation = full_observation();
+        if let Some(now) = observation.now.as_mut() {
+            now.playing = false;
+            now.duration_ms = 600_000;
+            now.position_ms = position;
+            now.lyrics_shift_ms = shift;
+        }
+        let (runtime, _) = linked(observation);
+        let read = eval_string(
+            &runtime,
+            "local t = spotifast.now_playing() return t.position_ms .. '|' .. t.lyrics_position_ms",
+        );
+        assert_eq!(read, format!("{position}|{expected}"), "shift {shift}");
+    }
 }
 
 #[test]
@@ -1346,7 +1373,7 @@ fn track_changed_payload_is_the_full_playback_snapshot() {
     let mut host = probing_host(&root, &["track_changed"]);
     let notices = host.tick(seen(Some(track("spotify:track:1", "Song", true))));
     let message = messages(notices).remove(0);
-    assert!(message.contains("volume=50"), "{message}");
+    assert!(message.contains("lyrics_position_ms=0"), "{message}");
     assert!(message.contains("title=Song"), "{message}");
 }
 

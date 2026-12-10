@@ -856,6 +856,13 @@ below the sung line fill the view. Near the end, just enough room remains for
 the sung line to reach its follow position about a fifth of the way down.
 Untimed lyrics stop with only a small margin below the last line.
 
+Spotifast already shows each line when it is heard rather than when it is
+decoded, so Bluetooth and other slow outputs need no adjusting of their own.
+If the lyrics still run early or late on your setup, **Lyrics offset** in
+Settings, under Playback, moves them by up to a second in steps of 50 ms.
+Positive values show the lyrics later. The song itself is never delayed, and
+the offset also applies to the lyrics plugins.
+
 The expand button in the lyrics panel or at the right of the player bar, or
 **F** when no text field has focus, opens lyrics in full screen. A narrow
 window has no room for the player bar's button. Press **F** or **Esc**, or

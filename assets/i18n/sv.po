@@ -4337,6 +4337,14 @@ msgstr "Mycket hög"
 msgid "Lossless"
 msgstr "Förlustfri"
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "Förskjutning av låttext"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "Visar låttexten senare (positivt) eller tidigare (negativt) än låten. Bara texten flyttas, aldrig ljudet."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr "Annars installeras den nästa gång Spotifast startar."
 

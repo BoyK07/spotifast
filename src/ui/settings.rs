@@ -846,6 +846,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         )
         .when(!cfg!(target_os = "macos")),
         RowText::new(start_with_computer.clone(), start_detail).when(start_available),
+        RowText::new(
+            gettext(locale, "Lyrics offset"),
+            gettext(
+                locale,
+                "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio.",
+            ),
+        ),
     ];
     for index in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12] {
         playback_rows[index].available &= built_in;
@@ -1171,6 +1178,32 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }
                 });
+            });
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[16], |ui| {
+                let range = crate::lyrics::OFFSET_RANGE;
+                let mut offset = app
+                    .settings
+                    .lyrics_offset_ms
+                    .clamp(*range.start(), *range.end());
+                let moved = setting_slider(
+                    ui,
+                    &palette,
+                    &mut offset,
+                    range,
+                    |slider| slider.step_by(f64::from(crate::lyrics::OFFSET_STEP)),
+                    |value| {
+                        value
+                            .suffix(" ms")
+                            .speed(f64::from(crate::lyrics::OFFSET_STEP))
+                    },
+                )
+                .changed();
+                if moved {
+                    let step = crate::lyrics::OFFSET_STEP;
+                    app.settings.lyrics_offset_ms =
+                        (offset as f32 / step as f32).round() as i32 * step;
+                    changed = true;
+                }
             });
             ui.add_space(4.0);
             if built_in

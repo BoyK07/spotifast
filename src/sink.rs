@@ -88,6 +88,27 @@ pub const DEFAULT_BUFFER_MS: u32 = 100;
 /// delay playback controls.
 pub const BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
 
+/// How long sound written to the sink takes to be heard, in microseconds:
+/// what rodio has queued, the device's own latency and the limiter's
+/// look-ahead. The player reports the position of the packet it is handing
+/// to the sink, which is that much ahead of the speaker.
+static OUTPUT_DELAY_US: AtomicU32 = AtomicU32::new(0);
+
+/// How far the speaker trails the position the player reports. Zero until
+/// the first packet is written.
+pub fn output_delay() -> Duration {
+    Duration::from_micros(u64::from(OUTPUT_DELAY_US.load(Ordering::Relaxed)))
+}
+
+/// The time a packet written now takes to be heard, behind `queued_frames`
+/// at `sample_rate` and a device that adds `device`.
+fn delay_of(queued_frames: u64, sample_rate: u32, device: Duration) -> Duration {
+    let queued = Duration::from_nanos(
+        queued_frames.saturating_mul(1_000_000_000) / u64::from(sample_rate.max(1)),
+    );
+    queued + device + Duration::from_secs_f64(crate::limiter::LOOKAHEAD_MS / 1_000.0)
+}
+
 /// Coordinates an explicit track replacement with the audio thread.
 ///
 /// librespot deliberately leaves a gapless sink running between tracks. That
@@ -871,6 +892,15 @@ impl Sink for RodioSink {
             Some(resampler) => resampler.process(&samples),
             None => samples,
         };
+        let delay = delay_of(
+            output.queued.frames(),
+            output.sample_rate,
+            output.device.clock().latency(),
+        );
+        OUTPUT_DELAY_US.store(
+            u32::try_from(delay.as_micros()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
         let now = Instant::now();
         if output.fed && output.sink.empty() && !output.sink.is_paused() {
             let late_ms = output
@@ -1121,6 +1151,19 @@ fn open_output(
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn what_is_heard_trails_what_was_written_by_the_queue_the_device_and_the_limiter() {
+        // 200 ms queued at 48 kHz, a 20 ms device and the limiter's 8 ms.
+        let delay = delay_of(9_600, 48_000, Duration::from_millis(20));
+        assert_eq!(delay, Duration::from_millis(228));
+        // An empty queue still leaves the device and the limiter.
+        assert_eq!(
+            delay_of(0, 44_100, Duration::from_millis(12)),
+            Duration::from_millis(20)
+        );
+        assert_eq!(delay_of(0, 0, Duration::ZERO), Duration::from_millis(8));
+    }
 
     #[test]
     fn underruns_are_logged_when_they_grow_at_most_every_ten_seconds() {
