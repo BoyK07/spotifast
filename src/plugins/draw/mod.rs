@@ -174,8 +174,10 @@ impl Registry {
 
     /// Drops what the plugin keeps of the egui context it drew in -- its
     /// wash and the drawings held for reuse, whose meshes name that context's
-    /// textures -- for a new window with a context of its own.
+    /// textures -- for a new window with a context of its own. That window's
+    /// clock starts over too, so animations and held drawings forget theirs.
     pub fn forget_textures(&self) {
+        self.anim.forget_clock();
         self.wash.borrow_mut().forget_textures();
         self.held.borrow_mut().forget_all();
     }

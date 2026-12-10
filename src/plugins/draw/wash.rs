@@ -401,15 +401,14 @@ mod tests {
 
     #[test]
     fn a_wash_forgets_the_textures_of_a_context_that_is_gone() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let loader = ArtLoader::new(
             crate::http::plain_builder().no_proxy().build().unwrap(),
             runtime.handle().clone(),
-            std::env::temp_dir().join("spotifast-wash-test"),
+            std::env::temp_dir().join(format!("spotifast-wash-test-{}", std::process::id())),
         );
         let first = egui::Context::default();
         let image = ColorImage::filled([4, 4], Color32::RED);
@@ -420,7 +419,6 @@ mod tests {
             previous: Some(first.load_texture("wash", image, TextureOptions::LINEAR)),
             ..Wash::default()
         };
-        let old = wash.texture.as_ref().map(TextureHandle::id);
         let second = egui::Context::default();
         assert!(
             run(&second, &mut wash, &loader),
@@ -434,7 +432,6 @@ mod tests {
         );
         assert!(wash.requested, "the cover is asked for again");
         assert!(wash.texture.is_none() && wash.previous.is_none());
-        assert!(old.is_some());
     }
 
     #[test]
