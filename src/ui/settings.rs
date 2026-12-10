@@ -1199,7 +1199,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 )
                 .changed();
                 if moved {
-                    app.settings.lyrics_offset_ms = offset;
+                    let step = crate::lyrics::OFFSET_STEP;
+                    app.settings.lyrics_offset_ms =
+                        (offset as f32 / step as f32).round() as i32 * step;
                     changed = true;
                 }
             });

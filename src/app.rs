@@ -2717,7 +2717,7 @@ impl App {
     /// the player reports.
     pub fn lyrics_shift_ms(&self, now: &NowPlaying) -> i32 {
         let heard = if now.local && now.playing {
-            crate::sink::output_delay()
+            Duration::from_millis(u64::from(self.local.output_delay_ms))
         } else {
             Duration::ZERO
         };

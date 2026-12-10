@@ -92,7 +92,7 @@ local function lyrics(ui, painter, info, track, o)
     o.size = clamp((o.w - o.left - o.right) * 0.05, 14, 40)
   end
   local moving, calm, soon = stage:draw(ui, painter, info, o)
-  if source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
+  if mode == "word" and source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
     spotifast.request_repaint(1 / fps)
