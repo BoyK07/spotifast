@@ -1,6 +1,6 @@
 id = "pip-lyrics"
 name = "Lyrics PiP"
-version = "1.2.0"
+version = "1.3.0"
 author = "BoyK07"
 description = "The cover and the animated lyrics in a small window that stays on top of everything, while the main window is away. Open it with the PiP button in the player bar or Ctrl+Shift+P; Esc brings the main window back. Hover it for play controls, a seek bar and the volume; click a row of the lyrics to jump to it. Word timing comes from LRCLIB when it has it."
 api_version = 1
@@ -16,3 +16,11 @@ label = "Frame rate"
 description = "Frames a second while the lyrics move. Lower it when the computer struggles; it uses less processor and graphics power."
 choices = ["60", "30", "24", "15"]
 default = "60"
+
+[[settings]]
+key = "mode"
+type = "choice"
+label = "Lyrics mode"
+description = "Word: words fill one by one as they are sung, with the line shared out over its words when only line times are known. Line: every line fills from top to bottom."
+choices = ["word", "line"]
+default = "word"

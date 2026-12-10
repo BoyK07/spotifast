@@ -11,8 +11,10 @@ local min, max = math.min, math.max
 -- rows scroll it is the owner's choice in the plugin's settings.
 local CALM_PACE = 1 / 12
 local fps = tonumber(spotifast.settings.get("frame_rate")) or 60
+local mode = spotifast.settings.get("mode") or "word"
 spotifast.on("settings_changed", function(change)
   if change.key == "frame_rate" then fps = tonumber(change.value) or 60 end
+  if change.key == "mode" then mode = change.value end
 end)
 
 local stage = stages.new()
@@ -252,8 +254,19 @@ local function quiet(info)
   return setmetatable({ wheel = 0 }, { __index = info })
 end
 
+-- A quiet note at the foot of the lyrics while LRCLIB may not be asked, so
+-- the lyrics have no word times. It gives way to the bar that shows on hover.
+local function offline_hint(painter, x, y, width)
+  local strength = 1 - reveal
+  if strength < 0.02 then return end
+  local size = clamp(width * 0.032, 9, 13)
+  local options = { size = size, weight = "medium", align = "center", color = white(0.4 * strength) }
+  painter:text(x + width / 2, y - size * 2.4, "Allow lrclib.net on the Plugins page", options)
+  painter:text(x + width / 2, y - size * 1.2, "for word-synced lyrics", options)
+end
+
 local function lyrics(ui, painter, info, track, o)
-  local model, why = source.model_for(track, info.time)
+  local model, why = source.model_for(track, info.time, mode)
   if model ~= shown then
     stage:set(model)
     shown = model
@@ -277,6 +290,7 @@ local function lyrics(ui, painter, info, track, o)
   o.track = track
   if model.kind == "static" then o.size = clamp(o.size * 0.8, 12, 30) end
   local moving, calm, soon = stage:draw(ui, painter, info, o)
+  if source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
     spotifast.request_repaint(1 / fps)

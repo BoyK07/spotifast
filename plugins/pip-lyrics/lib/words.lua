@@ -10,6 +10,10 @@ local M = {}
 local GAP_FOR_DOTS = 3000
 local LETTERS_FROM = 1000
 local MAX_ROWS = 600
+-- A line without word times is sung over at most this long, however far the
+-- next line is: a gap of silence is not a held word.
+local SPREAD_FLOOR = 1500
+local SPREAD_PER_LETTER = 150
 local API = "https://lrclib.net/api/"
 
 local function starts(text, prefix) return text:sub(1, #prefix) == prefix end
@@ -144,6 +148,53 @@ function M.from_app(lyrics, duration_ms)
   return { kind = "line", rows = with_gaps(sung) }
 end
 
+-- The same lyrics with every row a line to fill from top to bottom: words
+-- that were sung joined are one again. Rows and words are new tables, so
+-- measuring one model never touches the other.
+function M.as_lines(model)
+  local rows = {}
+  for _, row in ipairs(model.rows) do
+    if row.dots then
+      rows[#rows + 1] = { dots = true, at = row.at, to = row.to }
+    else
+      local pieces = {}
+      for _, word in ipairs(row.words) do
+        local last = pieces[#pieces]
+        if last and last.glue then
+          last.t, last.glue = last.t .. word.t, word.glue
+        else
+          pieces[#pieces + 1] = { t = word.t, glue = word.glue }
+        end
+      end
+      for _, piece in ipairs(pieces) do piece.glue = nil end
+      rows[#rows + 1] = { at = row.at, to = row.to, bg = row.bg, words = pieces }
+    end
+  end
+  return { kind = "line", rows = rows }
+end
+
+-- The same lyrics with every row filled word by word: each word of a line
+-- that has no word times gets its share of the line by length. Those times
+-- are a guess, so no word counts as a held note.
+function M.as_words(model)
+  local rows = {}
+  for _, row in ipairs(model.rows) do
+    if row.dots then
+      rows[#rows + 1] = { dots = true, at = row.at, to = row.to }
+    else
+      local pieces, letters = {}, 0
+      for _, word in ipairs(row.words) do
+        pieces[#pieces + 1] = { t = word.t }
+        letters = letters + (utf8.len(word.t) or #word.t) + 1
+      end
+      local sung = math.min(row.to - row.at, math.max(SPREAD_FLOOR, letters * SPREAD_PER_LETTER))
+      spread(pieces, row.at, row.at + sung)
+      rows[#rows + 1] = { at = row.at, to = row.to, bg = row.bg, words = pieces }
+    end
+  end
+  return { kind = "syllable", rows = rows }
+end
+
 local function unquote(value)
   local first = value:sub(1, 1)
   if first == "'" and value:sub(-1) == "'" and #value >= 2 then
@@ -270,8 +321,17 @@ local function encode(text)
   return table.concat(out)
 end
 
+-- Whether the last request was refused because the owner has not allowed
+-- the lyrics host.
+M.blocked = false
+
+local function refused(message)
+  return type(message) == "string" and message:find("not permitted", 1, true) ~= nil
+end
+
 local function get(url, done)
-  local ok = pcall(spotifast.http.get, url, function(response)
+  local ok, failure = pcall(spotifast.http.get, url, function(response)
+    M.blocked = refused(response.error)
     if response.ok and response.body then
       local decoded, data = pcall(spotifast.json.decode, response.body)
       done(decoded and data or nil, response.status)
@@ -279,7 +339,10 @@ local function get(url, done)
       done(nil, response.status)
     end
   end)
-  if not ok then done(nil, nil) end
+  if not ok then
+    M.blocked = refused(failure)
+    done(nil, nil)
+  end
 end
 
 -- Looks up word-timed lyrics for `track` and calls `done(model)` with them,
@@ -347,7 +410,7 @@ end
 function M.clock()
   local state = { est = nil, at = 0, raw = nil }
   return function(track, time)
-    local raw = track.position_ms
+    local raw = track.lyrics_position_ms or track.position_ms
     if not track.playing or state.est == nil then
       state.est, state.at, state.raw = raw, time, raw
       return raw
