@@ -326,8 +326,16 @@ pub fn greeting(locale: Locale) -> Cow<'static, str> {
     }
 }
 
+#[cfg(not(test))]
 fn local_hour() -> u8 {
     jiff::Zoned::now().hour() as u8
+}
+
+/// Tests draw the evening greeting at any hour, so a golden of the home page
+/// does not depend on when it runs.
+#[cfg(test)]
+fn local_hour() -> u8 {
+    20
 }
 
 /// Strips the HTML Spotify embeds in playlist descriptions.
