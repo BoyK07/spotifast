@@ -96,6 +96,7 @@ local BAR_HEIGHT = 30
 local seeking = nil
 local volume_held, volume_sent_at = nil, -1
 local volume_shown, volume_shown_until = nil, 0
+local last_time = 0
 local unmuted = 50
 local wheel_left = 0
 
@@ -142,6 +143,10 @@ end
 -- Elapsed time, the seek bar, the total time and the volume across `x, w`
 -- at the bottom of the window.
 local function transport(ui, painter, info, track, x, w, strength)
+  -- A new window starts its clock at zero again; stamps from the old clock would
+  -- otherwise hold the volume readout up or block drag updates.
+  if info.time < last_time then volume_sent_at, volume_shown_until = -1, 0 end
+  last_time = info.time
   if strength < 0.02 then
     if volume_held then spotifast.set_volume(math.floor(volume_held + 0.5)) end
     seeking, volume_held = nil, nil

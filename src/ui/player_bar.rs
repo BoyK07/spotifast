@@ -985,14 +985,14 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
 const ICON_SLOT: f32 = 18.0 + theme::ICON_BUTTON_PAD;
 const ITEM_GAP: f32 = 6.0;
 const VOLUME_SLIDER_WIDTH: f32 = 92.0;
-/// The room the volume icon takes: it never leaves the bar. The 4 is the
-/// space after the volume controls.
+/// The room the volume icon takes. The 4 is the space after the volume
+/// controls.
 const VOLUME_ICON_WIDTH: f32 = ICON_SLOT + 4.0 + 2.0 * ITEM_GAP;
 
-/// What the right-hand row can hold, apart from the volume icon, which is
-/// always there. When the row is too narrow for everything, the extras with
-/// the lowest rank give way first: they go into the "More" menu, except the
-/// volume slider, which folds into a popup of the volume icon.
+/// What the right-hand row can hold. When the row is too narrow for
+/// everything, the extras with the lowest rank give way first: they go into
+/// the "More" menu, except the volume slider, which folds into a popup of the
+/// volume icon. The volume icon goes last, when only the menu fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Extra {
     Badge,
@@ -1002,6 +1002,7 @@ enum Extra {
     Lyrics,
     VolumeSlider,
     Devices,
+    Volume,
     /// A plugin's button, by its place in the plugins' list.
     Plugin(usize),
 }
@@ -1019,6 +1020,7 @@ impl Extra {
             Extra::Lyrics => 80,
             Extra::VolumeSlider => 90,
             Extra::Devices => 100,
+            Extra::Volume => 110,
             Extra::Plugin(index) => plugins[index].priority,
         }
     }
@@ -1077,6 +1079,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     let mut entries = vec![
         (Extra::FullScreen, ICON_SLOT + ITEM_GAP),
         (Extra::VolumeSlider, VOLUME_SLIDER_WIDTH + ITEM_GAP),
+        (Extra::Volume, VOLUME_ICON_WIDTH),
         (Extra::Devices, ICON_SLOT + ITEM_GAP),
         (Extra::Queue, ICON_SLOT + ITEM_GAP),
         (Extra::Lyrics, ICON_SLOT + ITEM_GAP),
@@ -1093,7 +1096,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
         .map(|(extra, width)| (extra, width, extra.rank(&plugins)))
         .collect();
     let room = ui.max_rect().right() - transport_right - TRANSPORT_GAP;
-    let hidden = hidden_extras(&entries, VOLUME_ICON_WIDTH, room);
+    let hidden = hidden_extras(&entries, 0.0, room);
     // Drawn right to left; the menu lists what it holds left to right.
     let held: Vec<Extra> = entries
         .iter()
@@ -1126,48 +1129,52 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             app.actions.push(Action::SetLyricsFullscreen(!inside));
         }
     }
-    let controls = ui.add_enabled_ui(adjustable, |ui| {
-        let inline = shows(Extra::VolumeSlider);
-        if inline {
-            volume_slider(app, ui, shown);
-        }
-        let volume_icon = match shown {
-            0 => Icon::VolumeX,
-            1..=33 => Icon::Volume,
-            34..=66 => Icon::Volume1,
-            _ => Icon::Volume2,
-        };
-        let button = theme::icon_button(
-            ui,
-            volume_icon,
-            18.0,
-            palette.secondary,
-            palette.text,
-            &if shown == 0 {
-                gettext(app.locale, "Unmute")
-            } else {
-                gettext(app.locale, "Mute")
-            },
-        );
-        if button.clicked() {
-            app.actions.push(Action::ToggleMute);
-        }
-        if !inline {
-            volume_popup(app, &button, shown, adjustable);
-        }
+    let controls = shows(Extra::Volume).then(|| {
+        ui.add_enabled_ui(adjustable, |ui| {
+            let inline = shows(Extra::VolumeSlider);
+            if inline {
+                volume_slider(app, ui, shown);
+            }
+            let volume_icon = match shown {
+                0 => Icon::VolumeX,
+                1..=33 => Icon::Volume,
+                34..=66 => Icon::Volume1,
+                _ => Icon::Volume2,
+            };
+            let button = theme::icon_button(
+                ui,
+                volume_icon,
+                18.0,
+                palette.secondary,
+                palette.text,
+                &if shown == 0 {
+                    gettext(app.locale, "Unmute")
+                } else {
+                    gettext(app.locale, "Mute")
+                },
+            );
+            if button.clicked() {
+                app.actions.push(Action::ToggleMute);
+            }
+            if !inline {
+                volume_popup(app, &button, shown, adjustable);
+            }
+        })
     });
-    if !adjustable {
-        ui.interact(
-            controls.response.rect,
-            egui::Id::unique("volume-fixed"),
-            egui::Sense::hover(),
-        )
-        .on_hover_text(gettext(
-            app.locale,
-            "This device's volume can't be changed from Spotifast",
-        ));
+    if let Some(controls) = controls {
+        if !adjustable {
+            ui.interact(
+                controls.response.rect,
+                egui::Id::unique("volume-fixed"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(gettext(
+                app.locale,
+                "This device's volume can't be changed from Spotifast",
+            ));
+        }
+        ui.add_space(4.0);
     }
-    ui.add_space(4.0);
     let remote = now.is_some_and(|now| !now.local) && !app.targets_own_soloist();
     if shows(Extra::Devices) {
         // Playing elsewhere, the button shows that device's own icon.
@@ -1276,7 +1283,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
         }
     }
     if let Some(more) = more {
-        overflow_menu(app, &more, &held, &plugins, now);
+        overflow_menu(app, &more, &held, &plugins, now, shown, adjustable);
     }
 }
 
@@ -1371,6 +1378,8 @@ fn overflow_menu(
     held: &[Extra],
     plugins: &[crate::plugins::ButtonView],
     now: Option<&NowPlaying>,
+    volume: u8,
+    adjustable: bool,
 ) {
     let palette = app.palette;
     let badge = now
@@ -1386,6 +1395,22 @@ fn overflow_menu(
             for extra in held {
                 match *extra {
                     Extra::VolumeSlider => {}
+                    Extra::Volume => {
+                        let (icon, label) = if volume == 0 {
+                            (Icon::VolumeX, gettext(app.locale, "Unmute"))
+                        } else {
+                            (Icon::Volume2, gettext(app.locale, "Mute"))
+                        };
+                        if super::widgets::menu_item_enabled(
+                            ui,
+                            &palette,
+                            Some(icon),
+                            &label,
+                            adjustable,
+                        ) {
+                            app.actions.push(Action::ToggleMute);
+                        }
+                    }
                     Extra::Badge => {
                         if let Some(label) = &badge {
                             super::widgets::menu_item_enabled(
@@ -1756,6 +1781,7 @@ mod player_bar_tint_tests {
             (Extra::Lyrics, full),
             (Extra::Friends, full),
             (Extra::Badge, 80.0),
+            (Extra::Volume, VOLUME_ICON_WIDTH),
         ]
         .into_iter()
         .map(|(extra, width)| (extra, width, extra.rank(&[])))
@@ -1767,11 +1793,11 @@ mod player_bar_tint_tests {
     #[test]
     fn a_tight_bar_gives_up_its_extras_in_rank_order() {
         let entries = entries();
-        let all: f32 = VOLUME_ICON_WIDTH + entries.iter().map(|entry| entry.1).sum::<f32>();
-        assert!(hidden_extras(&entries, VOLUME_ICON_WIDTH, all).is_empty());
+        let all: f32 = entries.iter().map(|entry| entry.1).sum::<f32>();
+        assert!(hidden_extras(&entries, 0.0, all).is_empty());
         let mut previous = 0;
         for room in (0..all as i32).rev().step_by(4) {
-            let hidden = hidden_extras(&entries, VOLUME_ICON_WIDTH, room as f32);
+            let hidden = hidden_extras(&entries, 0.0, room as f32);
             assert!(hidden.len() >= previous, "narrower never brings one back");
             previous = hidden.len();
             let order = [
@@ -1782,6 +1808,7 @@ mod player_bar_tint_tests {
                 Extra::Lyrics,
                 Extra::VolumeSlider,
                 Extra::Devices,
+                Extra::Volume,
             ];
             assert_eq!(hidden, order[..hidden.len()], "at {room}");
             let kept: f32 = entries
@@ -1792,7 +1819,7 @@ mod player_bar_tint_tests {
             let menu = hidden.iter().any(|extra| *extra != Extra::VolumeSlider);
             let more = if menu { ICON_SLOT + ITEM_GAP } else { 0.0 };
             if hidden.len() < order.len() {
-                assert!(VOLUME_ICON_WIDTH + kept + more <= room as f32, "at {room}");
+                assert!(kept + more <= room as f32, "at {room}");
             }
         }
     }

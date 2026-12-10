@@ -1,6 +1,6 @@
 id = "mini-lyrics"
 name = "Mini player lyrics"
-version = "1.4.0"
+version = "1.4.1"
 author = "BoyK07"
 description = "Animated lyrics in a window under the Winamp-style mini player (Ctrl+M), framed like the skin's own windows and drawn in its playlist colours and font: the row being sung fills word by word in the skin's current-track colour. Click a row to jump to it; Ctrl+Shift+O shows or hides the window. Shows the song when there are no timed lyrics. Word timing comes from LRCLIB when it has it."
 api_version = 1

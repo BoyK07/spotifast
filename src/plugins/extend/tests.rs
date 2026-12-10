@@ -852,7 +852,9 @@ fn the_extras_never_touch_the_transport_or_each_other() {
         spotifast.button.playbar("CCC", nil, function() end, { icon = "picture-in-picture", priority = 70 })
     "#;
     let (mut app, ctx) = app_with(&[("pa", lua)]);
-    for width in [480.0, 600.0, 690.0, 760.0, 1000.0, 1920.0] {
+    for width in [
+        320.0, 360.0, 390.0, 480.0, 600.0, 690.0, 760.0, 1000.0, 1920.0,
+    ] {
         let tree = settled(&mut app, &ctx, width);
         let repeat = bar_nodes(&tree)
             .into_iter()
@@ -869,11 +871,12 @@ fn the_extras_never_touch_the_transport_or_each_other() {
                     || name.contains("(pa (pa))")
             })
             .collect();
+        // The volume icon leaves for the More menu last, when nothing else fits.
         assert!(
             drawn
                 .iter()
-                .any(|(name, _)| name == "Mute" || name == "Unmute"),
-            "the volume icon stays at {width}"
+                .any(|(name, _)| name == "Mute" || name == "Unmute" || name == "More"),
+            "the bar has the volume icon or the More button at {width}"
         );
         drawn.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
         for (name, bounds) in &drawn {
@@ -977,6 +980,24 @@ fn what_leaves_the_bar_is_in_the_more_menu() {
         previous = Some(kept);
     }
     assert!(previous.is_some_and(|kept| kept.len() < everything.len()));
+}
+
+#[test]
+fn the_volume_icon_waits_in_the_more_menu_when_the_bar_is_too_narrow() {
+    let (mut app, ctx) = app_with(&[]);
+    let tree = settled(&mut app, &ctx, 320.0);
+    assert!(volume_icon(&tree).is_none(), "no room for the icon at 320");
+    let more = find(&tree, "More").expect("a More button holds the volume");
+    frame_sized(&mut app, &ctx, 320.0, vec![click(more)]);
+    let open = frame_sized(&mut app, &ctx, 320.0, vec![]).expect("tree");
+    assert!(
+        find_prefix(&open, "Mute")
+            .or_else(|| find_prefix(&open, "Unmute"))
+            .is_some(),
+        "the menu mutes"
+    );
+    let wide = settled(&mut app, &ctx, 1920.0);
+    assert!(volume_icon(&wide).is_some());
 }
 
 fn find_prefix(tree: &TreeUpdate, label: &str) -> Option<egui::accesskit::NodeId> {

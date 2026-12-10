@@ -58,7 +58,7 @@ end
 local function base_for(track, time)
   local uri = track.uri
   clock = time
-  if waiting_uri ~= uri then waiting_uri, waiting_since = uri, time end
+  if waiting_uri ~= uri or time < waiting_since then waiting_uri, waiting_since = uri, time end
   local waited = time - waiting_since
   local timed = fetched[uri]
   if timed then return timed end

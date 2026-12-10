@@ -511,6 +511,8 @@ function Stage:draw(ui, painter, info, o)
     local from = self.user and self.user.at or self.scroll.p
     self.user = { at = clamp(from - wheel, -anchor, max(total - anchor - 40, -anchor)), until_time = time + FOLLOW_AGAIN }
   end
+  -- The clock restarts in a new window: drop a hold set on the old one.
+  if self.user and time < self.user.until_time - FOLLOW_AGAIN - 0.5 then self.user = nil end
   if self.user then
     scroll = self.user.at
     local seen = focus.y - scroll > 0 and focus.y + focus.height - scroll < o.h

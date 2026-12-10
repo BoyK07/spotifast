@@ -533,6 +533,8 @@ pub struct App {
     /// OS reports network path is available.
     pub network_reachable: bool,
     pub palette: Palette,
+    /// Whether `palette` was made translucent for a plugin backdrop.
+    palette_see_through: bool,
     /// The language the interface is drawn in: [`Settings::language`]
     /// resolved against the operating system's preferred languages.
     pub locale: crate::i18n::Locale,
@@ -1415,6 +1417,7 @@ impl App {
             offline: false,
             network_reachable: true,
             palette,
+            palette_see_through: false,
             locale,
             window_level_supported: true,
             taskbar_hiding_supported: cfg!(windows),
@@ -6330,6 +6333,19 @@ impl App {
         }
     }
 
+    /// Whether the window being drawn is the main window with its content,
+    /// where a plugin's backdrop is painted. The sign-in and Soloist setup
+    /// screens, MilkDrop's full window, the skinned window and a PiP window
+    /// have none.
+    fn shows_backdrop(&self) -> bool {
+        self.is_connected()
+            && self.user.is_some()
+            && self.soloist_view() == SoloistView::App
+            && !self.immersive()
+            && !self.settings.winamp_window
+            && !crate::plugins::pip_window(self)
+    }
+
     fn apply_theme(&mut self, ctx: &egui::Context) {
         // winit reports no system theme on Linux, so "Follow system" falls
         // back to what the desktop portal says.
@@ -6356,8 +6372,17 @@ impl App {
                 Palette::light()
             }
         });
-        let plugin_themed = !self.plugins.theme_overrides().is_empty();
-        let palette = self.plugins.map_palette(palette);
+        let mut palette = self.plugins.map_palette(palette);
+        // Only the window that draws the backdrop shows it through its panels.
+        let backdrop = self.plugins.backdrop_opacity();
+        let see_through = backdrop.filter(|_| self.shows_backdrop());
+        if let Some(opacity) = see_through {
+            palette.show_through(opacity);
+        }
+        // Moving between a window with the backdrop and one without changes
+        // the panels' alpha, which no reveal of the old frame can cover.
+        let plugin_themed = !self.plugins.theme_overrides().is_empty()
+            || see_through.is_some() != self.palette_see_through;
         let flipped = self.applied_dark != Some(dark);
         if flipped || self.palette != palette {
             // The first colours need no reveal, and the mini player's window
@@ -6374,6 +6399,7 @@ impl App {
                 }
             }
             self.palette = palette;
+            self.palette_see_through = see_through.is_some();
             theme::apply(ctx, &self.palette);
             crate::motion::apply(ctx, self.motion.reduced());
             self.applied_dark = Some(dark);

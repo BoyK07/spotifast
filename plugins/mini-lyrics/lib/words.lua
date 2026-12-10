@@ -411,7 +411,7 @@ function M.clock()
   local state = { est = nil, at = 0, raw = nil }
   return function(track, time)
     local raw = track.lyrics_position_ms or track.position_ms
-    if not track.playing or state.est == nil then
+    if not track.playing or state.est == nil or time < state.at then
       state.est, state.at, state.raw = raw, time, raw
       return raw
     end

@@ -58,6 +58,33 @@ fn a_backdrop_is_drawn_below_the_panels_which_turn_translucent() {
 }
 
 #[test]
+fn only_the_window_that_draws_the_backdrop_turns_translucent() {
+    let (mut app, ctx) = app_from(|plugins| write_plugin(plugins, "still", STILL));
+    frames(&mut app, &ctx, 3);
+    assert_eq!(app.palette.window.a(), 128, "the main window");
+
+    app.settings.winamp_window = true;
+    frames(&mut app, &ctx, 3);
+    assert_eq!(
+        app.palette.window.a(),
+        255,
+        "the skinned window has no backdrop"
+    );
+    assert_eq!(app.palette.panel.a(), 255);
+    app.settings.winamp_window = false;
+    frames(&mut app, &ctx, 3);
+    assert_eq!(app.palette.window.a(), 128);
+
+    app.user = None;
+    frames(&mut app, &ctx, 3);
+    assert_eq!(
+        app.palette.window.a(),
+        255,
+        "the sign-in screen has no backdrop"
+    );
+}
+
+#[test]
 fn a_backdrop_that_does_not_change_costs_no_repaints() {
     let (mut app, ctx) = app_from(|plugins| write_plugin(plugins, "still", STILL));
     let mut shown = run_frame(&mut app, &ctx, Some(1.0), false);
