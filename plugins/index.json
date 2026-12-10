@@ -1,4 +1,68 @@
 {
   "format": 1,
-  "plugins": []
+  "plugins": [
+    {
+      "id": "hide-milkdrop",
+      "name": "Hide MilkDrop",
+      "version": "1.0.0",
+      "author": "BoyK07",
+      "description": "Removes the MilkDrop button from the top bar while it is switched on. MilkDrop itself keeps working: Ctrl+Shift+K and Settings still open it.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/hide-milkdrop-1.0.0.zip",
+      "sha256": "cafb7ed1b7bcb80cdad326c9e0ac4ceda6f98edb2525c0241507cdbdbfa3580b"
+    },
+    {
+      "id": "lumen-lyrics",
+      "name": "Lumen Lyrics",
+      "version": "1.2.0",
+      "author": "BoyK07",
+      "description": "Lyrics for the lyrics panel and full-screen lyrics: words that fill as they are sung, blurred rows around the one being sung, bouncing letters on held notes, dots in instrumental gaps and a background in the cover's colours. Word timing comes from LRCLIB when it has it.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/lumen-lyrics-1.2.0.zip",
+      "sha256": "7dfd7476feef6930aec72d2d496ea5f76728638ad1569efdc497d79648ff8f07"
+    },
+    {
+      "id": "mini-lyrics",
+      "name": "Mini player lyrics",
+      "version": "1.3.2",
+      "author": "BoyK07",
+      "description": "Animated lyrics in a window under the Winamp-style mini player (Ctrl+M), framed like the skin's own windows and drawn in its playlist colours and font: the row being sung fills word by word in the skin's current-track colour. Click a row to jump to it; Ctrl+Shift+O shows or hides the window. Shows the song when there are no timed lyrics. Word timing comes from LRCLIB when it has it.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/mini-lyrics-1.3.2.zip",
+      "sha256": "fd8a557570df23ee46ea752e92ecdde2e32f1d12adf07a3fa3e562a3c1f0d1db"
+    },
+    {
+      "id": "nvidia-resize-fix",
+      "name": "NVIDIA resize fix",
+      "version": "1.0.0",
+      "author": "BoyK07",
+      "description": "On Windows with an NVIDIA graphics card, Spotifast's GPU memory grows each time the window is resized, because the driver presents OpenGL through DirectX. With your permission this sets the driver's OpenGL present method to native for Spotifast only. It takes effect at the next start; switching the plugin off puts the setting back.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/nvidia-resize-fix-1.0.0.zip",
+      "sha256": "43f6246145bc928d24f4218252fa4cac510fab6ab210b5c123df6a23e034fec5"
+    },
+    {
+      "id": "pip-lyrics",
+      "name": "Lyrics PiP",
+      "version": "1.2.0",
+      "author": "BoyK07",
+      "description": "The cover and the animated lyrics in a small window that stays on top of everything, while the main window is away. Open it with the PiP button in the player bar or Ctrl+Shift+P; Esc brings the main window back. Hover it for play controls, a seek bar and the volume; click a row of the lyrics to jump to it. Word timing comes from LRCLIB when it has it.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/pip-lyrics-1.2.0.zip",
+      "sha256": "b9ee5e49eb0805c4af04cb1e26468a3cf1f7ae271dc14b634360c4d62c1506de"
+    },
+    {
+      "id": "profiles",
+      "name": "Profiles",
+      "version": "1.0.0",
+      "author": "BoyK07",
+      "description": "Profile pages: a Profile entry in the top-bar menu, playlist owners and friends whose names open their profile, and spotify:user: links that open one. Without this plugin none of that is there.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/profiles-1.0.0.zip",
+      "sha256": "228811740da29075076c12fb5a3da9ae44ee0448822264bf4a1086caa20ce63f"
+    },
+    {
+      "id": "spotify-dj",
+      "name": "Spotify DJ",
+      "version": "1.1.0",
+      "author": "BoyK07",
+      "description": "Plays Spotify's DJ: the songs of each set on your player, Soloist included, and the DJ's voice from this computer. While the plugin is on, Home's Made for you shelf shows the DJ card and the player bar gets a DJ button: it starts the DJ, and while the DJ plays it jumps to the next set. Switch the plugin off and Spotifast behaves as before.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/spotify-dj-1.1.0.zip",
+      "sha256": "0b80b1490ae2a136538c42c561ba49411eec8b2562c770a13ade9518fcd61fcf"
+    }
+  ]
 }
