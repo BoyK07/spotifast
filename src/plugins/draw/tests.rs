@@ -51,6 +51,7 @@ fn app_with(plugins: &[(&str, &str)]) -> (App, egui::Context) {
 
 /// An app whose plugins folder `fill` filled before it started.
 fn app_from(fill: impl FnOnce(&Path)) -> (App, egui::Context) {
+    crate::plugins::runtime::lift_draw_deadline_for_tests();
     let root = temp_root();
     let config = root.join("config");
     fill(&config.join("plugins"));

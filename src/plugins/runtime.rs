@@ -29,6 +29,28 @@ pub const INSTRUCTION_BUDGET: u32 = 2_000_000;
 /// handler, because it runs on every frame the window repaints.
 pub const DRAW_BUDGET: u32 = 250_000;
 const DRAW_DEADLINE: Duration = Duration::from_millis(50);
+
+#[cfg(test)]
+thread_local! {
+    static DRAW_DEADLINE_LIFTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lets draws on this thread run past `DRAW_DEADLINE`. A draw cut off by the
+/// wall clock leaves its plugin half a frame ahead, so tests that compare
+/// what is drawn would otherwise depend on how fast the machine is.
+#[cfg(test)]
+pub(crate) fn lift_draw_deadline_for_tests() {
+    DRAW_DEADLINE_LIFTED.set(true);
+}
+
+fn draw_deadline() -> Duration {
+    #[cfg(test)]
+    if DRAW_DEADLINE_LIFTED.get() {
+        return Duration::from_secs(60);
+    }
+    DRAW_DEADLINE
+}
+
 /// Draws that may run out of time within `SLOW_DRAW_WINDOW` before it
 /// counts against the plugin: a frame can stall outside its code, on a
 /// font's first use, say.
@@ -81,7 +103,7 @@ impl Guard {
     }
 
     fn arm_draw(&self) {
-        self.arm_for(DRAW_BUDGET, DRAW_DEADLINE);
+        self.arm_for(DRAW_BUDGET, draw_deadline());
     }
 
     fn arm_for(&self, budget: u32, deadline: Duration) {
