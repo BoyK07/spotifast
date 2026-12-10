@@ -39,7 +39,7 @@ pub use pip::{
     pip_window, remember_pip_geometry,
 };
 pub use slots::Slot;
-pub use surfaces::{mini_window, mini_windows_drawn, overlay, page, panel};
+pub use surfaces::{backdrop, mini_window, mini_windows_drawn, overlay, page, panel};
 pub use windows::NavState;
 
 pub use canvas::MiniSkin;
@@ -50,11 +50,22 @@ const MAX_TITLE_CHARS: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
+    Backdrop,
     Overlay,
     Panel,
     Page,
     Mini,
     Pip,
+}
+
+/// How opaque the window, panels and surfaces stay over a backdrop unless
+/// the plugin says otherwise.
+const DEFAULT_BACKDROP_OPACITY: f32 = 0.6;
+const MIN_BACKDROP_OPACITY: f32 = 0.1;
+
+struct BackdropSlot {
+    draw: Function,
+    opacity: f32,
 }
 
 struct PanelSlot {
@@ -72,6 +83,7 @@ struct MiniSlot {
 /// The draw callbacks one plugin registered.
 #[derive(Default)]
 pub struct Registry {
+    backdrop: RefCell<Option<BackdropSlot>>,
     overlay: RefCell<Option<Function>>,
     panel: RefCell<Option<PanelSlot>>,
     slots: RefCell<HashMap<(Slot, Mode), Function>>,
@@ -90,6 +102,7 @@ pub struct Registry {
 impl Registry {
     pub fn has(&self, surface: Surface) -> bool {
         match surface {
+            Surface::Backdrop => self.backdrop.borrow().is_some(),
             Surface::Overlay => self.overlay.borrow().is_some(),
             Surface::Panel => self.panel.borrow().is_some(),
             Surface::Page => self.page.borrow().is_some(),
@@ -100,12 +113,23 @@ impl Registry {
 
     pub fn function(&self, surface: Surface) -> Option<Function> {
         match surface {
+            Surface::Backdrop => self
+                .backdrop
+                .borrow()
+                .as_ref()
+                .map(|slot| slot.draw.clone()),
             Surface::Overlay => self.overlay.borrow().clone(),
             Surface::Panel => self.panel.borrow().as_ref().map(|slot| slot.draw.clone()),
             Surface::Page => self.page.borrow().as_ref().map(|slot| slot.draw.clone()),
             Surface::Mini => self.mini.borrow().as_ref().map(|slot| slot.draw.clone()),
             Surface::Pip => self.pip.borrow().as_ref().map(|slot| slot.draw.clone()),
         }
+    }
+
+    /// How opaque the window, panels and surfaces stay while this plugin
+    /// draws a backdrop.
+    pub fn backdrop_opacity(&self) -> Option<f32> {
+        self.backdrop.borrow().as_ref().map(|slot| slot.opacity)
     }
 
     pub fn panel_title(&self) -> Option<String> {
@@ -272,6 +296,24 @@ pub fn install(lua: &Lua, plugin_id: &str, link: &Link) -> mlua::Result<Rc<Regis
         "overlay",
         lua.create_function(move |_, draw: Function| {
             *store.overlay.borrow_mut() = Some(draw);
+            Ok(())
+        })?,
+    )?;
+
+    let store = Rc::clone(&registry);
+    api.set(
+        "backdrop",
+        lua.create_function(move |_, (draw, options): (Function, Option<Table>)| {
+            let opacity = match &options {
+                Some(options) => options.get::<Option<f32>>("opacity")?,
+                None => None,
+            };
+            let opacity = match opacity {
+                Some(value) if value.is_finite() => value.clamp(MIN_BACKDROP_OPACITY, 1.0),
+                Some(_) => return Err(mlua::Error::runtime("backdrop: opacity must be a number")),
+                None => DEFAULT_BACKDROP_OPACITY,
+            };
+            *store.backdrop.borrow_mut() = Some(BackdropSlot { draw, opacity });
             Ok(())
         })?,
     )?;

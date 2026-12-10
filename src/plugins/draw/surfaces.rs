@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use egui::{Frame, Id, Margin, Order, Rect, UiBuilder};
+use egui::{Color32, Frame, Id, Margin, Order, Rect, UiBuilder};
 
 use super::Target;
 use crate::app::App;
@@ -34,6 +34,43 @@ pub(super) fn schedule_repaint(ctx: &egui::Context, plugins: &PluginHost) {
 
 fn minimized(ctx: &egui::Context) -> bool {
     ctx.input(|input| input.viewport().minimized == Some(true))
+}
+
+/// Draws every plugin's backdrop behind the app's content: on the window's
+/// own colour, in the window's root layer before any panel is added to it,
+/// so the panels, which show it through their translucent fills, lie on top.
+/// It only paints and takes no input.
+pub fn backdrop(app: &mut App, ui: &mut egui::Ui) {
+    if !app.plugins.draws_backdrop() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let palette = app.palette;
+    let art = app.backend.art();
+    let [r, g, b, _] = palette.window.to_srgba_unmultiplied();
+    ui.painter()
+        .rect_filled(screen, 0.0, Color32::from_rgb(r, g, b));
+    app.plugins.draw_backdrop(|_, runtime, now_art| {
+        // A child draws on the root layer without taking room from the panels.
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(screen)
+                .sense(egui::Sense::empty()),
+        );
+        child.set_clip_rect(screen);
+        runtime.draw(
+            Surface::Backdrop,
+            Target {
+                ui: &mut child,
+                palette,
+                art,
+                now_art,
+                skin: None,
+            },
+        )
+    });
+    schedule_repaint(&ctx, &app.plugins);
 }
 
 /// Draws every plugin's overlay above the app's content and below dialogs,

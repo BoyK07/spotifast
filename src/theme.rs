@@ -127,6 +127,25 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// Lets what lies behind the window, panels and surfaces show through
+    /// them: their colours keep their hue and get `opacity` (0 to 1) as
+    /// alpha. Text, outlines and the overlay (menus, dialogs) stay opaque.
+    pub fn show_through(&mut self, opacity: f32) {
+        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        for color in [
+            &mut self.window,
+            &mut self.panel,
+            &mut self.surface,
+            &mut self.surface_hover,
+            &mut self.surface_active,
+        ] {
+            let [r, g, b, _] = color.to_srgba_unmultiplied();
+            *color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+        }
+    }
+}
+
 impl fastframe_theme::Palette for Palette {
     fn base(base: fastframe_theme::Base) -> Self {
         match base {

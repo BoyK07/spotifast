@@ -598,6 +598,7 @@ fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
     assert_eq!(
         ids,
         [
+            "cover-backdrop",
             "hide-milkdrop",
             "lumen-lyrics",
             "mini-lyrics",
@@ -694,6 +695,7 @@ fn author_docs_show_every_public_function_in_an_example() {
         "spotifast.queue(",
         "spotifast.lyrics(",
         "spotifast.cover_palette(",
+        "spotifast.backdrop(",
         "spotifast.theme(",
         "spotifast.window(",
         "spotifast.play(",

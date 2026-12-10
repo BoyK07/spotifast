@@ -6,6 +6,7 @@ visible), and hands it two objects to draw with.
 
 | Surface | Register with | Where it shows |
 |---|---|---|
+| Backdrop | `spotifast.backdrop(fn [, options])` | Behind the whole window, behind the panels. Paint only. |
 | Overlay | `spotifast.overlay(fn)` | Over the whole window, below dialogs and toasts. Paint only. |
 | Panel | `spotifast.panel.set(title, fn)` | Right-hand panel, shared with Queue, Lyrics and Activity |
 | Page | `spotifast.page.set(title, fn)` | A page in the sidebar |
@@ -51,6 +52,35 @@ in one stops the plugin.
 (the surface's top-left corner): `(0, 0)` is that corner, x grows right, y
 grows down, units are points. `ui:allocate`, `ui:pointer` and `info.pointer`
 use the same coordinates.
+
+## Backdrop
+
+```text
+spotifast.backdrop(fn [, { opacity = 0.6 }])
+```
+
+`fn` paints behind the whole app, on top of the window's own colour. It takes
+no input, and it keeps painting while a dialog is open. One backdrop per
+plugin; registering again replaces the first (and its options), which is how
+a plugin follows a setting.
+
+Panels are opaque, so a backdrop would be hidden by them. While a backdrop
+runs the window, panel and surface colours (`window`, `panel`, `surface`,
+`surface_hover` and `surface_active` in [`theme()`](theme.md)) turn
+translucent: they keep their colour and get `opacity` as alpha, from 0.1 to 1
+(default 0.6). Text, outlines, menus and dialogs stay opaque, so text stays
+readable as long as the backdrop is not too bright. `theme()` reports those
+colours with their alpha. With several backdrops the lowest opacity wins and all of them draw.
+
+A backdrop that does not change costs no repaints: the app skips frames
+whose drawing is identical, so ask for repaints only while something moves.
+
+```lua
+-- Dim cover colours behind everything; held still, so the window stays idle.
+spotifast.backdrop(function(ui, painter, info)
+  painter:wash(0, 0, info.width, info.height, { time = 0, warp = 0, brightness = 0.5 })
+end, { opacity = 0.55 })
+```
 
 ## Overlay
 
@@ -422,7 +452,7 @@ has loaded; `base` names a colour to fill the rectangle with until then.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `time` | `info.time` | Seconds on the clock the flow follows; keep your own and stop adding to it to hold the wash still |
+| `time` | `info.time` | Seconds on the clock the flow follows; keep your own and stop adding to it to hold the wash still (a constant with `warp = 0` makes a wash that never changes) |
 | `warp` | 1 | How far the colours wander (0 to 4) |
 | `brightness` | 0.65 | 0 to 1 |
 | `vignette` | 0.3 | How much darker the corners are (0 to 2) |

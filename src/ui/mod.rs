@@ -93,6 +93,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
+    crate::plugins::backdrop(app, ui);
     let span = crate::profile::span("ui.playbar");
     player_bar::show(app, ui);
     drop(span);
