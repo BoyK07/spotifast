@@ -22,20 +22,20 @@
     {
       "id": "lumen-lyrics",
       "name": "Lumen Lyrics",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "author": "BoyK07",
       "description": "Lyrics for the lyrics panel and full-screen lyrics: words that fill as they are sung, blurred rows around the one being sung, bouncing letters on held notes, dots in instrumental gaps and a background in the cover's colours. Word timing comes from LRCLIB when it has it.",
-      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/lumen-lyrics-1.3.0.zip",
-      "sha256": "2865a17ddc7a153520456d4716e377dbd1e7099392e16d661624a50332c053d5"
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.2/lumen-lyrics-1.3.1.zip",
+      "sha256": "b5a1fdfdbecc5684ea90d6c726deb82fb2f135148392c65b3ddcbc618b93cdbf"
     },
     {
       "id": "mini-lyrics",
       "name": "Mini player lyrics",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "author": "BoyK07",
       "description": "Animated lyrics in a window under the Winamp-style mini player (Ctrl+M), framed like the skin's own windows and drawn in its playlist colours and font: the row being sung fills word by word in the skin's current-track colour. Click a row to jump to it; Ctrl+Shift+O shows or hides the window. Shows the song when there are no timed lyrics. Word timing comes from LRCLIB when it has it.",
-      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/mini-lyrics-1.4.0.zip",
-      "sha256": "e6ba8c904809b8926bdd04386511376b63ae4148540db2a05be98b9360ff6b29"
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.2/mini-lyrics-1.4.1.zip",
+      "sha256": "02bb4ed308a5729b6bf17fef93a7e56540df3d470cc809bbd240464c76d9304d"
     },
     {
       "id": "nvidia-resize-fix",
@@ -49,11 +49,11 @@
     {
       "id": "pip-lyrics",
       "name": "Lyrics PiP",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "author": "BoyK07",
       "description": "The cover and the animated lyrics in a small window that stays on top of everything, while the main window is away. Open it with the PiP button in the player bar or Ctrl+Shift+P; Esc brings the main window back. Hover it for play controls, a seek bar and the volume; click a row of the lyrics to jump to it. Word timing comes from LRCLIB when it has it.",
-      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/pip-lyrics-1.3.0.zip",
-      "sha256": "aded32f03925c618d36434669f31b6ab02e73b7eb6b44b2961074b141d0ff022"
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.2/pip-lyrics-1.3.1.zip",
+      "sha256": "bc65d47f6f6c3f173220cb968d033b4b7f5d43f26684f16767c536f68dbb7da6"
     },
     {
       "id": "profiles",
