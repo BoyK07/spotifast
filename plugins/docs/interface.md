@@ -40,11 +40,12 @@ top bar.
   - `priority` (player bar only): a number from 0 to 100, default 40. When the
     window is too narrow for the whole bar, the buttons with the lowest
     priority move first into the bar's "..." menu, where they show as the icon
-    (or label) and tooltip; clicking one there does what the button does. The
+    (or label) followed by the plugin's name; clicking one there does what the button does. The
     app's own controls sit on the same scale, so a priority sorts a button among
     them: format badge 10, full screen 20, Spotify DJ 30, listening activity 50,
-    queue 60, lyrics 80. The volume icon and the devices button stay
-    longest.
+    queue 60, PiP 70, lyrics 80, volume slider 90, devices 100. Equal
+    priorities go in the order they were registered, last first. The volume icon
+    stays always.
 - At most 3 buttons per place and plugin; more raises an error.
 - The top bar never grows for buttons that do not fit: it shows only as many
   as it has room for. The player bar keeps every button reachable through its

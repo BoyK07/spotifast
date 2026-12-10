@@ -136,7 +136,10 @@ impl From<&NowPlaying> for Snapshot {
                 .map(|artist| artist.name.clone())
                 .collect(),
             album: now.album_name.clone(),
-            art_url: now.art_url.clone(),
+            art_url: now
+                .art_url
+                .clone()
+                .filter(|url| url != crate::dj::COVER_URI),
             duration_ms: now.duration_ms,
             position_ms: now.position_ms,
             playing: now.playing,
@@ -225,7 +228,8 @@ fn observe(app: &mut App) -> Observation {
     let playing = app.now_playing().filter(|now| !now.resuming);
     let cover_url = playing
         .as_ref()
-        .and_then(|now| now.art_small.clone().or_else(|| now.art_url.clone()));
+        .and_then(|now| now.art_small.clone().or_else(|| now.art_url.clone()))
+        .filter(|url| url != crate::dj::COVER_URI);
     let cover_palette =
         cover_url.and_then(|url| app.art_palette_for(&url).map(<[[u8; 3]]>::to_vec));
     let queue = match &app.queue {

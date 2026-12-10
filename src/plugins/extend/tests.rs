@@ -956,12 +956,12 @@ fn what_leaves_the_bar_is_in_the_more_menu() {
             let open = frame_sized(&mut app, &ctx, width, vec![]).expect("tree");
             for name in everything.iter().filter(|name| !kept.contains(name)) {
                 assert!(
-                    find_exact(&open, name).is_some(),
+                    find_prefix(&open, name).is_some(),
                     "{name} is in the menu at {width}"
                 );
             }
             if !kept.contains(&"AAA") {
-                let item = find_exact(&open, "AAA").expect("menu item");
+                let item = find_prefix(&open, "AAA").expect("menu item");
                 frame_sized(&mut app, &ctx, width, vec![click(item)]);
                 tick(&mut app);
                 assert!(toasted(&app, "aaa"), "the menu item runs the button");
@@ -979,10 +979,13 @@ fn what_leaves_the_bar_is_in_the_more_menu() {
     assert!(previous.is_some_and(|kept| kept.len() < everything.len()));
 }
 
-fn find_exact(tree: &TreeUpdate, label: &str) -> Option<egui::accesskit::NodeId> {
+fn find_prefix(tree: &TreeUpdate, label: &str) -> Option<egui::accesskit::NodeId> {
     tree.nodes
         .iter()
-        .find(|(_, node)| node.label() == Some(label))
+        .find(|(_, node)| {
+            node.label()
+                .is_some_and(|text| text == label || text.starts_with(&format!("{label}  ·  ")))
+        })
         .map(|(id, _)| *id)
 }
 

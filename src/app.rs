@@ -15126,6 +15126,7 @@ impl App {
                 match self.backend.art().clear_disk_cache() {
                     Ok(bytes) => {
                         ctx.forget_all_images();
+                        ctx.include_bytes(crate::dj::COVER_URI, crate::dj::COVER_SVG);
                         // The media controls hold a path into what was just
                         // deleted; forget it, or the next sync hands the system
                         // a file that is no longer there.

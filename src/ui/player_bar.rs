@@ -1317,13 +1317,13 @@ fn volume_popup(app: &mut App, button: &egui::Response, shown: u8, adjustable: b
         ctx.pointer_hover_pos()
             .is_some_and(|pointer| rect.contains(pointer))
     });
-    let open = button.hovered() || button.clicked() || on_popup || app.volume_preview.is_some();
+    let dragging = last.is_some() && ctx.input(|input| input.pointer.any_down());
+    let open = button.hovered() || button.has_focus() || on_popup || dragging;
     let frame = super::widgets::menu_frame(&app.palette);
     let shown_popup = egui::Popup::from_response(button)
         .id(id)
         .kind(egui::PopupKind::Popup)
         .open(open)
-        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
         .align(egui::RectAlign::TOP)
         .gap(0.0)
         .frame(frame)
@@ -1451,7 +1451,8 @@ fn overflow_menu(
                     }
                     Extra::Plugin(index) => {
                         let view = &plugins[index];
-                        if super::widgets::menu_item(ui, &palette, view.icon, &view.label) {
+                        let label = format!("{}  ·  {}", view.label, view.plugin_name);
+                        if super::widgets::menu_item(ui, &palette, view.icon, &label) {
                             crate::plugins::press_button(app, &ctx, view);
                         }
                     }
@@ -1757,19 +1758,7 @@ mod player_bar_tint_tests {
             (Extra::Badge, 80.0),
         ]
         .into_iter()
-        .map(|(extra, width)| {
-            let rank = match extra {
-                Extra::Badge => 10,
-                Extra::FullScreen => 20,
-                Extra::Friends => 50,
-                Extra::Queue => 60,
-                Extra::Lyrics => 80,
-                Extra::VolumeSlider => 90,
-                Extra::Devices => 100,
-                Extra::Plugin(_) => unreachable!(),
-            };
-            (extra, width, rank)
-        })
+        .map(|(extra, width)| (extra, width, extra.rank(&[])))
         .collect()
     }
 
