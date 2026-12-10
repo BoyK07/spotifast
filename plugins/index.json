@@ -2,6 +2,15 @@
   "format": 1,
   "plugins": [
     {
+      "id": "cover-backdrop",
+      "name": "Cover backdrop",
+      "version": "1.0.0",
+      "author": "BoyK07",
+      "description": "Uses a blurred version of the current album cover as the background of the whole app. The blur is made once per song and fades in when the song changes; nothing moves, so it costs no extra frames. Without a cover the normal background shows.",
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/cover-backdrop-1.0.0.zip",
+      "sha256": "282d3edec2132c7ae7d1bc827c17f9ef218a611fbaaa2025ae5fa34e0dc30e47"
+    },
+    {
       "id": "hide-milkdrop",
       "name": "Hide MilkDrop",
       "version": "1.0.0",
@@ -13,20 +22,20 @@
     {
       "id": "lumen-lyrics",
       "name": "Lumen Lyrics",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "author": "BoyK07",
       "description": "Lyrics for the lyrics panel and full-screen lyrics: words that fill as they are sung, blurred rows around the one being sung, bouncing letters on held notes, dots in instrumental gaps and a background in the cover's colours. Word timing comes from LRCLIB when it has it.",
-      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/lumen-lyrics-1.2.0.zip",
-      "sha256": "7dfd7476feef6930aec72d2d496ea5f76728638ad1569efdc497d79648ff8f07"
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/lumen-lyrics-1.3.0.zip",
+      "sha256": "2865a17ddc7a153520456d4716e377dbd1e7099392e16d661624a50332c053d5"
     },
     {
       "id": "mini-lyrics",
       "name": "Mini player lyrics",
-      "version": "1.3.2",
+      "version": "1.4.0",
       "author": "BoyK07",
       "description": "Animated lyrics in a window under the Winamp-style mini player (Ctrl+M), framed like the skin's own windows and drawn in its playlist colours and font: the row being sung fills word by word in the skin's current-track colour. Click a row to jump to it; Ctrl+Shift+O shows or hides the window. Shows the song when there are no timed lyrics. Word timing comes from LRCLIB when it has it.",
-      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/mini-lyrics-1.3.2.zip",
-      "sha256": "fd8a557570df23ee46ea752e92ecdde2e32f1d12adf07a3fa3e562a3c1f0d1db"
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/mini-lyrics-1.4.0.zip",
+      "sha256": "e6ba8c904809b8926bdd04386511376b63ae4148540db2a05be98b9360ff6b29"
     },
     {
       "id": "nvidia-resize-fix",
@@ -40,11 +49,11 @@
     {
       "id": "pip-lyrics",
       "name": "Lyrics PiP",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "author": "BoyK07",
       "description": "The cover and the animated lyrics in a small window that stays on top of everything, while the main window is away. Open it with the PiP button in the player bar or Ctrl+Shift+P; Esc brings the main window back. Hover it for play controls, a seek bar and the volume; click a row of the lyrics to jump to it. Word timing comes from LRCLIB when it has it.",
-      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/pip-lyrics-1.2.0.zip",
-      "sha256": "b9ee5e49eb0805c4af04cb1e26468a3cf1f7ae271dc14b634360c4d62c1506de"
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/pip-lyrics-1.3.0.zip",
+      "sha256": "aded32f03925c618d36434669f31b6ab02e73b7eb6b44b2961074b141d0ff022"
     },
     {
       "id": "profiles",
@@ -58,11 +67,11 @@
     {
       "id": "spotify-dj",
       "name": "Spotify DJ",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "author": "BoyK07",
       "description": "Plays Spotify's DJ: the songs of each set on your player, Soloist included, and the DJ's voice from this computer. While the plugin is on, Home's Made for you shelf shows the DJ card and the player bar gets a DJ button: it starts the DJ, and while the DJ plays it jumps to the next set. Switch the plugin off and Spotifast behaves as before.",
-      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.0/spotify-dj-1.1.0.zip",
-      "sha256": "0b80b1490ae2a136538c42c561ba49411eec8b2562c770a13ade9518fcd61fcf"
+      "url": "https://github.com/BoyK07/spotifast/releases/download/v0.18.1/spotify-dj-1.1.1.zip",
+      "sha256": "3cb0e36cd2b6f6097468db85733f59cfb4a3b2b2abc638f54a1c87e364e2107e"
     }
   ]
 }
