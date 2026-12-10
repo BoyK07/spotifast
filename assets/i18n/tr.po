@@ -4368,6 +4368,14 @@ msgstr "Geliştirici modu"
 msgid "Show technical details, such as the audio format in the player bar."
 msgstr "Oynatıcı çubuğunda ses biçimi gibi teknik ayrıntıları gösterir."
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "Şarkı sözü kaydırma"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "Şarkı sözlerini şarkıdan daha geç (pozitif) veya daha erken (negatif) gösterir. Yalnızca sözler kayar, ses asla değişmez."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr "Aksi halde Spotifast bir sonraki açılışta yüklenir."
 

@@ -4170,4 +4170,11 @@ msgstr ""
 
 #: src/ui/settings.rs:2500
 msgid "Show technical details, such as the audio format in the player bar."
+
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr ""
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
 msgstr ""

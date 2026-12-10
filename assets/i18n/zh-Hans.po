@@ -4211,6 +4211,14 @@ msgstr "开发者模式"
 msgid "Show technical details, such as the audio format in the player bar."
 msgstr "在播放栏中显示音频格式等技术细节。"
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "歌词偏移"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "让歌词比歌曲更晚（正值）或更早（负值）显示。只移动歌词，不会改变音频。"
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr "否则会在下次启动 Spotifast 时安装。"
 

@@ -16,3 +16,11 @@ label = "Frame rate"
 description = "Frames a second while the lyrics move. Lower it when the computer struggles; it uses less processor and graphics power."
 choices = ["60", "30", "24", "15"]
 default = "60"
+
+[[settings]]
+key = "mode"
+type = "choice"
+label = "Lyrics mode"
+description = "Word: words fill one by one as they are sung, with the line shared out over its words when only line times are known. Line: every line fills from top to bottom."
+choices = ["word", "line"]
+default = "word"

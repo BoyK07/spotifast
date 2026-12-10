@@ -4351,6 +4351,14 @@ msgstr "開発者モード"
 msgid "Show technical details, such as the audio format in the player bar."
 msgstr "プレーヤーバーにオーディオ形式などの技術的な詳細を表示します。"
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "歌詞のずれ補正"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "歌詞を曲より遅く（プラス）または早く（マイナス）表示します。動くのは歌詞だけで、音声は変わりません。"
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr ""
 #~ "今再起動しない場合は、次に Spotifast を起動したときにインストールされま"

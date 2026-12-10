@@ -209,6 +209,10 @@ pub fn snapshot_table(lua: &Lua, track: &Snapshot) -> mlua::Result<Table> {
     table.set("art_url", track.art_url.as_deref())?;
     table.set("duration_ms", track.duration_ms)?;
     table.set("position_ms", track.position_ms)?;
+    table.set(
+        "lyrics_position_ms",
+        crate::lyrics::shifted(track.position_ms, track.lyrics_shift_ms),
+    )?;
     table.set("playing", track.playing)?;
     table.set("is_episode", track.is_episode)?;
     table.set("shuffle", track.shuffle)?;

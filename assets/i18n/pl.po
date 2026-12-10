@@ -4398,6 +4398,14 @@ msgstr "Tryb programisty"
 msgid "Show technical details, such as the audio format in the player bar."
 msgstr "Pokazuje szczegóły techniczne, takie jak format dźwięku na pasku odtwarzacza."
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "Przesunięcie tekstu"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "Pokazuje tekst później (wartość dodatnia) lub wcześniej (ujemna) niż utwór. Przesuwa się tylko tekst, nigdy dźwięk."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr ""
 #~ "W przeciwnym razie zainstaluje się przy następnym uruchomieniu Spotifast."

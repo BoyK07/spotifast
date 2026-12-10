@@ -4409,6 +4409,14 @@ msgstr "Режим розробника"
 msgid "Show technical details, such as the audio format in the player bar."
 msgstr "Показує технічні подробиці, наприклад формат звуку, на панелі плеєра."
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "Зсув тексту пісні"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "Показує текст пізніше (додатне значення) або раніше (від'ємне), ніж звучить пісня. Зсувається лише текст, ніколи звук."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr "Інакше оновлення встановиться під час наступного запуску Spotifast."
 

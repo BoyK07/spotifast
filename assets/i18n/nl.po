@@ -4377,6 +4377,14 @@ msgstr "Ontwikkelaarsmodus"
 msgid "Show technical details, such as the audio format in the player bar."
 msgstr "Toon technische details, zoals het audioformaat in de spelerbalk."
 
+#: src/ui/settings.rs:850
+msgid "Lyrics offset"
+msgstr "Songtekstverschuiving"
+
+#: src/ui/settings.rs:852
+msgid "Show lyrics later (positive) or earlier (negative) than the song. Only the lyrics move, never the audio."
+msgstr "Toon de songtekst later (positief) of eerder (negatief) dan het nummer. Alleen de songtekst verschuift, nooit de audio."
+
 #~ msgid "Otherwise it installs the next time Spotifast starts."
 #~ msgstr ""
 #~ "Anders wordt de update geïnstalleerd wanneer Spotifast de volgende keer "

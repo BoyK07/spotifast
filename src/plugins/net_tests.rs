@@ -526,6 +526,7 @@ fn requests_carry_no_cookies_credentials_or_plugin_chosen_headers() {
             art_url: None,
             duration_ms: 1,
             position_ms: 0,
+            lyrics_shift_ms: 0,
             playing: true,
             is_episode: false,
             shuffle: false,

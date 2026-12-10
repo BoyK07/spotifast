@@ -142,6 +142,7 @@ impl From<&NowPlaying> for Snapshot {
                 .filter(|url| url != crate::dj::COVER_URI),
             duration_ms: now.duration_ms,
             position_ms: now.position_ms,
+            lyrics_shift_ms: 0,
             playing: now.playing,
             is_episode: now.is_episode,
             shuffle: now.shuffle,
@@ -272,8 +273,12 @@ fn observe(app: &mut App) -> Observation {
     .into_iter()
     .map(|(name, color)| (name, color.to_array()))
     .collect();
+    let now = playing.as_ref().map(|playing| Snapshot {
+        lyrics_shift_ms: app.lyrics_shift_ms(playing),
+        ..Snapshot::from(playing)
+    });
     Observation {
-        now: playing.as_ref().map(Snapshot::from),
+        now,
         queue,
         lyrics,
         cover_palette,

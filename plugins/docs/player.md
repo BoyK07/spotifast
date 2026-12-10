@@ -17,6 +17,14 @@ Returns the track table (see [`track_changed`](events.md#track_changed)), or
 While the track plays, `position_ms` is where it is at the moment of the call,
 so a draw callback can follow the song without its own clock.
 
+`lyrics_position_ms` is the position to follow when showing lyrics. It is
+`position_ms` held back by the time the sound needs to reach the speaker
+(playing on this computer) and by the owner's **Lyrics offset** setting
+(positive shows lyrics later), and never below `0`. `position_ms` is where the
+player has decoded to, which is a little ahead of what is heard, so lyrics
+that use `lyrics_position_ms` stay in step with the music. Only the lyrics
+move: nothing delays the audio, and `position_ms` is unchanged for seek bars.
+
 ```lua
 local track = spotifast.now_playing()
 if track then

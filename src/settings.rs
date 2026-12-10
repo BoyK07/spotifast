@@ -289,6 +289,12 @@ pub struct Settings {
     /// See [`crate::sink::DEFAULT_BUFFER_MS`].
     #[serde(default = "default_buffer_ms")]
     pub audio_buffer_ms: u32,
+    /// Milliseconds the lyrics are shown later (positive) or earlier
+    /// (negative) than the song, on top of the output delay the app
+    /// corrects for itself. Only the lyrics move, never the audio. See
+    /// [`crate::lyrics::OFFSET_RANGE`].
+    #[serde(default)]
+    pub lyrics_offset_ms: i32,
     pub audio_cache: bool,
     pub audio_cache_mb: u64,
     /// The folder, searched with its subfolders, that a playlist's
@@ -518,6 +524,7 @@ impl Default for Settings {
             audio_device: None,
             local_files_folder: None,
             audio_buffer_ms: default_buffer_ms(),
+            lyrics_offset_ms: 0,
             audio_cache: true,
             audio_cache_mb: 1024,
             theme: ThemeChoice::System,
