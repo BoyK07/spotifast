@@ -131,7 +131,7 @@ pub fn replay(observed: &Observation) -> Vec<Event> {
 
 /// How long after the app sent a playback command a change still counts as
 /// its own doing: the answer comes back from the player or Spotify's servers.
-const LOCAL_CONTROL_WINDOW: Duration = Duration::from_secs(3);
+const LOCAL_CONTROL_WINDOW: Duration = Duration::from_secs(7);
 
 fn source_of(provenance: &Provenance, at: Instant) -> Source {
     match provenance.last_local_control {

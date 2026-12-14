@@ -1603,6 +1603,10 @@ fn keep_playing_leaves_other_devices_and_finished_songs_alone() {
     host.tick_at(observed_with(song(true, 1000), None), start + ms(16_000));
     host.tick_at(Observation::default(), start + ms(17_000));
     assert!(host.take_controls().is_empty(), "nothing is loaded");
+
+    host.tick_at(observed_with(song(true, 1000), None), start + ms(18_000));
+    host.tick_at(observed_with(song(false, 0), None), start + ms(19_000));
+    assert!(host.take_controls().is_empty(), "a reload is not a pause");
 }
 
 #[test]

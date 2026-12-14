@@ -17,6 +17,10 @@ spotifast.on("playback_changed", function(e)
     answered = nil
     return
   end
+  -- Position 0 is a song being loaded again, not a pause.
+  if e.position_ms == 0 then
+    return
+  end
   -- The song ran out: the player stopped by itself.
   if now.duration_ms > 0 and e.position_ms >= now.duration_ms - END_MS then
     return
