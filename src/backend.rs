@@ -1289,6 +1289,9 @@ pub struct Backend {
     activity: Arc<NetActivity>,
     thread: Option<std::thread::JoinHandle<()>>,
     offline: bool,
+    /// When this app last asked a player to change what plays or whether it
+    /// plays, to tell its own pauses from ones that arrive from elsewhere.
+    last_control: std::sync::Mutex<Option<Instant>>,
     #[cfg(test)]
     network_statuses: std::sync::Mutex<Vec<bool>>,
     #[cfg(test)]
@@ -1394,6 +1397,7 @@ impl Backend {
             activity,
             thread: Some(thread),
             offline: false,
+            last_control: std::sync::Mutex::new(None),
             #[cfg(test)]
             network_statuses: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -1518,7 +1522,30 @@ impl Backend {
         });
     }
 
+    /// When the app last sent a command that starts, pauses or moves
+    /// playback, through the built-in player or the Web API.
+    pub fn last_control(&self) -> Option<Instant> {
+        *self.last_control.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn note_control(&self) {
+        *self.last_control.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+    }
+
     pub fn api(&self, request: ApiRequest) {
+        if matches!(
+            request,
+            ApiRequest::Remote {
+                action: RemoteAction::Play
+                    | RemoteAction::Pause
+                    | RemoteAction::Next
+                    | RemoteAction::Previous,
+                ..
+            } | ApiRequest::Transfer { .. }
+                | ApiRequest::ShufflePlay { .. }
+        ) {
+            self.note_control();
+        }
         #[cfg(test)]
         if matches!(
             request,
@@ -1752,6 +1779,16 @@ impl Backend {
     }
 
     pub fn player(&self, command: PlayerCommand) {
+        if matches!(
+            command,
+            PlayerCommand::Toggle
+                | PlayerCommand::Next
+                | PlayerCommand::Previous
+                | PlayerCommand::Load(_)
+                | PlayerCommand::Transfer
+        ) {
+            self.note_control();
+        }
         #[cfg(test)]
         self.player_commands.lock().unwrap().push(command.clone());
         #[cfg(test)]

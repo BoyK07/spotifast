@@ -69,8 +69,9 @@ the [graphics driver](docs/gpu-driver.md) permission, and
 switches the profile pages on, and [`spotify-dj`](spotify-dj) the one that
 switches on Spotify's [DJ](docs/dj.md), and
 [`cover-backdrop`](cover-backdrop), a [backdrop](docs/drawing.md#backdrop)
-of the blurred cover. The
-smallest possible plugin is in [Getting started](docs/getting-started.md) and
+of the blurred cover, and [`keep-playing`](keep-playing), which reads the `source` of a
+[`playback_changed`](docs/events.md#playback_changed) event.
+The smallest possible plugin is in [Getting started](docs/getting-started.md) and
 a complete one in the [worked example](docs/example.md).
 
 ## Conventions in these docs

@@ -17,7 +17,7 @@ stops and the plugin is disabled.
 | Event | Fires when | Payload |
 |---|---|---|
 | `track_changed` | the current track or episode changes | the track table below |
-| `playback_changed` | playback starts, pauses, or stops | `playing`, `position_ms` |
+| `playback_changed` | playback starts, pauses, or stops | `playing`, `position_ms`, `source`, `this_device` |
 | `position` | about every 250 ms while playing | `position_ms`, `duration_ms` |
 | `queue_changed` | the queue's contents change | `count` |
 | `lyrics_loaded` | lyrics for the current track are available | `uri`, `synced`, `instrumental`, `lines` |
@@ -55,7 +55,13 @@ end)
 ## `playback_changed`
 
 `playing` is the new state; `position_ms` the position then (0 when nothing
-plays any more).
+plays any more). `source` is `"local"` when Spotifast itself asked for the
+change (a button, shortcut, media key, plugin or the DJ) and `"remote"` for
+any other cause, such as another Spotify client or an app that controls
+Spotify through its Web API. `this_device` is true when playback is on this
+computer, through the built-in player or Soloist, and false when another
+device plays. The events a starting plugin gets for the current state always
+say `"local"`.
 
 ```lua
 spotifast.on("playback_changed", function(state)

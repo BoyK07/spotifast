@@ -601,6 +601,7 @@ fn shipped_plugins_folder_loads_the_starter_set_and_nothing_else() {
         [
             "cover-backdrop",
             "hide-milkdrop",
+            "keep-playing",
             "lumen-lyrics",
             "mini-lyrics",
             "nvidia-resize-fix",
@@ -980,6 +981,7 @@ fn full_observation() -> Observation {
         },
         window: Window::Mini,
         dj: DjView::default(),
+        provenance: Provenance::default(),
     }
 }
 
@@ -1455,8 +1457,152 @@ fn playback_changed_payload_keeps_its_shape() {
     let notices = host.tick(seen(Some(track("u", "T", true))));
     assert_eq!(
         messages(notices),
-        ["playback_changed:playing=true,position_ms=0"]
+        ["playback_changed:playing=true,position_ms=0,source=remote,this_device=false"]
     );
+}
+
+fn observed_with(now: Snapshot, last_local_control: Option<std::time::Instant>) -> Observation {
+    Observation {
+        now: Some(now),
+        provenance: Provenance {
+            last_local_control,
+            on_this_device: true,
+            engine: "librespot",
+        },
+        ..Observation::default()
+    }
+}
+
+fn song(playing: bool, position_ms: u32) -> Snapshot {
+    Snapshot {
+        position_ms,
+        duration_ms: 300_000,
+        ..track("spotify:track:1", "T", playing)
+    }
+}
+
+#[test]
+fn playback_change_names_its_source_by_when_the_app_last_sent_a_command() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["playback_changed"]);
+    let start = std::time::Instant::now();
+    host.tick_at(observed_with(song(true, 0), None), start);
+    let own = host.tick_at(
+        observed_with(song(false, 500), Some(start)),
+        start + ms(900),
+    );
+    assert_eq!(
+        messages(own),
+        ["playback_changed:playing=false,position_ms=500,source=local,this_device=true"]
+    );
+    host.tick_at(
+        observed_with(song(true, 500), Some(start)),
+        start + ms(1000),
+    );
+    let late = host.tick_at(
+        observed_with(song(false, 900), Some(start)),
+        start + ms(60_000),
+    );
+    assert_eq!(
+        messages(late),
+        ["playback_changed:playing=false,position_ms=900,source=remote,this_device=true"]
+    );
+}
+
+#[test]
+fn a_stop_with_no_song_reports_its_source_too() {
+    let root = temp_root();
+    let mut host = probing_host(&root, &["playback_changed"]);
+    let start = std::time::Instant::now();
+    host.tick_at(observed_with(song(true, 0), None), start);
+    let stopped = host.tick_at(Observation::default(), start + ms(100));
+    assert_eq!(
+        messages(stopped),
+        ["playback_changed:playing=false,position_ms=0,source=remote,this_device=false"]
+    );
+}
+
+fn keep_playing_host(root: &Path) -> PluginHost {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/keep-playing");
+    for file in ["plugin.toml", "main.lua"] {
+        write(
+            root,
+            "keep-playing",
+            file,
+            &std::fs::read_to_string(shipped.join(file)).expect("shipped file"),
+        );
+    }
+    host_for(root)
+}
+
+#[test]
+fn keep_playing_resumes_after_a_remote_pause_only() {
+    let root = temp_root();
+    let mut host = keep_playing_host(&root);
+    let start = std::time::Instant::now();
+    host.tick_at(observed_with(song(true, 1000), None), start);
+    assert!(host.take_controls().is_empty());
+
+    host.tick_at(
+        observed_with(song(false, 31_000), Some(start)),
+        start + ms(60_000),
+    );
+    assert_eq!(host.take_controls(), [Control::TogglePlay], "remote pause");
+
+    host.tick_at(observed_with(song(true, 31_000), None), start + ms(61_000));
+    let own = start + ms(120_000);
+    host.tick_at(observed_with(song(false, 91_000), Some(own)), own + ms(100));
+    assert!(host.take_controls().is_empty(), "own pause stays paused");
+}
+
+#[test]
+fn keep_playing_respects_a_second_remote_pause_within_ten_seconds() {
+    let root = temp_root();
+    let mut host = keep_playing_host(&root);
+    let start = std::time::Instant::now();
+    host.tick_at(observed_with(song(true, 1000), None), start);
+    host.tick_at(observed_with(song(false, 31_000), None), start + ms(60_000));
+    assert_eq!(host.take_controls(), [Control::TogglePlay]);
+    host.tick_at(observed_with(song(true, 31_000), None), start + ms(61_000));
+    host.tick_at(observed_with(song(false, 36_000), None), start + ms(66_000));
+    assert!(host.take_controls().is_empty(), "second pause is respected");
+
+    // Played on afterwards, a later outside pause is answered again.
+    host.tick_at(observed_with(song(true, 36_000), None), start + ms(70_000));
+    host.tick_at(
+        observed_with(song(false, 96_000), None),
+        start + ms(130_000),
+    );
+    assert_eq!(host.take_controls(), [Control::TogglePlay]);
+}
+
+#[test]
+fn keep_playing_leaves_other_devices_and_finished_songs_alone() {
+    let root = temp_root();
+    let mut host = keep_playing_host(&root);
+    let start = std::time::Instant::now();
+    let elsewhere = |now: Snapshot| Observation {
+        provenance: Provenance {
+            on_this_device: false,
+            engine: "device",
+            ..Provenance::default()
+        },
+        ..seen(Some(now))
+    };
+    host.tick_at(elsewhere(song(true, 1000)), start);
+    host.tick_at(elsewhere(song(false, 5000)), start + ms(5000));
+    assert!(host.take_controls().is_empty(), "phone pause is not ours");
+
+    host.tick_at(observed_with(song(true, 290_000), None), start + ms(6000));
+    host.tick_at(
+        observed_with(song(false, 299_000), None),
+        start + ms(15_000),
+    );
+    assert!(host.take_controls().is_empty(), "the song ended");
+
+    host.tick_at(observed_with(song(true, 1000), None), start + ms(16_000));
+    host.tick_at(Observation::default(), start + ms(17_000));
+    assert!(host.take_controls().is_empty(), "nothing is loaded");
 }
 
 #[test]

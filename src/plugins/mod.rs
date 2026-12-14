@@ -60,7 +60,9 @@ pub use location::{plugins_dir, starter_dir, state_file, storage_dir};
 pub use manifest::{API_VERSION, Manifest, Permissions, Setting, SettingKind};
 pub use market::plugins_page;
 pub use permissions::Approval;
-pub use player::{Control, LyricLine, LyricsView, Observation, QueueItem, Repeat, Theme, Window};
+pub use player::{
+    Control, LyricLine, LyricsView, Observation, Provenance, QueueItem, Repeat, Theme, Window,
+};
 
 use crate::api::models::PlayableItem;
 use crate::app::{App, NowPlaying};
@@ -279,6 +281,12 @@ fn observe(app: &mut App) -> Observation {
         lyrics_shift_ms: app.lyrics_shift_ms(playing),
         ..Snapshot::from(playing)
     });
+    let engine = match &playing {
+        Some(now) if now.local => "librespot",
+        _ if app.targets_own_soloist() => "soloist",
+        Some(_) => "device",
+        None => "none",
+    };
     Observation {
         now,
         queue,
@@ -289,6 +297,11 @@ fn observe(app: &mut App) -> Observation {
             colors,
         },
         dj: app.dj_view(),
+        provenance: Provenance {
+            last_local_control: app.backend.last_control(),
+            on_this_device: matches!(engine, "librespot" | "soloist"),
+            engine,
+        },
         window: if app.settings.winamp_window {
             Window::Mini
         } else {
