@@ -143,9 +143,13 @@ pub fn payload(lua: &Lua, event: &Event) -> mlua::Result<Table> {
         Event::PlaybackChanged {
             playing,
             position_ms,
+            source,
+            this_device,
         } => {
             table.set("playing", *playing)?;
             table.set("position_ms", *position_ms)?;
+            table.set("source", source.as_str())?;
+            table.set("this_device", *this_device)?;
         }
         Event::Position {
             position_ms,

@@ -1,0 +1,7 @@
+id = "keep-playing"
+name = "Keep Playing"
+version = "1.0.0"
+author = "BoyK07"
+description = "Resumes playback at once when something outside Spotifast pauses it, for example Discord pausing Spotify while you talk. Pauses from Spotifast itself are left alone, and so is a second pause from outside within 10 seconds of resuming, so you can still pause from your phone by pressing twice."
+api_version = 1
+entry = "main.lua"

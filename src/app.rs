@@ -28342,6 +28342,31 @@ entry = \"main.lua\"
     }
 
     #[test]
+    fn only_commands_that_move_playback_count_as_the_apps_own_control() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_dj_plugin(false);
+        app.local_ready = true;
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:a".into(),
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        assert!(app.backend.last_control().is_none());
+        app.backend.player(PlayerCommand::Volume(40));
+        assert!(
+            app.backend.last_control().is_none(),
+            "volume is not a pause"
+        );
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(matches!(
+            app.backend.take_player_commands().as_slice(),
+            [PlayerCommand::Volume(40), PlayerCommand::Toggle]
+        ));
+        assert!(app.backend.last_control().is_some());
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn the_dj_cover_loads_from_the_binary_and_stays_off_the_network() {
         let ctx = egui::Context::default();
         let mut app = app_with_dj_plugin(true);

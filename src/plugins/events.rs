@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::player::{LyricsView, Observation, Repeat, Theme, Window};
+use super::player::{LyricsView, Observation, Provenance, Repeat, Theme, Window};
 
 /// The part of the now-playing state plugins see.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +25,32 @@ pub struct Snapshot {
     pub device: Option<String>,
 }
 
+/// Who started a change of playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// This app asked for it: a button, shortcut, media key, plugin or the DJ.
+    Local,
+    /// Anything else: another Spotify client, or Spotify's own servers.
+    Remote,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     TrackChanged(Snapshot),
     PlaybackChanged {
         playing: bool,
         position_ms: u32,
+        source: Source,
+        this_device: bool,
     },
     Position {
         position_ms: u32,
@@ -93,6 +113,8 @@ pub fn replay(observed: &Observation) -> Vec<Event> {
             events.push(Event::PlaybackChanged {
                 playing: true,
                 position_ms: now.position_ms,
+                source: Source::Local,
+                this_device: observed.provenance.on_this_device,
             });
         }
     }
@@ -105,6 +127,17 @@ pub fn replay(observed: &Observation) -> Vec<Event> {
         });
     }
     events
+}
+
+/// How long after the app sent a playback command a change still counts as
+/// its own doing: the answer comes back from the player or Spotify's servers.
+const LOCAL_CONTROL_WINDOW: Duration = Duration::from_secs(7);
+
+fn source_of(provenance: &Provenance, at: Instant) -> Source {
+    match provenance.last_local_control {
+        Some(sent) if at.saturating_duration_since(sent) <= LOCAL_CONTROL_WINDOW => Source::Local,
+        _ => Source::Remote,
+    }
 }
 
 /// Default spacing of `position` events, about four per second.
@@ -147,7 +180,7 @@ impl EventTracker {
     }
 
     pub fn update(&mut self, observed: &Observation, at: Instant) -> Vec<Event> {
-        let mut events = self.update_playback(observed.now.as_ref(), at);
+        let mut events = self.update_playback(observed, at);
         self.update_queue(observed, &mut events);
         self.update_lyrics(observed.lyrics.as_ref(), &mut events);
         if let Some(previous) = self.theme.replace(observed.theme.clone())
@@ -165,14 +198,18 @@ impl EventTracker {
         events
     }
 
-    fn update_playback(&mut self, now: Option<&Snapshot>, at: Instant) -> Vec<Event> {
+    fn update_playback(&mut self, observed: &Observation, at: Instant) -> Vec<Event> {
         let mut events = Vec::new();
-        let Some(now) = now else {
+        let provenance = &observed.provenance;
+        let source = source_of(provenance, at);
+        let Some(now) = observed.now.as_ref() else {
             self.last_position = None;
             if std::mem::take(&mut self.playing) {
                 events.push(Event::PlaybackChanged {
                     playing: false,
                     position_ms: 0,
+                    source,
+                    this_device: provenance.on_this_device,
                 });
             }
             return events;
@@ -183,9 +220,21 @@ impl EventTracker {
         }
         if self.playing != now.playing {
             self.playing = now.playing;
+            if !now.playing && source == Source::Remote {
+                log::info!(
+                    "playback paused from outside Spotifast: engine={} on_this_device={} \
+                     device={} track={}",
+                    provenance.engine,
+                    provenance.on_this_device,
+                    now.device.as_deref().unwrap_or("this computer"),
+                    now.uri,
+                );
+            }
             events.push(Event::PlaybackChanged {
                 playing: now.playing,
                 position_ms: now.position_ms,
+                source,
+                this_device: provenance.on_this_device,
             });
         }
         if !now.playing {

@@ -91,6 +91,20 @@ pub struct Theme {
     pub colors: Vec<(&'static str, [u8; 4])>,
 }
 
+/// What the app knows about who is behind a change of playback.
+#[derive(Clone, Debug, Default)]
+pub struct Provenance {
+    /// When the app itself last sent a command that starts, pauses or moves
+    /// playback. A change shortly after that is its own doing.
+    pub last_local_control: Option<Instant>,
+    /// Whether playback is on this computer: the built-in player or the
+    /// Soloist this app runs.
+    pub on_this_device: bool,
+    /// Which player carries playback: `librespot`, `soloist` or `device`
+    /// for another Connect device.
+    pub engine: &'static str,
+}
+
 /// Everything plugins can see, as of one tick.
 #[derive(Clone, Debug, Default)]
 pub struct Observation {
@@ -102,6 +116,7 @@ pub struct Observation {
     pub theme: Theme,
     pub window: Window,
     pub dj: super::dj::View,
+    pub provenance: Provenance,
 }
 
 /// A request to the player. The app maps each onto an existing action.
