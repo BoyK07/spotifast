@@ -305,7 +305,7 @@ local function lyrics(ui, painter, info, track, o)
   o.track = track
   if model.kind == "static" then o.size = clamp(o.size * 0.8, 10, 30) end
   local moving, calm, soon = stage:draw(ui, painter, info, o)
-  if mode == "word" and source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
+  if mode == "word" and o.h >= 90 and source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
     spotifast.request_repaint(1 / fps)
@@ -366,11 +366,11 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 120, min_height = 60 
     painter:text(inset, inset + side + caption * 0.35, title, { size = caption, weight = "semibold", color = white(0.9) })
     local from = inset + side + inset * 0.9
     local bar_width = width - from - inset * 0.6
-    lyrics(ui, painter, with_bar and over_bar(info, from, bar_width) and quiet(info) or info, track, {
+    lyrics(ui, painter, with_bar and bar_width >= 140 and over_bar(info, from, bar_width) and quiet(info) or info, track, {
       x = from, y = 0, w = width - from, h = height, left = 0, right = inset * 0.6,
       size = text_size, middle = height * 0.46, soft = soft,
     })
-    if with_bar then transport(ui, painter, info, track, from, bar_width, reveal) end
+    if with_bar and bar_width >= 140 then transport(ui, painter, info, track, from, bar_width, reveal) end
   elseif layout == "narrow" then
     -- Narrow or tall: the cover and the song in a strip on top, the lyrics
     -- under it.
