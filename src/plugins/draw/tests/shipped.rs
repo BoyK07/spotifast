@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{app_from, failure, run_frame_sized, toasted, write_plugin};
+use super::{app_from, failure, run_frame_rect, run_frame_sized, toasted, write_plugin};
 
 fn shipped(plugin: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -300,24 +300,41 @@ fn shipped_lyric_libraries_fill_by_word_or_by_line_as_asked() {
 }
 
 #[test]
-fn shipped_lyrics_pip_draws_wide_and_tall_windows_without_failing() {
-    for width in [1400.0, 500.0] {
+fn shipped_lyrics_pip_draws_every_size_down_to_the_smallest_window_without_failing() {
+    let sizes = [
+        (1400.0, 700.0),
+        (500.0, 700.0),
+        (400.0, 160.0),
+        (240.0, 96.0),
+        (200.0, 120.0),
+        (160.0, 90.0),
+        (120.0, 60.0),
+        (120.0, 300.0),
+    ];
+    for (width, height) in sizes {
+        let size = egui::vec2(width, height);
         let (mut app, ctx) = app_from(|plugins| {
             copy_dir(&shipped("pip-lyrics"), &plugins.join("pip-lyrics"));
         });
         app.lyrics_uri = app.now_playing().map(|now| now.uri);
         app.lyrics = crate::model::Loadable::Loaded(Some(sung_lines()));
-        run_frame_sized(&mut app, &ctx, Some(0.5), false, width);
+        run_frame_rect(&mut app, &ctx, Some(0.5), false, size, Vec::new());
         app.plugins.press_button("pip-lyrics", 0);
-        run_frame_sized(&mut app, &ctx, Some(0.8), false, width);
+        run_frame_rect(&mut app, &ctx, Some(0.8), false, size, Vec::new());
         crate::plugins::pip_attached(&mut app, true);
         assert!(crate::plugins::pip_window(&app), "the button opens it");
+        let over = egui::Event::PointerMoved(egui::pos2(width / 2.0, height / 2.0));
         for frame in 0..10 {
             let time = 1.0 + f64::from(frame) * 0.5;
-            run_frame_sized(&mut app, &ctx, Some(time), false, width);
+            let events = if frame >= 5 {
+                vec![over.clone()]
+            } else {
+                vec![]
+            };
+            run_frame_rect(&mut app, &ctx, Some(time), false, size, events);
         }
-        assert_eq!(failure(&app, "pip-lyrics"), None, "{width}");
-        assert!(crate::plugins::pip_window(&app), "{width}");
+        assert_eq!(failure(&app, "pip-lyrics"), None, "{width}x{height}");
+        assert!(crate::plugins::pip_window(&app), "{width}x{height}");
     }
 }
 

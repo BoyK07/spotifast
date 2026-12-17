@@ -95,6 +95,24 @@ fn run_frame_sized(
     minimized: bool,
     width: f32,
 ) -> Shown {
+    run_frame_rect(
+        app,
+        ctx,
+        time,
+        minimized,
+        egui::vec2(width, 700.0),
+        Vec::new(),
+    )
+}
+
+fn run_frame_rect(
+    app: &mut App,
+    ctx: &egui::Context,
+    time: Option<f64>,
+    minimized: bool,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> Shown {
     let mut viewports = egui::ViewportIdMap::default();
     viewports.insert(
         egui::ViewportId::ROOT,
@@ -105,12 +123,10 @@ fn run_frame_sized(
     );
     let mut output = ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, 700.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             time,
             viewports,
+            events,
             ..Default::default()
         },
         |ui| app.frame_ui(ui),
