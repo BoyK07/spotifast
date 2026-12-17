@@ -347,7 +347,7 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 120, min_height = 60 
   if wide then
     layout = side >= 44 and width - (inset + side + inset * 0.9) - inset * 0.6 >= 96 and "wide" or "lyrics"
   else
-    layout = width >= 160 and height - top >= 64 and "narrow" or "lyrics"
+    layout = width >= 200 and height - top >= 64 and "narrow" or "lyrics"
   end
 
   -- Sizes under the original minimum window scale the smallest text down.
