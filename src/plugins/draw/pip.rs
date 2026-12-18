@@ -161,6 +161,12 @@ pub fn pip_window(app: &App) -> bool {
     app.plugins.pip.native.is_some()
 }
 
+/// Makes the app think its native window is the picture-in-picture window.
+#[cfg(test)]
+pub fn pretend_pip_window(app: &mut App) {
+    app.plugins.pip.native = Some(("test".to_owned(), PipOptions::default()));
+}
+
 /// The window to open instead of the main or mini window, while a plugin's
 /// picture-in-picture is open: its remembered size and position, so it
 /// opens where it was without moving after the first frame.

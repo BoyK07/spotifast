@@ -33,6 +33,14 @@ local function ellipsize(painter, value, size, weight, limit)
   return value:sub(1, cut - 1) .. "..."
 end
 
+-- `value` at `size`, made smaller (down to `least`) and then cut short so it
+-- fits in `limit`.
+local function fit(painter, value, size, weight, limit, least)
+  local width = painter:text_size(value, size, weight)
+  if width > limit then size = max(least, size * limit / width) end
+  return ellipsize(painter, value, size, weight, limit), size
+end
+
 local function pause_sign(painter, x, y, size, colour)
   local bar = size * 0.3
   painter:rect(x - size / 2, y - size / 2, bar, size, colour, 2)
@@ -236,7 +244,8 @@ end
 local function close_button(ui, painter, info, strength)
   if strength < 0.02 then return end
   local size = 18
-  local x, y = info.width - size - 6, 6
+  local margin = info.height < 80 and 4 or 6
+  local x, y = info.width - size - margin, margin
   local hovered, clicked = ui:hit(x, y, size, size)
   painter:circle(x + size / 2, y + size / 2, size / 2, string.format("#000000%02x", math.floor((hovered and 150 or 90) * strength)))
   local arm = size * 0.2
@@ -285,17 +294,18 @@ local function lyrics(ui, painter, info, track, o)
       end
       spotifast.request_repaint(CALM_PACE)
     else
-      local size = clamp(o.w * 0.06, 11, 18)
-      local line = why == "instrumental" and "Instrumental" or "No lyrics for this song yet"
+      local line, size = fit(painter,
+        why == "instrumental" and "Instrumental" or "No lyrics for this song yet",
+        clamp(o.w * 0.06, 11, 18), "bold", o.w - 16, 9)
       painter:text(middle_x, middle_y - size * 0.6, line,
         { size = size, weight = "bold", align = "center", color = white(0.8) })
     end
     return
   end
   o.track = track
-  if model.kind == "static" then o.size = clamp(o.size * 0.8, 12, 30) end
+  if model.kind == "static" then o.size = clamp(o.size * 0.8, 10, 30) end
   local moving, calm, soon = stage:draw(ui, painter, info, o)
-  if mode == "word" and source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
+  if mode == "word" and o.h >= 90 and source.blocked() then offline_hint(painter, o.x + o.left, o.y + o.h, o.w - o.left - o.right) end
   if soon and soon < 0.3 then spotifast.request_repaint(soon) end
   if moving then
     spotifast.request_repaint(1 / fps)
@@ -304,7 +314,7 @@ local function lyrics(ui, painter, info, track, o)
   end
 end
 
-spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 }, function(ui, painter, info)
+spotifast.pip.set({ width = 400, height = 160, min_width = 120, min_height = 60 }, function(ui, painter, info)
   local width, height = info.width, info.height
   local track = spotifast.now_playing()
   ui:allocate(width, height)
@@ -317,19 +327,38 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 
   reveal = approach(reveal, goal, clamp(info.dt or 0, 0, 0.1), 0.2)
   if reveal ~= goal then spotifast.request_repaint(1 / fps) end
   if not track then
-    painter:text(width / 2, height / 2 - 8, "Nothing playing",
-      { size = 14, weight = "bold", align = "center", color = white(0.8) })
+    local line, size = fit(painter, "Nothing playing", 14, "bold", width - 16, 9)
+    painter:text(width / 2, height / 2 - size * 0.57, line,
+      { size = size, weight = "bold", align = "center", color = white(0.8) })
     close_button(ui, painter, info, reveal)
     return
   end
 
-  local text_size = clamp(min(max(27.2, width * 0.055), height * 0.115, width * 0.08), 15, 41.6)
+  local wide = width >= height * 1.55
+  local inset = wide and clamp(height * 0.09, 8, 26) or clamp(height * 0.06, 10, 28)
+  local caption = clamp(height * 0.085, 10, 16)
+  local side = height - 2 * inset - caption * 1.5
+  local strip = clamp(min(height * 0.15, width * 0.22), 46, 96)
+  local top = inset + strip + inset * 0.5
+
+  -- The cover only stays while the lyrics keep a usable space beside or
+  -- under it; below that the lyrics have the whole window.
+  local layout
+  if wide then
+    layout = side >= 44 and width - (inset + side + inset * 0.9) - inset * 0.6 >= 96 and "wide" or "lyrics"
+  else
+    layout = width >= 200 and height - top >= 64 and "narrow" or "lyrics"
+  end
+
+  -- Sizes under the original minimum window scale the smallest text down.
+  local floor = clamp(min(height / 96, width / 240) * 15, 11, 15)
+  local share = layout == "lyrics" and 0.14 or 0.115
+  local text_size = clamp(min(max(27.2, width * 0.055), height * share, width * 0.08), floor, 41.6)
   local soft = { min(10, height * 0.05), min(36, height * 0.2) }
-  if width >= height * 1.55 then
+  local with_bar = height >= 90
+
+  if layout == "wide" then
     -- Wide: the cover on the left with the song under it, the lyrics beside.
-    local inset = clamp(height * 0.09, 8, 26)
-    local caption = clamp(height * 0.085, 10, 16)
-    local side = height - 2 * inset - caption * 1.5
     painter:shadow(inset, inset, side, side, { radius = side * 0.04, blur = 14, y = 5, color = "#00000050" })
     if track.art_url then painter:image(track.art_url, inset, inset, side, side, { radius = side * 0.04 }) end
     controls(ui, painter, track, inset, inset, side, reveal)
@@ -337,16 +366,14 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 
     painter:text(inset, inset + side + caption * 0.35, title, { size = caption, weight = "semibold", color = white(0.9) })
     local from = inset + side + inset * 0.9
     local bar_width = width - from - inset * 0.6
-    lyrics(ui, painter, over_bar(info, from, bar_width) and quiet(info) or info, track, {
+    lyrics(ui, painter, with_bar and bar_width >= 140 and over_bar(info, from, bar_width) and quiet(info) or info, track, {
       x = from, y = 0, w = width - from, h = height, left = 0, right = inset * 0.6,
       size = text_size, middle = height * 0.46, soft = soft,
     })
-    transport(ui, painter, info, track, from, bar_width, reveal)
-  else
+    if with_bar and bar_width >= 140 then transport(ui, painter, info, track, from, bar_width, reveal) end
+  elseif layout == "narrow" then
     -- Narrow or tall: the cover and the song in a strip on top, the lyrics
     -- under it.
-    local inset = clamp(height * 0.06, 10, 28)
-    local strip = clamp(min(height * 0.15, width * 0.22), 46, 96)
     painter:shadow(inset, inset, strip, strip, { radius = strip * 0.06, blur = 12, y = 4, color = "#00000050" })
     if track.art_url then painter:image(track.art_url, inset, inset, strip, strip, { radius = strip * 0.06 }) end
     controls(ui, painter, track, inset, inset, strip, reveal)
@@ -358,13 +385,22 @@ spotifast.pip.set({ width = 400, height = 160, min_width = 240, min_height = 96 
     painter:text(beside, inset + strip * 0.16 + title_size * 1.3,
       ellipsize(painter, table.concat(track.artists or {}, ", "), artist_size, "regular", room),
       { size = artist_size, weight = "regular", color = white(0.7) })
-    local top = inset + strip + inset * 0.5
     local area = height - top
     lyrics(ui, painter, over_bar(info, inset, width - 2 * inset) and quiet(info) or info, track, {
       x = 0, y = top, w = width, h = area, left = inset, right = inset * 0.5,
       size = text_size, middle = min(area * 0.4, area / 2), soft = soft,
     })
     transport(ui, painter, info, track, inset, width - 2 * inset, reveal)
+  else
+    -- Small: only the lyrics, with the play bar when it fits.
+    local edge = clamp(min(width, height) * 0.1, 6, 20)
+    local bar_width = width - 2 * edge
+    local with_transport = with_bar and bar_width >= 140
+    lyrics(ui, painter, with_transport and over_bar(info, edge, bar_width) and quiet(info) or info, track, {
+      x = 0, y = 0, w = width, h = height, left = edge, right = edge,
+      size = text_size, middle = height * 0.46, soft = soft,
+    })
+    if with_transport then transport(ui, painter, info, track, edge, bar_width, reveal) end
   end
   close_button(ui, painter, info, reveal)
 end)

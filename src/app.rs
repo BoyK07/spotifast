@@ -15921,13 +15921,15 @@ impl App {
     /// it far under it, as Windows does when the monitor it was on goes away
     /// (#704). Once for each size the system leaves it at, so a window the
     /// system keeps that small is not asked again every frame. Not for the
-    /// mini player, which sizes itself, nor a window that is minimized,
+    /// mini player or a plugin's picture-in-picture window, which size
+    /// themselves, nor a window that is minimized,
     /// maximized, full screen or switching to the other one.
     #[cfg(any(windows, test))]
     fn refit_undersized_window(&mut self, ctx: &egui::Context) {
         if self.window_hidden
             || self.switch_intent
             || self.settings.winamp_window
+            || crate::plugins::pip_window(self)
             || self.lyrics_fullscreen.is_some()
             || self.lyrics_fullscreen_restoring.is_some()
             || crate::window::fixed_size()
@@ -30758,6 +30760,11 @@ entry = \"main.lua\"
         assert_eq!(frame(&ctx, &mut app, tiny, true), []);
         app.settings.winamp_window = true;
         assert_eq!(frame(&ctx, &mut app, tiny, false), []);
+        app.settings.winamp_window = false;
+        assert_eq!(frame(&ctx, &mut app, tiny, false), [min]);
+        crate::plugins::pretend_pip_window(&mut app);
+        let ctx = egui::Context::default();
+        assert_eq!(frame(&ctx, &mut app, egui::vec2(200.0, 100.0), false), []);
         app.backend.shutdown();
     }
 
