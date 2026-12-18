@@ -44,6 +44,8 @@ mod tests;
 
 pub use catalog::{CatalogEntry, Status as CatalogStatus};
 pub use dj::View as DjView;
+#[cfg(test)]
+pub use draw::pretend_pip_window;
 pub use draw::{
     MiniSkin, PipWindow, Slot, SlotOpen, backdrop, mini_window, mini_windows_drawn, overlay, page,
     panel, pip, pip_attached, pip_clear_color, pip_sync, pip_wanted, pip_window,

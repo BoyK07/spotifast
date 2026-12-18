@@ -34,6 +34,8 @@ use mlua::{Function, Lua, Table};
 use super::player::Link;
 
 pub use hook::{SlotOpen, slot_begin, slot_end, slot_replaced};
+#[cfg(test)]
+pub use pip::pretend_pip_window;
 pub use pip::{
     PipOptions, PipShown, PipWindow, pip, pip_attached, pip_clear_color, pip_sync, pip_wanted,
     pip_window, remember_pip_geometry,
