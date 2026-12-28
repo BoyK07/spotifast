@@ -824,13 +824,20 @@ fn bar_node(tree: &TreeUpdate, label: &str) -> Option<egui::accesskit::Rect> {
         .map(|(_, bounds)| bounds)
 }
 
+/// The mini player's button, by its accessible name on this platform.
+const MINI_PLAYER: &str = if cfg!(target_os = "macos") {
+    "Mini player (Cmd+Shift+M)"
+} else {
+    "Mini player (Ctrl+M)"
+};
+
 /// The bar's right-hand controls, by accessible name.
 const EXTRAS: [&str; 6] = [
     "Volume (%)",
     "Connect to a device",
     "Queue",
     "Lyrics",
-    "Listening activity",
+    MINI_PLAYER,
     "Full screen lyrics",
 ];
 
@@ -911,7 +918,7 @@ fn what_leaves_the_bar_is_in_the_more_menu() {
         "Connect to a device",
         "Queue",
         "Lyrics",
-        "Listening activity",
+        MINI_PLAYER,
         "Full screen lyrics",
         "AAA",
         "BBB",
@@ -933,10 +940,10 @@ fn what_leaves_the_bar_is_in_the_more_menu() {
         }
         // Whatever stays implies that everything ranked above it stays too.
         let by_rank = [
+            MINI_PLAYER,
             "Full screen lyrics",
             "AAA",
             "BBB",
-            "Listening activity",
             "Queue",
             "CCC",
             "Lyrics",
