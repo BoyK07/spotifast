@@ -540,14 +540,14 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         .soloist_stream(&now.uri)
         .filter(|_| app.settings.developer_mode)
         .map(|stream| {
-        let colour = if stream.lossless() {
-            palette.accent
-        } else {
-            palette.secondary
-        };
-        let detail = stream_detail(app.locale, stream, app.settings.soloist_normalize);
-        (stream.label(), colour, detail)
-    });
+            let colour = if stream.lossless() {
+                palette.accent
+            } else {
+                palette.secondary
+            };
+            let detail = stream_detail(app.locale, stream, app.settings.soloist_normalize);
+            (stream.label(), colour, detail)
+        });
     let format_font = theme::medium(12.0);
     let displayed_text_width: f32 = {
         let title =

@@ -286,9 +286,7 @@ fn repaint_while_filling(
     let next_line = next
         .filter(|line| !line.words.is_empty())
         .and(next_at)
-        .map(|at| {
-            std::time::Duration::from_millis(u64::from(at.saturating_sub(position_ms)) + 1)
-        });
+        .map(|at| std::time::Duration::from_millis(u64::from(at.saturating_sub(position_ms)) + 1));
     if let Some(wait) = [filling, next_line].into_iter().flatten().min() {
         ctx.request_repaint_after(wait);
     }
@@ -664,7 +662,15 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     crate::autoscroll::lyrics(ui, scroll.id);
-    repaint_while_filling(ui.ctx(), app, &now, &lyrics, position_ms, active, sung_in_view);
+    repaint_while_filling(
+        ui.ctx(),
+        app,
+        &now,
+        &lyrics,
+        position_ms,
+        active,
+        sung_in_view,
+    );
     // Scrolling by hand means the reader wants to look elsewhere; the
     // Follow button in the header picks the song back up.
     if ui.rect_contains_pointer(scroll.inner_rect)
@@ -1588,7 +1594,15 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 next - position_ms,
             )));
     }
-    repaint_while_filling(ui.ctx(), app, &now, &lyrics, position_ms, active, sung_in_view);
+    repaint_while_filling(
+        ui.ctx(),
+        app,
+        &now,
+        &lyrics,
+        position_ms,
+        active,
+        sung_in_view,
+    );
 }
 
 #[cfg(test)]
