@@ -61,6 +61,7 @@ fn preview_hero(app: &mut App, ui: &mut egui::Ui, id: &str) {
             liked: false,
             kind,
             title: &name,
+            album_uri: None,
             description: None,
             byline: Vec::new(),
             byline_tooltip: None,
@@ -127,6 +128,7 @@ fn loaded(app: &mut App, ui: &mut egui::Ui, id: &str, profile: &ProfileView) {
             liked: false,
             kind,
             title: &name,
+            album_uri: None,
             description: None,
             byline,
             byline_tooltip: None,
@@ -148,6 +150,7 @@ fn loaded(app: &mut App, ui: &mut egui::Ui, id: &str, profile: &ProfileView) {
         widgets::shelf(
             ui,
             &palette,
+            locale,
             "profile-playlists",
             &gettext(locale, "Public playlists"),
             |ui| {
@@ -270,7 +273,7 @@ fn artist_shelf(app: &mut App, ui: &mut egui::Ui, id: &str, title: &str, artists
         return;
     }
     let palette = app.palette;
-    widgets::shelf(ui, &palette, id, title, |ui| {
+    widgets::shelf(ui, &palette, app.locale, id, title, |ui| {
         for artist in artists.iter().take(SHELF_ARTISTS) {
             let context_here = app.playing_context_uri().as_deref() == Some(artist.uri.as_str());
             let playing_here = context_here && app.believed_playing();

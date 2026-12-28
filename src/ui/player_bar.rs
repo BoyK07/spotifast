@@ -71,26 +71,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // Its empty space is the visualizer's control, as Winamp's
             // visualizer was: a click moves to the next mode. The controls
             // drawn after it take their own clicks.
-            if app.settings.player_bar_vis_click && app.visualizers_available() {
-                let empty = ui.interact(
-                    behind,
-                    ui.scope_id().with("player-bar-visualizer"),
-                    Sense::click(),
-                );
-                // An open tooltip stays while the pointer is inside its widget's
-                // rect, and this one spans the bar: offer it only while the empty
-                // space itself is hovered, not the controls over it.
-                let empty = if empty.hovered() {
-                    empty.on_hover_text_at_pointer(gettext(
-                        app.locale,
-                        "Click to change the visualizer",
-                    ))
-                } else {
-                    empty
-                };
-                if empty.clicked() {
-                    app.actions.push(Action::CyclePlayerBarVis);
-                }
+            let empty =
+                (app.settings.player_bar_vis_click && app.visualizers_available()).then(|| {
+                    ui.interact(
+                        behind,
+                        ui.scope_id().with("player-bar-visualizer"),
+                        Sense::click(),
+                    )
+                });
+            if empty.as_ref().is_some_and(egui::Response::clicked) {
+                app.actions.push(Action::CyclePlayerBarVis);
             }
             ui.painter().hline(
                 rect.x_range(),
@@ -125,6 +115,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             let transport_right = center.center().x + transport_width() / 2.0;
             extras(app, &mut right_ui, now.as_ref(), transport_right);
+            // An open tooltip stays while the pointer is inside its widget's
+            // rect, and this one spans the bar: offer it only while the empty
+            // space itself is hovered, not the controls over it.
+            if let Some(empty) = empty
+                && empty.hovered()
+            {
+                empty.on_hover_text_at_pointer(gettext(
+                    app.locale,
+                    "Click to change the visualizer",
+                ));
+            }
             crate::plugins::slot_end(ui, slot);
         });
 }
@@ -532,6 +533,22 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     let heart_width = if now.is_episode { 0.0 } else { 42.0 };
     let text_left = cover_rect.right() + 12.0;
     let text_width = (region.right() - text_left - heart_width).max(40.0);
+    // What Soloist reports for the song, on a line of its own under the
+    // artist, as Spotify's Lossless is. Without it the two lines stay centred.
+    // Like the other technical details, only in developer mode.
+    let format = app
+        .soloist_stream(&now.uri)
+        .filter(|_| app.settings.developer_mode)
+        .map(|stream| {
+        let colour = if stream.lossless() {
+            palette.accent
+        } else {
+            palette.secondary
+        };
+        let detail = stream_detail(app.locale, stream, app.settings.soloist_normalize);
+        (stream.label(), colour, detail)
+    });
+    let format_font = theme::medium(12.0);
     let displayed_text_width: f32 = {
         let title =
             ui.painter()
@@ -541,9 +558,24 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
             theme::regular(12.0),
             palette.secondary,
         );
-        title.size().x.max(subtitle.size().x).min(text_width)
+        let format = format.as_ref().map_or(0.0, |(label, colour, _)| {
+            ui.painter()
+                .layout_no_wrap(label.clone(), format_font.clone(), *colour)
+                .size()
+                .x
+        });
+        title
+            .size()
+            .x
+            .max(subtitle.size().x)
+            .max(format)
+            .min(text_width)
     };
-    let info_rect = Rect::from_min_size(pos2(text_left, cy - 18.0), vec2(text_width, 36.0));
+    let text_height = if format.is_some() { 53.0 } else { 36.0 };
+    let info_rect = Rect::from_min_size(
+        pos2(text_left, cy - text_height / 2.0),
+        vec2(text_width, text_height),
+    );
 
     let mut text_ui = ui.new_child(
         UiBuilder::new()
@@ -552,8 +584,14 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     );
     text_ui.set_clip_rect(info_rect.intersect(ui.clip_rect()));
     text_ui.spacing_mut().item_spacing.y = 2.0;
-    let title_response = theme::link(&mut text_ui, &now.title, theme::medium(14.0), palette.text)
-        .interact(drag_sense);
+    // A title with nowhere to go reads as plain text: only a real
+    // destination earns the link's underline.
+    let title_response = if now.album_id.is_some() || now.show_id.is_some() {
+        theme::link(&mut text_ui, &now.title, theme::medium(14.0), palette.text)
+    } else {
+        theme::text(&mut text_ui, &now.title, theme::medium(14.0), palette.text)
+    }
+    .interact(drag_sense);
     if title_response.clicked() {
         if let Some(id) = &now.album_id {
             app.actions.push(Action::Open(Page::Album(id.clone())));
@@ -564,8 +602,14 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     let mut responses = vec![cover_response, title_response];
     text_ui.horizontal_top(|ui| {
         if now.artists.is_empty() {
-            let response = theme::link(ui, &now.subtitle, theme::regular(12.0), palette.secondary)
-                .interact(drag_sense);
+            // An episode: the line under the title is the show's name, a
+            // link only when the show's page exists.
+            let response = if now.show_id.is_some() {
+                theme::link(ui, &now.subtitle, theme::regular(12.0), palette.secondary)
+            } else {
+                theme::text(ui, &now.subtitle, theme::regular(12.0), palette.secondary)
+            }
+            .interact(drag_sense);
             if response.clicked()
                 && let Some(id) = &now.show_id
             {
@@ -593,6 +637,14 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
             }
         }
     });
+    if let Some((label, colour, detail)) = format {
+        // It takes the pointer as the other lines do, so the visualizer
+        // behind it is not hovered and keeps its own tooltip away (#1512).
+        let response = theme::text(&mut text_ui, label, format_font, colour)
+            .interact(drag_sense)
+            .on_hover_text(detail);
+        responses.push(response);
+    }
     if responses
         .iter()
         .any(|response| response.drag_started_by(egui::PointerButton::Primary))
@@ -606,6 +658,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
                 items: vec![item.clone()],
                 from: None,
                 source_playlist: None,
+                from_queue: false,
             },
         );
     }
@@ -683,7 +736,15 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
                         let mut checks = ui
                             .data(|data| data.get_temp::<PlaylistChecks>(checks_id))
                             .filter(|checks| checks.uri == item.uri())
-                            .unwrap_or_else(|| PlaylistChecks::new(app, item));
+                            .unwrap_or_else(|| {
+                                let checks = PlaylistChecks::new(app, item);
+                                if checks.has_unread() {
+                                    app.actions
+                                        .push(Action::FindInPlaylists(checks.uri.clone()));
+                                }
+                                checks
+                            });
+                        checks.learn(app);
                         let before = app.actions.len();
                         let field = super::widgets::playlist_picker(
                             ui,
@@ -744,6 +805,16 @@ fn transport_id(ui: &mut egui::Ui, name: &'static str) -> egui::Id {
     ui.scope_id().with(("transport", name))
 }
 
+/// Whether the transport draws its loading spinner in place of play/pause.
+/// It spins from a press of Play or a song pick until Spotify reacts. A play
+/// held for a connecting engine keeps the pause control instead: the wait may
+/// be long, and Pause is what cancels it (#1324).
+pub(crate) fn transport_shows_spinner(app: &App, now: Option<&NowPlaying>) -> bool {
+    let playing = now.is_some_and(|now| now.playing);
+    let loading = now.is_some_and(|now| now.loading);
+    (loading || app.any_play_pending()) && !(playing && app.play_held())
+}
+
 fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region: Rect) {
     let palette = app.palette;
     // Everything here is placed with explicit rects: egui's implicit rows
@@ -758,7 +829,6 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     let cy = region.center().y - 8.0;
     let enabled = now.is_some_and(|now| now.can_control) || app.is_connected();
     let playing = now.is_some_and(|now| now.playing);
-    let loading = now.is_some_and(|now| now.loading);
     let shuffle = now.map_or_else(|| app.playing_context_shuffle(), |now| now.shuffle);
     let repeat = now.map(|now| now.repeat).unwrap_or_default();
     let dim = if enabled {
@@ -830,7 +900,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     }
 
     let disc = slot(widths[2]);
-    if loading || app.any_play_pending() {
+    if transport_shows_spinner(app, now) {
         let mut cell = centered(ui, disc);
         theme::circle_spinner(
             &mut cell,
@@ -995,9 +1065,8 @@ const VOLUME_ICON_WIDTH: f32 = ICON_SLOT + 4.0 + 2.0 * ITEM_GAP;
 /// volume icon. The volume icon goes last, when only the menu fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Extra {
-    Badge,
+    MiniPlayer,
     FullScreen,
-    Friends,
     Queue,
     Lyrics,
     VolumeSlider,
@@ -1013,9 +1082,8 @@ impl Extra {
     /// `spotifast.button.playbar`.
     fn rank(self, plugins: &[crate::plugins::ButtonView]) -> u8 {
         match self {
-            Extra::Badge => 10,
+            Extra::MiniPlayer => 10,
             Extra::FullScreen => 20,
-            Extra::Friends => 50,
             Extra::Queue => 60,
             Extra::Lyrics => 80,
             Extra::VolumeSlider => 90,
@@ -1046,20 +1114,7 @@ fn hidden_extras(entries: &[(Extra, f32, u8)], fixed: f32, room: f32) -> Vec<Ext
     hidden
 }
 
-/// The stream badge's text, drawn once the bar knows it has room.
-struct Badge {
-    galley: std::sync::Arc<egui::Galley>,
-    colour: Color32,
-}
-
-impl Badge {
-    const PADDING: Vec2 = vec2(6.0, 2.0);
-
-    fn size(&self) -> Vec2 {
-        self.galley.size() + Self::PADDING * 2.0
-    }
-}
-
+/// The controls at the bar's right end.
 fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {
     let palette = app.palette;
     ui.spacing_mut().item_spacing.x = ITEM_GAP;
@@ -1075,19 +1130,15 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     // change it.
     let adjustable = !app.soloist_waiting() && now.is_none_or(|now| now.can_set_volume);
     let plugins = crate::plugins::playbar_buttons(app);
-    let badge = stream_badge(app, ui, now);
     let mut entries = vec![
         (Extra::FullScreen, ICON_SLOT + ITEM_GAP),
+        (Extra::MiniPlayer, ICON_SLOT + ITEM_GAP),
         (Extra::VolumeSlider, VOLUME_SLIDER_WIDTH + ITEM_GAP),
         (Extra::Volume, VOLUME_ICON_WIDTH),
         (Extra::Devices, ICON_SLOT + ITEM_GAP),
         (Extra::Queue, ICON_SLOT + ITEM_GAP),
         (Extra::Lyrics, ICON_SLOT + ITEM_GAP),
-        (Extra::Friends, ICON_SLOT + ITEM_GAP),
     ];
-    if let Some(badge) = &badge {
-        entries.push((Extra::Badge, badge.size().x + ITEM_GAP));
-    }
     for index in 0..plugins.len() {
         entries.push((Extra::Plugin(index), crate::plugins::BUTTON_EDGE + ITEM_GAP));
     }
@@ -1128,6 +1179,23 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
         if theme::icon_button(ui, icon, 18.0, palette.secondary, palette.text, &tip).clicked() {
             app.actions.push(Action::SetLyricsFullscreen(!inside));
         }
+    }
+    // Then the mini player, the first of the two to give way; Ctrl+M stays.
+    if shows(Extra::MiniPlayer)
+        && theme::icon_button(
+            ui,
+            Icon::PictureInPicture,
+            18.0,
+            palette.secondary,
+            palette.text,
+            super::keys::platform_shortcut(
+                &gettext(app.locale, "Mini player (Ctrl+M)"),
+                &gettext(app.locale, "Mini player (Cmd+Shift+M)"),
+            ),
+        )
+        .clicked()
+    {
+        app.actions.push(Action::ToggleWinampWindow);
     }
     let controls = shows(Extra::Volume).then(|| {
         ui.add_enabled_ui(adjustable, |ui| {
@@ -1255,35 +1323,13 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     {
         app.actions.push(Action::ToggleLyricsPanel);
     }
-    if shows(Extra::Friends)
-        && theme::icon_button(
-            ui,
-            Icon::Users,
-            18.0,
-            if app.show_friends_panel {
-                palette.accent
-            } else {
-                palette.secondary
-            },
-            palette.text,
-            &gettext(app.locale, "Listening activity"),
-        )
-        .clicked()
-    {
-        app.actions.push(Action::ToggleFriendsPanel);
-    }
-    if let Some(badge) = &badge
-        && shows(Extra::Badge)
-    {
-        draw_badge(app, ui, badge, now);
-    }
     for (index, view) in plugins.iter().enumerate() {
         if shows(Extra::Plugin(index)) {
             crate::plugins::button(ui, app, view);
         }
     }
     if let Some(more) = more {
-        overflow_menu(app, &more, &held, &plugins, now, shown, adjustable);
+        overflow_menu(app, &more, &held, &plugins, shown, adjustable);
     }
 }
 
@@ -1377,15 +1423,10 @@ fn overflow_menu(
     more: &egui::Response,
     held: &[Extra],
     plugins: &[crate::plugins::ButtonView],
-    now: Option<&NowPlaying>,
     volume: u8,
     adjustable: bool,
 ) {
     let palette = app.palette;
-    let badge = now
-        .filter(|_| app.settings.developer_mode)
-        .and_then(|now| app.soloist_stream(&now.uri))
-        .map(|stream| stream.label());
     let queue_open = app.show_queue_panel || matches!(app.page(), Page::Queue);
     let inside = app.lyrics_fullscreen.is_some();
     let ctx = more.ctx.clone();
@@ -1411,17 +1452,6 @@ fn overflow_menu(
                             app.actions.push(Action::ToggleMute);
                         }
                     }
-                    Extra::Badge => {
-                        if let Some(label) = &badge {
-                            super::widgets::menu_item_enabled(
-                                ui,
-                                &palette,
-                                Some(Icon::Info),
-                                label,
-                                false,
-                            );
-                        }
-                    }
                     Extra::FullScreen => {
                         let (icon, label) = if inside {
                             (Icon::Shrink, gettext(app.locale, "Leave full screen (Esc)"))
@@ -1432,16 +1462,19 @@ fn overflow_menu(
                             app.actions.push(Action::SetLyricsFullscreen(!inside));
                         }
                     }
-                    Extra::Friends => {
-                        let label = gettext(app.locale, "Listening activity");
-                        if super::widgets::menu_toggle(
+                    Extra::MiniPlayer => {
+                        let label = super::keys::platform_shortcut(
+                            &gettext(app.locale, "Mini player (Ctrl+M)"),
+                            &gettext(app.locale, "Mini player (Cmd+Shift+M)"),
+                        )
+                        .to_string();
+                        if super::widgets::menu_item(
                             ui,
                             &palette,
-                            Icon::Users,
+                            Some(Icon::PictureInPicture),
                             &label,
-                            app.show_friends_panel,
                         ) {
-                            app.actions.push(Action::ToggleFriendsPanel);
+                            app.actions.push(Action::ToggleWinampWindow);
                         }
                     }
                     Extra::Queue => {
@@ -1484,50 +1517,6 @@ fn overflow_menu(
                 }
             }
         });
-}
-
-/// The format badge of the song playing on Soloist, laid out but not yet
-/// placed.
-/// Shown only in developer mode.
-fn stream_badge(app: &App, ui: &egui::Ui, now: Option<&NowPlaying>) -> Option<Badge> {
-    if !app.settings.developer_mode {
-        return None;
-    }
-    let stream = now.and_then(|now| app.soloist_stream(&now.uri))?;
-    let palette = app.palette;
-    let colour = if stream.lossless() {
-        palette.accent
-    } else {
-        palette.secondary
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(stream.label(), theme::semibold(12.0), colour);
-    Some(Badge { galley, colour })
-}
-
-fn draw_badge(app: &App, ui: &mut egui::Ui, badge: &Badge, now: Option<&NowPlaying>) {
-    let Some(stream) = now.and_then(|now| app.soloist_stream(&now.uri)) else {
-        return;
-    };
-    let (rect, response) = ui.allocate_exact_size(badge.size(), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_stroke(
-        rect,
-        4.0,
-        egui::Stroke::new(1.0, badge.colour),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(
-        rect.min + Badge::PADDING,
-        badge.galley.clone(),
-        badge.colour,
-    );
-    response.on_hover_text(stream_detail(
-        app.locale,
-        stream,
-        app.settings.soloist_normalize,
-    ));
 }
 
 fn stream_detail(
@@ -1779,8 +1768,7 @@ mod player_bar_tint_tests {
             (Extra::Devices, full),
             (Extra::Queue, full),
             (Extra::Lyrics, full),
-            (Extra::Friends, full),
-            (Extra::Badge, 80.0),
+            (Extra::MiniPlayer, full),
             (Extra::Volume, VOLUME_ICON_WIDTH),
         ]
         .into_iter()
@@ -1801,9 +1789,8 @@ mod player_bar_tint_tests {
             assert!(hidden.len() >= previous, "narrower never brings one back");
             previous = hidden.len();
             let order = [
-                Extra::Badge,
+                Extra::MiniPlayer,
                 Extra::FullScreen,
-                Extra::Friends,
                 Extra::Queue,
                 Extra::Lyrics,
                 Extra::VolumeSlider,

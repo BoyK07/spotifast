@@ -36,6 +36,7 @@ fn sung_lines() -> crate::lyrics::Lyrics {
             .map(|(at_ms, text)| crate::lyrics::Line {
                 at_ms: Some(*at_ms),
                 text: (*text).to_string(),
+                words: Vec::new(),
             })
             .collect(),
         synced: true,

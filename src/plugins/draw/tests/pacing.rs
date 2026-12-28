@@ -34,6 +34,7 @@ fn full_screen_lyrics() -> (App, egui::Context) {
             .map(|index| crate::lyrics::Line {
                 at_ms: Some(index * 1_500),
                 text: format!("Line number {index} of the song goes here"),
+                words: Vec::new(),
             })
             .collect(),
         synced: true,
@@ -141,6 +142,7 @@ fn bench_frame_costs() {
                 .map(|index| crate::lyrics::Line {
                     at_ms: Some(index * 1_500),
                     text: format!("Line number {index} of the song goes here"),
+                    words: Vec::new(),
                 })
                 .collect(),
             synced: true,
