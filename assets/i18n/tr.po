@@ -4430,69 +4430,6 @@ msgstr ""
 "sürücüsünü yükleyin veya sanal makine için GPU hızlandırmayı açın. Daha "
 "fazlasını okumak için {url} açılsın mı?"
 
-#. Translators: {column} is a column heading of a song list, such as Title.
-#: src/ui/widgets.rs:2578
-#, rust-format
-msgid "Sort by {column}"
-msgstr "{column} sütununa göre sırala"
-
-#: src/ui/widgets.rs:2628
-msgid "Sort by playlist order"
-msgstr "Çalma listesi sırasına göre sırala"
-
-#: src/ui/widgets.rs:2663
-msgid "Original order, reversed"
-msgstr "Özgün sıra, ters çevrilmiş"
-
-#: src/ui/widgets.rs:2676
-msgctxt "column heading"
-msgid "TITLE"
-msgstr "BAŞLIK"
-
-#: src/ui/widgets.rs:2705
-msgctxt "column heading"
-msgid "ALBUM"
-msgstr "ALBÜM"
-
-#: src/ui/widgets.rs:2714
-msgctxt "column heading"
-msgid "ADDED BY"
-msgstr "EKLEYEN"
-
-#: src/ui/widgets.rs:2723
-msgctxt "column heading"
-msgid "DATE ADDED"
-msgstr "EKLENME TARİHİ"
-
-#: src/ui/widgets.rs:2732
-msgctxt "column heading"
-msgid "PLAYS"
-msgstr "DİNLENME"
-
-#: src/ui/settings.rs:2497
-msgid "Built with Rust, egui, and librespot. Not affiliated with Spotify."
-msgstr ""
-"Rust, egui ve librespot ile geliştirildi. Spotify ile bağlantılı değildir."
-
-#. Translators: COPR is Fedora's community package service. A command to copy
-#. follows.
-#: src/ui/update.rs:290
-msgid "Installed from the Fedora COPR. Update it with this command:"
-msgstr "Fedora COPR'dan yüklendi. Şu komutla güncelleyin:"
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:296
-msgid ""
-"Installed from a DEB package. Download the new one, then install it with this"
-" command:"
-msgstr ""
-"Bir DEB paketinden yüklendi. Yenisini indirin, ardından şu komutla yükleyin:"
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:301
-msgid "Installed from an RPM package. Install the new one with this command:"
-msgstr "Bir RPM paketinden yüklendi. Yenisini şu komutla yükleyin:"
-
 #: src/ui/settings.rs:2495
 msgid "Developer mode"
 msgstr "Geliştirici modu"

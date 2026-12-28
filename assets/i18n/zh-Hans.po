@@ -4268,67 +4268,6 @@ msgstr ""
 "有提供。请安装显卡驱动程序，或为虚拟机开启 GPU 加速。要打开 {url} 了解更多"
 "吗？"
 
-#. Translators: {column} is a column heading of a song list, such as Title.
-#: src/ui/widgets.rs:2578
-#, rust-format
-msgid "Sort by {column}"
-msgstr "按{column}排序"
-
-#: src/ui/widgets.rs:2628
-msgid "Sort by playlist order"
-msgstr "按歌单顺序排序"
-
-#: src/ui/widgets.rs:2663
-msgid "Original order, reversed"
-msgstr "原始顺序，倒序"
-
-#: src/ui/widgets.rs:2676
-msgctxt "column heading"
-msgid "TITLE"
-msgstr "标题"
-
-#: src/ui/widgets.rs:2705
-msgctxt "column heading"
-msgid "ALBUM"
-msgstr "专辑"
-
-#: src/ui/widgets.rs:2714
-msgctxt "column heading"
-msgid "ADDED BY"
-msgstr "添加者"
-
-#: src/ui/widgets.rs:2723
-msgctxt "column heading"
-msgid "DATE ADDED"
-msgstr "添加日期"
-
-#: src/ui/widgets.rs:2732
-msgctxt "column heading"
-msgid "PLAYS"
-msgstr "播放次数"
-
-#: src/ui/settings.rs:2497
-msgid "Built with Rust, egui, and librespot. Not affiliated with Spotify."
-msgstr "使用 Rust、egui 和 librespot 构建。与 Spotify 无关。"
-
-#. Translators: COPR is Fedora's community package service. A command to copy
-#. follows.
-#: src/ui/update.rs:290
-msgid "Installed from the Fedora COPR. Update it with this command:"
-msgstr "从 Fedora COPR 安装。使用以下命令更新："
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:296
-msgid ""
-"Installed from a DEB package. Download the new one, then install it with this"
-" command:"
-msgstr "从 DEB 软件包安装。下载新的软件包，然后使用以下命令安装："
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:301
-msgid "Installed from an RPM package. Install the new one with this command:"
-msgstr "从 RPM 软件包安装。使用以下命令安装新的软件包："
-
 #: src/ui/settings.rs:2495
 msgid "Developer mode"
 msgstr "开发者模式"

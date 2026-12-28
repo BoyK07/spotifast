@@ -4359,67 +4359,6 @@ msgstr ""
 "나 가상 머신의 GPU 가속을 켜세요. 자세한 내용을 보려면 {url}을(를) 여시겠습니"
 "까?"
 
-#. Translators: {column} is a column heading of a song list, such as Title.
-#: src/ui/widgets.rs:2578
-#, rust-format
-msgid "Sort by {column}"
-msgstr "{column} 기준으로 정렬"
-
-#: src/ui/widgets.rs:2628
-msgid "Sort by playlist order"
-msgstr "플레이리스트 순서로 정렬"
-
-#: src/ui/widgets.rs:2663
-msgid "Original order, reversed"
-msgstr "원래 순서의 역순"
-
-#: src/ui/widgets.rs:2676
-msgctxt "column heading"
-msgid "TITLE"
-msgstr "제목"
-
-#: src/ui/widgets.rs:2705
-msgctxt "column heading"
-msgid "ALBUM"
-msgstr "앨범"
-
-#: src/ui/widgets.rs:2714
-msgctxt "column heading"
-msgid "ADDED BY"
-msgstr "추가한 사람"
-
-#: src/ui/widgets.rs:2723
-msgctxt "column heading"
-msgid "DATE ADDED"
-msgstr "추가한 날짜"
-
-#: src/ui/widgets.rs:2732
-msgctxt "column heading"
-msgid "PLAYS"
-msgstr "재생 횟수"
-
-#: src/ui/settings.rs:2497
-msgid "Built with Rust, egui, and librespot. Not affiliated with Spotify."
-msgstr "Rust, egui, librespot으로 만들었습니다. Spotify와 관련이 없습니다."
-
-#. Translators: COPR is Fedora's community package service. A command to copy
-#. follows.
-#: src/ui/update.rs:290
-msgid "Installed from the Fedora COPR. Update it with this command:"
-msgstr "Fedora COPR에서 설치되었습니다. 다음 명령으로 업데이트하세요:"
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:296
-msgid ""
-"Installed from a DEB package. Download the new one, then install it with this"
-" command:"
-msgstr "DEB 패키지로 설치되었습니다. 새 패키지를 내려받은 다음 이 명령으로 설치하세요:"
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:301
-msgid "Installed from an RPM package. Install the new one with this command:"
-msgstr "RPM 패키지로 설치되었습니다. 다음 명령으로 새 패키지를 설치하세요:"
-
 #: src/ui/settings.rs:2495
 msgid "Developer mode"
 msgstr "개발자 모드"

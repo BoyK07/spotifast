@@ -4378,81 +4378,23 @@ msgstr ""
 "tính hoặc máy ảo này không có. Hãy cài đặt trình điều khiển đồ họa hoặc bật "
 "tăng tốc GPU cho máy ảo. Mở {url} để đọc thêm?"
 
-#. Translators: {column} is a column heading of a song list, such as Title.
-#: src/ui/widgets.rs:2578
-#, rust-format
-msgid "Sort by {column}"
-msgstr ""
-
-#: src/ui/widgets.rs:2628
-msgid "Sort by playlist order"
-msgstr ""
-
-#: src/ui/widgets.rs:2663
-msgid "Original order, reversed"
-msgstr ""
-
-#: src/ui/widgets.rs:2676
-msgctxt "column heading"
-msgid "TITLE"
-msgstr ""
-
-#: src/ui/widgets.rs:2705
-msgctxt "column heading"
-msgid "ALBUM"
-msgstr ""
-
-#: src/ui/widgets.rs:2714
-msgctxt "column heading"
-msgid "ADDED BY"
-msgstr ""
-
-#: src/ui/widgets.rs:2723
-msgctxt "column heading"
-msgid "DATE ADDED"
-msgstr ""
-
-#: src/ui/widgets.rs:2732
-msgctxt "column heading"
-msgid "PLAYS"
-msgstr ""
-
-#: src/ui/settings.rs:2497
-msgid "Built with Rust, egui, and librespot. Not affiliated with Spotify."
-msgstr ""
-
-#. Translators: COPR is Fedora's community package service. A command to copy
-#. follows.
-#: src/ui/update.rs:290
-msgid "Installed from the Fedora COPR. Update it with this command:"
-msgstr ""
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:296
-msgid ""
-"Installed from a DEB package. Download the new one, then install it with this"
-" command:"
-msgstr ""
-
-#. Translators: a command to copy follows.
-#: src/ui/update.rs:301
-msgid "Installed from an RPM package. Install the new one with this command:"
-msgstr ""
-
 #: src/ui/settings.rs:2495
 msgid "Developer mode"
-msgstr ""
+msgstr "Chế độ nhà phát triển"
 
 #: src/ui/settings.rs:2500
 msgid "Show technical details, such as the audio format in the player bar."
 msgstr ""
+"Hiển thị chi tiết kỹ thuật, chẳng hạn như định dạng âm thanh trên thanh phát."
 
 #: src/ui/settings.rs:850
 msgid "Lyrics offset"
-msgstr ""
+msgstr "Độ lệch lời bài hát"
 
 #: src/ui/settings.rs:852
 msgid ""
 "Show lyrics later (positive) or earlier (negative) than the song. Only the "
 "lyrics move, never the audio."
 msgstr ""
+"Hiện lời bài hát muộn hơn (dương) hoặc sớm hơn (âm) so với bài hát. Chỉ lời "
+"bài hát dịch chuyển, âm thanh thì không."
